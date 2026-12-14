@@ -1,0 +1,157 @@
+{
+  "id": "ppi",
+  "title": "美国 PPI（最终需求）",
+  "period": "2026-10",
+  "releasedAt": "2026-11-13",
+  "source": "美国劳工统计局（BLS）｜新闻稿 USDL 26-1687",
+  "headline": {
+    "label": "Headline PPI（最终需求）",
+    "yoy": {
+      "value": 6.5,
+      "unit": "%",
+      "expected": 6.6,
+      "previous": 6.3,
+      "caliber": "NSA 未季调",
+      "expectedSource": "Dow Jones / Reuters / 财经日历一致预期",
+      "previousNote": "2026-09 前值 +6.3%，未修正"
+    },
+    "mom": {
+      "value": 0.3,
+      "unit": "%",
+      "expected": 0.4,
+      "previous": 1.4,
+      "caliber": "SA 季调",
+      "expectedSource": "Dow Jones / Reuters / ForexFactory",
+      "previousNote": "2026-09 初报 +1.3% → 修正 +1.4%（上修）"
+    }
+  },
+  "core": {
+    "bls": {
+      "label": "BLS 主口径：剔除食品、能源与贸易服务",
+      "series": "WPSFD49116 / WPUFD49116",
+      "mom": {
+        "value": 0.5,
+        "unit": "%",
+        "expected": null,
+        "caliber": "SA 季调",
+        "expectedSource": "无统一独立共识（部分报道借用传统核心 +0.3%，不作为本口径预期）"
+      },
+      "yoy": {
+        "value": 4.9,
+        "unit": "%",
+        "expected": null,
+        "caliber": "NSA 未季调",
+        "expectedSource": "PNC / NAW 参考区间 ~4.9–5.0%，非单一共识"
+      },
+      "note": "预期列 N/A = 无单一公开共识；不得借用另一口径预期。"
+    },
+    "wallstreet": {
+      "label": "华尔街口径：仅剔除食品与能源",
+      "series": "WPSFD49104 / WPUFD49104",
+      "mom": {
+        "value": 0.3,
+        "unit": "%",
+        "expected": 0.3,
+        "caliber": "SA 季调",
+        "expectedSource": "财经日历共识（华尔街口径）"
+      },
+      "yoy": {
+        "value": 5,
+        "unit": "%",
+        "expected": null,
+        "caliber": "NSA 未季调",
+        "expectedSource": "~5.0% 区间参考，非单一共识"
+      },
+      "note": "MoM 公布值 +0.3% 与该口径预期 +0.3% 一致（预期差 0.0pp）。"
+    }
+  },
+  "breakdown": [
+    {
+      "label": "最终需求商品",
+      "mom": 0.5,
+      "yoy": 10.2,
+      "unit": "%",
+      "note": "9 月环比由初报 +2.6% 下修至 +2.5%"
+    },
+    {
+      "label": "　├ 食品",
+      "mom": 1.3,
+      "yoy": 1.7,
+      "unit": "%",
+      "note": ""
+    },
+    {
+      "label": "　├ 能源",
+      "mom": -0.1,
+      "yoy": 37,
+      "unit": "%",
+      "note": "9 月环比由初报 +10.8% 下修至 +10.0%"
+    },
+    {
+      "label": "　└ 核心商品（剔除食品/能源）",
+      "mom": 0.5,
+      "yoy": 5.2,
+      "unit": "%",
+      "note": ""
+    },
+    {
+      "label": "最终需求服务",
+      "mom": 0.2,
+      "yoy": 5,
+      "unit": "%",
+      "note": "连续第 5 个月上涨；9 月由 +0.8% 上修至 +1.0%"
+    },
+    {
+      "label": "　└ 运输与仓储",
+      "mom": 2,
+      "yoy": 18.5,
+      "unit": "%",
+      "note": "贡献当月最终需求服务涨幅的四分之三"
+    },
+    {
+      "label": "最终需求建筑",
+      "mom": 1.8,
+      "yoy": 5.5,
+      "unit": "%",
+      "note": ""
+    }
+  ],
+  "history": [
+    {
+      "period": "2026-08",
+      "value": 0.4,
+      "unit": "%",
+      "expected": null,
+      "initial": null,
+      "note": "修正后（初报 +0.5% 下修至 +0.4%）"
+    },
+    {
+      "period": "2026-09",
+      "value": 1.4,
+      "unit": "%",
+      "expected": null,
+      "initial": 1.3,
+      "note": "初报 +1.3% 上修至 +1.4%"
+    },
+    {
+      "period": "2026-10",
+      "value": 0.3,
+      "unit": "%",
+      "expected": 0.4,
+      "initial": null,
+      "note": "低于第三方预期 +0.4%"
+    }
+  ],
+  "historyNote": "2026-07 ~ 2026-10 处于首次公布后 4 个月可修正窗口，脚注 P（Preliminary）；2026-06 已满 4 个月定稿。",
+  "links": [
+    {
+      "label": "BLS 官方新闻稿 PPI.nr0",
+      "url": "https://www.bls.gov/news.release/ppi.nr0.htm"
+    },
+    {
+      "label": "BLS 官方 API 时序数据",
+      "url": "https://api.bls.gov/publicAPI/v1/timeseries/data/"
+    }
+  ],
+  "boundary": "纯事实口径，不含观点推测或投资建议"
+}

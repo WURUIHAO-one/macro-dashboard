@@ -1,0 +1,122 @@
+{
+  "id": "gdp",
+  "title": "美国实际 GDP（BEA）",
+  "period": "2026 Q3 · 第二次估算",
+  "releasedAt": "2026-11-25",
+  "source": "美国经济分析局（BEA）｜公告 BEA 26-50",
+  "headline": {
+    "label": "实际 GDP 环比折年率（SAAR）",
+    "value": 4.3,
+    "unit": "%",
+    "expected": 3.5,
+    "expectedSource": "市场一致预期（第三方机构口径）",
+    "advance": 3.4,
+    "advanceLabel": "同季初值 Advance（2026 Q3）",
+    "previousQuarter": 2.2,
+    "previousQuarterLabel": "上一季度 2026 Q2",
+    "note": "实际 +4.3% 高于市场预期 +0.8pp；较同季初值 +3.4% 上修 +0.9pp。注意：同季初值 +3.4% 是本季上一轮估算，上一季度 +2.2% 是跨季度读数，二者不可混称“前值”。",
+    "extras": [
+      {
+        "label": "实际 GDP 同比（YoY）",
+        "value": 2.3,
+        "unit": "%"
+      },
+      {
+        "label": "名义 GDP（SAAR）",
+        "value": 6.2,
+        "unit": "%"
+      },
+      {
+        "label": "GDP 链式价格指数",
+        "value": 1.9,
+        "unit": "%"
+      },
+      {
+        "label": "国内购买总值价格指数",
+        "value": 2.7,
+        "unit": "%"
+      },
+      {
+        "label": "核心 PCE 价格指数（GDP 口径，SAAR）",
+        "value": 2.5,
+        "unit": "%"
+      },
+      {
+        "label": "核心 PCE 价格指数（GDP 口径，YoY）",
+        "value": 3.1,
+        "unit": "%"
+      }
+    ]
+  },
+  "breakdown": [
+    {
+      "label": "个人消费支出",
+      "value": 2.78,
+      "unit": "pp",
+      "note": "初值 +2.52pp"
+    },
+    {
+      "label": "私人国内总投资",
+      "value": 3.74,
+      "unit": "pp",
+      "note": "固定投资 +2.10pp + 库存 +1.64pp"
+    },
+    {
+      "label": "净出口",
+      "value": -3.21,
+      "unit": "pp",
+      "note": "进口为减项，负值向左"
+    },
+    {
+      "label": "政府消费与投资",
+      "value": 0.97,
+      "unit": "pp",
+      "note": ""
+    }
+  ],
+  "identity": {
+    "label": "恒等式",
+    "formula": "2.78 + 3.74 − 3.21 + 0.97 = 4.28 ≈ 4.3（SAAR，百分点）"
+  },
+  "history": [
+    {
+      "period": "2026 Q2",
+      "value": 2.2,
+      "unit": "%",
+      "expected": null,
+      "kind": "previousQuarter",
+      "note": "上一季度"
+    },
+    {
+      "period": "2026 Q3 初值",
+      "value": 3.4,
+      "unit": "%",
+      "expected": null,
+      "kind": "advance",
+      "note": "同季初值"
+    },
+    {
+      "period": "2026 Q3 二次估算",
+      "value": 4.3,
+      "unit": "%",
+      "expected": 3.5,
+      "kind": "current",
+      "note": "本期"
+    }
+  ],
+  "nextRelease": {
+    "date": "2026-12-23",
+    "label": "三次估算"
+  },
+  "links": [
+    {
+      "label": "BEA · Gross Domestic Product",
+      "url": "https://www.bea.gov/data/gdp/gross-domestic-product"
+    },
+    {
+      "label": "BEA · NIPA 表数据（TXT）",
+      "url": "https://apps.bea.gov/national/Release/TXT/NipaDataQ.txt"
+    }
+  ],
+  "boundary": "纯事实口径，不含观点推测或投资建议"
+}

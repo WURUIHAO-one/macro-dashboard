@@ -1,0 +1,184 @@
+{
+  "id": "nfp",
+  "title": "美国非农就业与薪资（BLS）",
+  "period": "2026-11",
+  "releasedAt": "2026-12-04",
+  "source": "美国劳工统计局（BLS）｜公告 USDL-26-1747",
+  "headline": {
+    "label": "新增非农就业",
+    "value": -6,
+    "unit": "千人",
+    "expected": 90,
+    "expectedSource": "市场一致预期（第三方：Reuters / Bloomberg 调查汇总）",
+    "previous": 144,
+    "previousLabel": "上期（2026-10，修正后）",
+    "surprise": -96,
+    "note": "实际由正转负，跨越零点；即 -96,000 人",
+    "revision": {
+      "total": -78,
+      "unit": "千人",
+      "desc": "前两月合计下修",
+      "items": [
+        {
+          "period": "2026-10",
+          "from": 165,
+          "to": 144,
+          "delta": -21,
+          "note": ""
+        },
+        {
+          "period": "2026-09",
+          "from": 60,
+          "to": 3,
+          "delta": -57,
+          "note": ""
+        }
+      ],
+      "note": "BLS API 不保留修正前旧值，修正差额取自新闻稿。",
+      "source": "BLS 新闻稿 USDL-26-1747"
+    },
+    "metrics": [
+      {
+        "label": "失业率 U-3",
+        "value": 4,
+        "unit": "%",
+        "expected": 4.1,
+        "previous": 4.1,
+        "sign": false,
+        "note": ""
+      },
+      {
+        "label": "劳动参与率",
+        "value": 61.8,
+        "unit": "%",
+        "expected": null,
+        "previous": null,
+        "sign": false,
+        "note": ""
+      },
+      {
+        "label": "AHE 环比（MoM）",
+        "value": 0.2,
+        "unit": "%",
+        "expected": 0.3,
+        "previous": null,
+        "sign": true,
+        "note": ""
+      },
+      {
+        "label": "AHE 同比（YoY）",
+        "value": 3,
+        "unit": "%",
+        "expected": 3,
+        "previous": null,
+        "sign": true,
+        "note": "符合预期"
+      }
+    ]
+  },
+  "breakdown": [
+    {
+      "label": "私营部门",
+      "value": 6,
+      "unit": "千人",
+      "sign": true,
+      "note": ""
+    },
+    {
+      "label": "政府",
+      "value": -12,
+      "unit": "千人",
+      "sign": true,
+      "note": ""
+    },
+    {
+      "label": "教育与医疗",
+      "value": 24,
+      "unit": "千人",
+      "sign": true,
+      "note": ""
+    },
+    {
+      "label": "专业与商业服务",
+      "value": 17,
+      "unit": "千人",
+      "sign": true,
+      "note": ""
+    },
+    {
+      "label": "制造业",
+      "value": 13,
+      "unit": "千人",
+      "sign": true,
+      "note": ""
+    },
+    {
+      "label": "建筑业",
+      "value": 8,
+      "unit": "千人",
+      "sign": true,
+      "note": ""
+    },
+    {
+      "label": "休闲与酒店业",
+      "value": -31,
+      "unit": "千人",
+      "sign": true,
+      "note": ""
+    },
+    {
+      "label": "U-6 广义失业率",
+      "value": 7.5,
+      "unit": "%",
+      "sign": false,
+      "note": ""
+    },
+    {
+      "label": "生产/非管理岗时薪",
+      "value": 32.86,
+      "unit": "美元/小时",
+      "sign": false,
+      "mom": 0.2,
+      "yoy": 3.4,
+      "note": ""
+    }
+  ],
+  "identity": {
+    "label": "恒等校验",
+    "formula": "私营 +6 + 政府 -12 = -6（千人），与总非农一致"
+  },
+  "history": [
+    {
+      "period": "2026-09",
+      "value": 3,
+      "unit": "千人",
+      "expected": null,
+      "note": "修正后"
+    },
+    {
+      "period": "2026-10",
+      "value": 144,
+      "unit": "千人",
+      "expected": null,
+      "note": "修正后"
+    },
+    {
+      "period": "2026-11",
+      "value": -6,
+      "unit": "千人",
+      "expected": 90,
+      "note": "本期"
+    }
+  ],
+  "links": [
+    {
+      "label": "BLS 新闻稿 empsit.nr0",
+      "url": "https://www.bls.gov/news.release/empsit.nr0.htm"
+    },
+    {
+      "label": "BLS API 时间序列",
+      "url": "https://api.bls.gov/publicAPI/v1/timeseries/data/"
+    }
+  ],
+  "boundary": "纯事实口径，不含观点推测或投资建议"
+}

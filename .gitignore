@@ -1,0 +1,28 @@
+# Secrets & local credentials
+.env
+.env.*
+*.pem
+*.p12
+*.key
+*secret*
+*token*
+*cookie*
+*.sqlite
+*.sqlite3
+*.db
+
+# Dependencies & build artifacts
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+dist/
+build/
+.next/
+
+# Logs, temp & OS files
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
