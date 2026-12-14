@@ -3754,6 +3754,12 @@ function show(id) {
   host.id = 'card-' + id;
   try {
     if (!window.MacroCards || !window.MacroCards[id]) throw new Error('卡片模块未加载: ' + id);
+    if (!DATA[id]) {
+      const tip = location.protocol === 'file:'
+        ? '当前是通过 file:// 直接打开的，浏览器禁止读取本地 JSON。请在终端运行 python -m http.server 8765，然后在浏览器打开 http://127.0.0.1:8765'
+        : '数据尚未加载完成，请稍候或刷新页面';
+      throw new Error(tip);
+    }
     window.MacroCards[id].render(DATA[id], host);
     validateOne(id);
   } catch (e) {
