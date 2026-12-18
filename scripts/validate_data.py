@@ -39,9 +39,10 @@ V2_FILES = [
     "labor.json",
     "growth.json",
     "schedule.json",
+    "fed-speakers.json",
 ]
 
-ALLOWED_SOURCES = {"FRED", "BLS", "BEA", "Treasury", "NYFed", "CBOE", "Fed", "Existing"}
+ALLOWED_SOURCES = {"FRED", "BLS", "BEA", "Treasury", "NYFed", "CBOE", "Fed", "EIA", "Existing"}
 ALLOWED_STATUS = {"ok", "partial", "unavailable"}
 ALLOWED_DIRECTION = {
     "higher_is_hotter",
@@ -115,6 +116,12 @@ PILLAR_SERIES_KEYS = {
         "VIXCLS",
         "DTWEXBGS",
         "SP500",
+        "SOFR",
+        "EFFR",
+        "SOFR_IORB_SPREAD",
+        "WRESBAL",
+        "DGS2_EFFR_SPREAD",
+        "ACM_TP10",
     },
     "inflation.json": {
         "PPI_YOY",
@@ -126,6 +133,7 @@ PILLAR_SERIES_KEYS = {
         "T5YIFR",
         "MEDIAN_CPI",
         "TRIMMED_PCE",
+        "WTI_CRUDE",
     },
     "labor.json": {
         "ICSA",
@@ -301,6 +309,7 @@ class Validator:
         self._validate_labor(loaded.get("labor.json"))
         self._validate_growth(loaded.get("growth.json"))
         self._validate_schedule(loaded.get("schedule.json"))
+        self._validate_fed_speakers(loaded.get("fed-speakers.json"))
         self._validate_overview(loaded.get("overview.json"))
         self._validate_manifest(loaded.get("manifest.json"), unique_series)
 
@@ -366,7 +375,7 @@ class Validator:
         # treasury_plumbing check
         tp = doc.get("treasury_plumbing")
         if isinstance(tp, dict):
-            for k in ("source", "status", "tga_daily", "issuance_mix_monthly", "recent_key_auctions"):
+            for k in ("source", "status", "tga_daily", "issuance_mix_monthly", "upcoming_auctions", "recent_key_auctions"):
                 if k not in tp:
                     self.err(f"markets-liquidity.json.treasury_plumbing: missing '{k}'")
             tga_daily = tp.get("tga_daily")
@@ -379,6 +388,17 @@ class Validator:
                 )
             if not isinstance(tp.get("issuance_mix_monthly"), list):
                 self.err("markets-liquidity.json.treasury_plumbing.issuance_mix_monthly: must be list")
+            up_aucs = tp.get("upcoming_auctions")
+            if not isinstance(up_aucs, list):
+                self.err("markets-liquidity.json.treasury_plumbing.upcoming_auctions: must be list")
+            else:
+                for idx, ua in enumerate(up_aucs):
+                    if not isinstance(ua, dict):
+                        self.err(f"treasury_plumbing.upcoming_auctions[{idx}]: must be object")
+                        continue
+                    for uk in ("announcement_date", "auction_date", "issue_date", "security_type", "security_term", "offering_b_usd"):
+                        if uk not in ua:
+                            self.err(f"treasury_plumbing.upcoming_auctions[{idx}]: missing '{uk}'")
             if not isinstance(tp.get("recent_key_auctions"), list):
                 self.err("markets-liquidity.json.treasury_plumbing.recent_key_auctions: must be list")
 
@@ -472,6 +492,83 @@ class Validator:
                 missing = req - set(ev.keys())
                 if missing:
                     self.err(f"schedule.json.events[{idx}]: missing keys {sorted(missing)}")
+
+    def _validate_fed_speakers(self, doc: Any) -> None:
+        if not isinstance(doc, dict):
+            return
+        for k in ("meta", "methodology", "summary", "officials", "speeches"):
+            if k not in doc:
+                self.err(f"fed-speakers.json: missing top-level key '{k}'")
+        allowed_stances = {"hawkish", "leaning_hawkish", "neutral", "leaning_dovish", "dovish"}
+        allowed_shifts = {"more_hawkish", "unchanged", "more_dovish", "initial"}
+        officials = doc.get("officials")
+        if not isinstance(officials, list):
+            self.err("fed-speakers.json.officials: must be list")
+        else:
+            for idx, off in enumerate(officials):
+                if not isinstance(off, dict):
+                    self.err(f"fed-speakers.json.officials[{idx}]: must be object")
+                    continue
+                for ok in (
+                    "id",
+                    "name_zh",
+                    "name_en",
+                    "role_zh",
+                    "latest_date",
+                    "latest_score",
+                    "latest_stance_code",
+                    "latest_stance_label",
+                    "stance_shift",
+                    "stance_shift_label",
+                    "trajectory",
+                ):
+                    if ok not in off:
+                        self.err(f"fed-speakers.json.officials[{idx}]: missing '{ok}'")
+                sc = off.get("latest_score")
+                if not isinstance(sc, (int, float)) or isinstance(sc, bool) or not (-2.0 <= sc <= 2.0):
+                    self.err(f"fed-speakers.json.officials[{idx}].latest_score out of [-2,2]: {sc!r}")
+                if off.get("latest_stance_code") not in allowed_stances:
+                    self.err(f"fed-speakers.json.officials[{idx}]: invalid stance {off.get('latest_stance_code')!r}")
+                if off.get("stance_shift") not in allowed_shifts:
+                    self.err(f"fed-speakers.json.officials[{idx}]: invalid shift {off.get('stance_shift')!r}")
+
+        speeches = doc.get("speeches")
+        if not isinstance(speeches, list):
+            self.err("fed-speakers.json.speeches: must be list")
+        else:
+            for idx, sp in enumerate(speeches):
+                if not isinstance(sp, dict):
+                    self.err(f"fed-speakers.json.speeches[{idx}]: must be object")
+                    continue
+                for sk in (
+                    "id",
+                    "date",
+                    "official_id",
+                    "speaker_zh",
+                    "title",
+                    "url",
+                    "stance_score",
+                    "stance_code",
+                    "stance_label",
+                    "stance_shift",
+                    "stance_shift_label",
+                    "quotes",
+                ):
+                    if sk not in sp:
+                        self.err(f"fed-speakers.json.speeches[{idx}]: missing '{sk}'")
+                d = sp.get("date")
+                if not isinstance(d, str) or not DATE_RE.match(d):
+                    self.err(f"fed-speakers.json.speeches[{idx}].date invalid: {d!r}")
+                sc = sp.get("stance_score")
+                if not isinstance(sc, (int, float)) or isinstance(sc, bool) or not (-2.0 <= sc <= 2.0):
+                    self.err(f"fed-speakers.json.speeches[{idx}].stance_score out of [-2,2]: {sc!r}")
+                if sp.get("stance_code") not in allowed_stances:
+                    self.err(f"fed-speakers.json.speeches[{idx}]: invalid stance_code {sp.get('stance_code')!r}")
+                if sp.get("stance_shift") not in allowed_shifts:
+                    self.err(f"fed-speakers.json.speeches[{idx}]: invalid stance_shift {sp.get('stance_shift')!r}")
+                url = sp.get("url")
+                if not isinstance(url, str) or not url.startswith("https://"):
+                    self.err(f"fed-speakers.json.speeches[{idx}].url must be https://, got {url!r}")
 
     def _validate_overview(self, doc: Any) -> None:
         if not isinstance(doc, dict):

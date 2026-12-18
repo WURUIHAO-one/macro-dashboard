@@ -67,7 +67,7 @@
 | `priority` | `string` | 展示优先级：`primary` / `secondary` |
 | `unit` | `string` | 单位：`%`、`pp`、`T USD`、`M USD`、`B USD`、`K`、`pts`、`index` 等 |
 | `frequency` | `string` | `daily` / `weekly` / `monthly` / `quarterly` |
-| `source` | `string` | 枚举：`FRED` \| `BLS` \| `BEA` \| `Treasury` \| `NYFed` \| `CBOE` \| `Fed` \| `Existing` |
+| `source` | `string` | 枚举：`FRED` \| `BLS` \| `BEA` \| `Treasury` \| `NYFed` \| `CBOE` \| `Fed` \| `EIA` \| `Existing` |
 | `source_series` | `string` | 官方原始序列编码或接口标识 |
 | `status` | `string` | 枚举：`ok`（有效数据且覆盖达标）\| `partial`（部分历史或仅最新值可用）\| `unavailable`（当前不可达/缺 API Key） |
 | `latest` | `object` | 最新读数对象，所有数值缺省为 `null`；`delta_unit` 枚举 `pp`/`bps`/`%`/`K`/`T USD`/`B USD`/`M USD`/`pts`/`index` |
@@ -101,6 +101,12 @@
      `T10YIE = DGS10 - DFII10`，`T5YIE = DGS5 - DFII5`，`T5YIFR = (((1 + T10YIE/100)^10 / (1 + T5YIE/100)^5)^(1/5) - 1) * 100`。
 5. **萨姆规则（`SAHMREALTIME`）**：
    - 当配置 `FRED_API_KEY` 时直接取 FRED `SAHMREALTIME`；无 Key 时由 BLS 官方季调失业率 `LNS14000000` 按标准定义计算：最近 3 个月失业率均值减去过去 12 个月（含前 12 期）3 个月失业率均值的最小值（单位 `pp`）。
+6. **银行间短期资金面与隐含利率差（v2.1 新增）**：
+   - `SOFR_IORB_SPREAD`（单位 `bps`）：`(SOFR - IORB) * 100`，`SOFR` 取自 NY Fed 官方接口，`IORB` 优先取 FRED `IORB` 或美联储官方 `FRB_PRATES_xml.zip`（`RESBM_N.D`），`0 bps` 为回购市场紧绷警戒红线。
+   - `DGS2_EFFR_SPREAD`（单位 `bps`）：`(DGS2 - EFFR) * 100`，正值反映市场定价加息预期，负值反映市场押注降息空间，`0 bps` 为政策中性线。
+   - `WRESBAL`（单位 `T USD`）：商业银行准备金余额（美联储 H.4.1 `RESH4R_XAW_N.WW` 周均值百万美元 ÷ 1,000,000，或 FRED `WRESBAL` 十亿美元 ÷ 1,000）。
+   - `ACM_TP10`（单位 `%`）：纽约联储 ACM 10Y 美债期限溢价（优先 FRED `THREEFYTP10`，免 Key 直解析官方 `ACMTermPremium.xls` 的 `ACM Daily` 工作表 `ACMTP10` 列）。
+   - `WTI_CRUDE`（单位 `USD/bbl`）：WTI 原油现货价（优先 FRED `DCOILWTICO`，免 Key 直解析 EIA 官方 `RWTCd.xls`），归属 `inflation.json` 作为能源供给验证锚。
 
 ---
 
@@ -114,7 +120,7 @@
   "as_of_date": "2026-12-17",
   "sources": { "...": { "status": "ok|partial|unavailable", "note": "..." } },
   "files": {
-    "v2": ["manifest.json", "overview.json", "markets-liquidity.json", "inflation.json", "labor.json", "growth.json", "schedule.json"],
+    "v2": ["manifest.json", "overview.json", "markets-liquidity.json", "inflation.json", "labor.json", "growth.json", "schedule.json", "fed-speakers.json"],
     "legacy": ["cpi.json", "ppi.json", "nfp.json", "eci.json", "gdp.json", "pce.json", "fomc.json", "schedule.json"]
   },
   "coverage_summary": {
@@ -171,9 +177,23 @@
         "bills_share_pct": 81.5
       }
     ],
+    "upcoming_auctions": [
+      {
+        "cusip": "912810UZ9",
+        "announcement_date": "2026-12-17",
+        "auction_date": "2026-12-22",
+        "issue_date": "2026-12-28",
+        "security_type": "Bond",
+        "security_term": "19-Year 11-Month",
+        "original_term": "20-Year",
+        "offering_b_usd": 13.0,
+        "reopening": true
+      }
+    ],
     "recent_key_auctions": [
       {
         "issue_date": "YYYY-MM-DD",
+        "auction_date": "YYYY-MM-DD",
         "record_date": "YYYY-MM-DD",
         "security_type": "Note|Bond|TIPS",
         "security_term": "10-Year",
@@ -203,20 +223,22 @@
         "date": "YYYY-MM-DD",
         "category": "monetary|regulatory|liquidity|legislation",
         "title": "Official release title",
-        "summary": "纯事实短摘要",
+        "title_zh": "规则映射中文标题",
+        "summary": "Official English digest",
+        "summary_zh": "规则映射中文简述",
         "url": "https://www.federalreserve.gov/..."
       }
     ]
   }
   ```
-- `series`: 精确包含 15 个键：`DGS2`, `DGS10`, `T10Y2Y`, `T10Y3M`, `DFII10`, `T5YIFR`, `WALCL`, `WTREGEN`, `RRPONTSYD`, `NET_LIQUIDITY`, `NFCI`, `BAMLH0A0HYM2`, `VIXCLS`, `DTWEXBGS`, `SP500`
+- `series`: 精确包含 21 个键：`DGS2`, `DGS10`, `T10Y2Y`, `T10Y3M`, `DFII10`, `T5YIFR`, `WALCL`, `WTREGEN`, `RRPONTSYD`, `NET_LIQUIDITY`, `NFCI`, `BAMLH0A0HYM2`, `VIXCLS`, `DTWEXBGS`, `SP500`, `SOFR`, `EFFR`, `SOFR_IORB_SPREAD`, `WRESBAL`, `DGS2_EFFR_SPREAD`, `ACM_TP10`
 
 ### 4.4 `data/inflation.json`
 - `meta`
 - `cpi_breakdown`: 层级树结构（`period`, `released_at`, `source`, `notes`, `tree` 节点含 `id`, `label`, `en_label`, `series_id`, `weight_pct`, `mom`, `yoy`, `ann_3m`, `note`, `children`）
 - `pce_breakdown`: 承接自 `data/pce.json` 与 BEA 数据（`period`, `released_at`, `source`, `supercore`, `items`, `notes`）
 - `ppi_breakdown`: 承接自 `data/ppi.json` 与 BLS 最新 PPI（`period`, `released_at`, `source`, `core_bls`, `core_wallstreet`, `items`, `notes`）
-- `series`: 精确包含 9 个键：`PPI_YOY`, `PPI_CORE_YOY`, `CPI_YOY`, `CPI_CORE_YOY`, `PCE_YOY`, `PCE_CORE_YOY`, `T5YIFR`, `MEDIAN_CPI`, `TRIMMED_PCE`
+- `series`: 精确包含 10 个键：`PPI_YOY`, `PPI_CORE_YOY`, `CPI_YOY`, `CPI_CORE_YOY`, `PCE_YOY`, `PCE_CORE_YOY`, `T5YIFR`, `MEDIAN_CPI`, `TRIMMED_PCE`, `WTI_CRUDE`
 
 ### 4.5 `data/labor.json`
 - `meta`
@@ -236,6 +258,13 @@
   `{ id, title, indicator, tier, release_utc, release_et, release_bjt, period, source, previous, consensus, actual, status }`
   - `tier`: `"tier1"`（FOMC / CPI / NFP / PCE）或 `"tier2"`（PPI / GDP / ECI）
   - `status`: `"released"` | `"scheduled"` | `"no_release"` | `"missed"`
+
+### 4.8 `data/fed-speakers.json`（v2.1 新增）
+- `meta`: `{ schema_version: "2.1", generated_at, as_of_date, sources, window_months, boundary }`
+- `methodology`: 公开透明的政策文本关键词/短语打分与态度转变规则说明。
+- `summary`: `{ total_speeches, policy_speeches, officials_count, hawkish_officials, neutral_officials, dovish_officials, avg_stance_score, status }`
+- `officials`: 核心官员立场矩阵列表，每项包含 `id`, `name_zh`, `name_en`, `role_zh`, `role_en`, `voter_status`, `speech_count`, `policy_speech_count`, `latest_date`, `latest_title`, `latest_url`, `latest_quote`, `latest_score` (`-2.0..+2.0`), `latest_stance_code`, `latest_stance_label`, `stance_shift` (`more_hawkish|unchanged|more_dovish|initial`), `stance_shift_label`, `score_delta`, `trajectory`。
+- `speeches`: 近 18 个月真实历史讲话流（按日期降序），每项含 `id`, `date`, `official_id`, `speaker_zh`, `speaker_en`, `role_zh`, `title`, `location`, `source`, `url`（直达 `federalreserve.gov` / `newyorkfed.org` 原文）, `policy_relevant`, `stance_score`, `stance_code`, `stance_label`, `hawkish_hits`, `dovish_hits`, `quotes`（1–2 句官方原话摘录）, `stance_shift`, `stance_shift_label`, `score_delta`。
 
 ---
 

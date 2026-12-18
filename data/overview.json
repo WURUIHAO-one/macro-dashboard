@@ -1,6 +1,6 @@
 {
   "as_of_date": "2026-12-17",
-  "generated_at": "2026-12-18T15:10:34Z",
+  "generated_at": "2026-12-18T16:41:17Z",
   "regime": {
     "growth_score": 36.5,
     "inflation_score": 43.6,
@@ -63,16 +63,16 @@
           "date": "2026-12-17"
         },
         {
-          "label": "10Y TIPS 实际利率",
-          "value": 2.86,
-          "unit": "%",
+          "label": "2Y−EFFR 隐含利差",
+          "value": 67.0,
+          "unit": "bps",
           "date": "2026-12-17"
         },
         {
-          "label": "10Y-2Y 利差",
-          "value": 0.18,
-          "unit": "pp",
-          "date": "2026-12-17"
+          "label": "ACM 10Y 期限溢价",
+          "value": 0.61,
+          "unit": "%",
+          "date": "2026-12-16"
         },
         {
           "label": "FOMC 目标中点",
@@ -85,7 +85,7 @@
     {
       "id": "usd_liquidity",
       "title": "美元流动性与财政管道",
-      "subtitle": "美联储净流动性、财政部每日 TGA 与 ON RRP",
+      "subtitle": "美联储净流动性、银行准备金、TGA 与 SOFR 资金面",
       "status_tone": "neutral",
       "primary_metric": {
         "label": "美联储净流动性",
@@ -94,7 +94,7 @@
         "date": "2026-12-16",
         "delta": -0.105,
         "delta_unit": "T USD",
-        "percentile": null
+        "percentile": 18.0
       },
       "secondary_metrics": [
         {
@@ -110,16 +110,16 @@
           "date": "2026-12-16"
         },
         {
-          "label": "ON RRP 规模",
-          "value": 19.5,
-          "unit": "B USD",
-          "date": "2026-12-17"
+          "label": "银行准备金 WRESBAL",
+          "value": 2.996,
+          "unit": "T USD",
+          "date": "2026-12-16"
         },
         {
-          "label": "美联储总资产",
-          "value": 6749679.0,
-          "unit": "M USD",
-          "date": "2026-12-16"
+          "label": "SOFR−IORB 利差",
+          "value": 2.0,
+          "unit": "bps",
+          "date": "2026-12-17"
         }
       ]
     },
@@ -140,9 +140,9 @@
       "secondary_metrics": [
         {
           "label": "芝加哥联储 NFCI",
-          "value": -0.518,
+          "value": -0.433,
           "unit": "pts",
-          "date": "2026-04-24"
+          "date": "2026-12-11"
         },
         {
           "label": "高收益债利差 HY OAS",
@@ -219,10 +219,10 @@
         {
           "series_id": "NFCI",
           "label": "金融条件 NFCI",
-          "value": -0.518,
+          "value": -0.433,
           "unit": "pts",
-          "date": "2026-04-24",
-          "delta": -0.02,
+          "date": "2026-12-11",
+          "delta": -0.004,
           "delta_unit": "pts"
         },
         {

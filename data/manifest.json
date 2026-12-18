@@ -1,6 +1,6 @@
 {
   "schema_version": "2.0",
-  "generated_at": "2026-12-18T15:10:34Z",
+  "generated_at": "2026-12-18T16:41:17Z",
   "as_of_date": "2026-12-17",
   "sources": {
     "FRED": {
@@ -23,7 +23,31 @@
       "status": "ok",
       "note": "Fetched live official data."
     },
+    "Treasury_UpcomingAuctions": {
+      "status": "ok",
+      "note": "Fetched live official data."
+    },
     "NYFed_RRP": {
+      "status": "ok",
+      "note": "Fetched live official data."
+    },
+    "NYFed_SOFR": {
+      "status": "ok",
+      "note": "Fetched live official data."
+    },
+    "NYFed_EFFR": {
+      "status": "ok",
+      "note": "Fetched live official data."
+    },
+    "Fed_PRATES_IORB": {
+      "status": "ok",
+      "note": "Fetched live official data."
+    },
+    "NYFed_ACM_TermPremia": {
+      "status": "ok",
+      "note": "Fetched live official data."
+    },
+    "EIA_WTI_Crude": {
       "status": "ok",
       "note": "Fetched live official data."
     },
@@ -54,6 +78,10 @@
     "Fed_RSS": {
       "status": "ok",
       "note": "Fetched live official data."
+    },
+    "Fed_Speeches": {
+      "status": "ok",
+      "note": "Fetched live official data."
     }
   },
   "files": {
@@ -64,7 +92,8 @@
       "inflation.json",
       "labor.json",
       "growth.json",
-      "schedule.json"
+      "schedule.json",
+      "fed-speakers.json"
     ],
     "legacy": [
       "cpi.json",
@@ -78,9 +107,9 @@
     ]
   },
   "coverage_summary": {
-    "total_series": 34,
-    "ok": 25,
-    "partial": 2,
+    "total_series": 41,
+    "ok": 34,
+    "partial": 0,
     "unavailable": 7,
     "fred_api_key_configured": false
   }

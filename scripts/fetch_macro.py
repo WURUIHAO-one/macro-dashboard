@@ -31,6 +31,7 @@ import math
 import os
 import re
 import statistics
+import struct
 import sys
 import urllib.error
 import urllib.parse
@@ -441,6 +442,326 @@ def fetch_nyfed_rrp(start_date: str) -> list[tuple[str, float]]:
     return sorted(by_date.items())
 
 
+def fetch_nyfed_ref_rate(rate_kind: str, start_date: str) -> list[tuple[str, float]]:
+    """Fetch NY Fed official daily reference rate (SOFR or EFFR) over [start_date, today]."""
+    end_date = TODAY_UTC.isoformat()
+    if rate_kind == "sofr":
+        path = "secured/sofr"
+    elif rate_kind == "effr":
+        path = "unsecured/effr"
+    else:
+        raise ValueError(f"Unsupported NY Fed rate kind: {rate_kind}")
+    url = (
+        f"https://markets.newyorkfed.org/api/rates/{path}/search.json"
+        f"?startDate={start_date}&endDate={end_date}"
+    )
+    raw = http_get(url, timeout=22)
+    doc = json.loads(raw.decode("utf-8"))
+    by_date: dict[str, float] = {}
+    for row in doc.get("refRates", []):
+        d = (row.get("effectiveDate") or "")[:10]
+        v = safe_float(row.get("percentRate"))
+        if d and v is not None:
+            by_date[d] = v
+    return sorted(by_date.items())
+
+
+def fetch_fed_prates_iorb(start_date: str) -> list[tuple[str, float]]:
+    """Fetch Federal Reserve official Policy Rates XML zip for daily IORB (RESBM_N.D) + legacy IOER."""
+    url = "https://www.federalreserve.gov/releases/prates/data/FRB_PRATES_xml.zip"
+    raw = http_get(url, timeout=25)
+    by_date: dict[str, float] = {}
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        data_name = next((n for n in zf.namelist() if n.lower().endswith("data.xml")), None)
+        if not data_name:
+            return []
+        root = ET.fromstring(zf.read(data_name))
+    # First read legacy IOER (RESBME_N.D) then overwrite with IORB (RESBM_N.D)
+    series_priority = {"RESBME_N.D": 1, "RESBM_N.D": 2}
+    collected: dict[str, tuple[int, float]] = {}
+    for elem in root.iter():
+        if not elem.tag.endswith("Series"):
+            continue
+        sname = elem.attrib.get("SERIES_NAME", "")
+        prio = series_priority.get(sname)
+        if not prio:
+            continue
+        for obs in elem:
+            if not obs.tag.endswith("Obs"):
+                continue
+            d = (obs.attrib.get("TIME_PERIOD") or "")[:10]
+            v = safe_float(obs.attrib.get("OBS_VALUE"))
+            if d and d >= start_date and v is not None:
+                prev = collected.get(d)
+                if prev is None or prio >= prev[0]:
+                    collected[d] = (prio, v)
+    for d, (_, v) in collected.items():
+        by_date[d] = v
+    return sorted(by_date.items())
+
+
+# ---------------------------------------------------------------------------
+# Pure stdlib OLE2 / BIFF8 (.xls) parser (for EIA WTI & NY Fed ACM XLS)
+# ---------------------------------------------------------------------------
+
+def _ole2_read_stream(data: bytes, target_names: tuple[str, ...]) -> bytes:
+    if len(data) < 512 or data[:8] != b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+        raise ValueError("Not a valid OLE2 compound document")
+    sec_shift = struct.unpack_from("<H", data, 30)[0]
+    sec_size = 1 << sec_shift
+    dir_start = struct.unpack_from("<i", data, 48)[0]
+    mini_cutoff = struct.unpack_from("<I", data, 56)[0]
+    difat_start = struct.unpack_from("<i", data, 68)[0]
+    difat_count = struct.unpack_from("<I", data, 72)[0]
+
+    def sec_off(sid: int) -> int:
+        return (sid + 1) * sec_size
+
+    fat_sids = list(struct.unpack_from("<109i", data, 76))
+    cur_difat = difat_start
+    for _ in range(difat_count):
+        if cur_difat < 0:
+            break
+        off = sec_off(cur_difat)
+        n_ents = sec_size // 4 - 1
+        fat_sids.extend(struct.unpack_from(f"<{n_ents}i", data, off))
+        cur_difat = struct.unpack_from("<i", data, off + n_ents * 4)[0]
+    fat_sids = [s for s in fat_sids if s >= 0]
+
+    fat: list[int] = []
+    ents_per_sec = sec_size // 4
+    for s in fat_sids:
+        off = sec_off(s)
+        fat.extend(struct.unpack_from(f"<{ents_per_sec}i", data, off))
+
+    def read_chain(start_sid: int, size: int | None = None) -> bytes:
+        chunks: list[bytes] = []
+        sid = start_sid
+        seen: set[int] = set()
+        while 0 <= sid < len(fat) and sid not in seen:
+            seen.add(sid)
+            off = sec_off(sid)
+            chunks.append(data[off : off + sec_size])
+            sid = fat[sid]
+        res = b"".join(chunks)
+        return res[:size] if size is not None else res
+
+    dir_bytes = read_chain(dir_start)
+    targets_lower = {t.lower() for t in target_names}
+    for i in range(0, len(dir_bytes), 128):
+        entry = dir_bytes[i : i + 128]
+        if len(entry) < 128:
+            break
+        name_len = struct.unpack_from("<H", entry, 64)[0]
+        if name_len < 2 or name_len > 64:
+            continue
+        name = entry[: name_len - 2].decode("utf-16-le", errors="ignore")
+        if entry[66] == 2 and name.lower() in targets_lower:
+            start_sid = struct.unpack_from("<i", entry, 116)[0]
+            size = struct.unpack_from("<I", entry, 120)[0]
+            if size >= mini_cutoff:
+                return read_chain(start_sid, size)
+    raise ValueError(f"OLE2 stream {target_names} not found")
+
+
+def parse_biff8_sheets(
+    xls_bytes: bytes, target_sheet_names: set[str] | None = None
+) -> dict[str, dict[int, dict[int, Any]]]:
+    wb = _ole2_read_stream(xls_bytes, ("Workbook", "Book"))
+    pos = 0
+    n = len(wb)
+    sst: list[str] = []
+    sheet_defs: list[tuple[int, str]] = []
+
+    while pos + 4 <= n:
+        rec_id, rec_len = struct.unpack_from("<HH", wb, pos)
+        rec_data = wb[pos + 4 : pos + 4 + rec_len]
+        pos += 4 + rec_len
+        if rec_id == 0x000A:  # EOF
+            break
+        if rec_id == 0x0085 and rec_len >= 8:  # BOUNDSHEET
+            offset = struct.unpack_from("<I", rec_data, 0)[0]
+            slen = rec_data[6]
+            flags = rec_data[7]
+            sname = (
+                rec_data[8 : 8 + slen * 2].decode("utf-16-le", errors="ignore")
+                if (flags & 0x01)
+                else rec_data[8 : 8 + slen].decode("latin-1", errors="ignore")
+            )
+            sheet_defs.append((offset, sname))
+        elif rec_id == 0x00FC and rec_len >= 8:  # SST + CONTINUE
+            chunks = [rec_data]
+            while pos + 4 <= n:
+                nid, nlen = struct.unpack_from("<HH", wb, pos)
+                if nid != 0x003C:
+                    break
+                chunks.append(wb[pos + 4 : pos + 4 + nlen])
+                pos += 4 + nlen
+            ci = 0
+            co = 8
+            unique_cnt = struct.unpack_from("<I", chunks[0], 4)[0]
+
+            def read_raw(k: int) -> bytes:
+                nonlocal ci, co
+                out = bytearray()
+                while len(out) < k and ci < len(chunks):
+                    avail = len(chunks[ci]) - co
+                    if avail <= 0:
+                        ci += 1
+                        co = 0
+                        continue
+                    take = min(k - len(out), avail)
+                    out.extend(chunks[ci][co : co + take])
+                    co += take
+                return bytes(out)
+
+            def read_str_chars(nchars: int, is_utf16: bool) -> str:
+                nonlocal ci, co
+                parts: list[str] = []
+                rem = nchars
+                u16 = is_utf16
+                while rem > 0 and ci < len(chunks):
+                    if co >= len(chunks[ci]):
+                        ci += 1
+                        co = 0
+                        if ci >= len(chunks):
+                            break
+                        u16 = bool(chunks[ci][0] & 0x01)
+                        co = 1
+                    bpc = 2 if u16 else 1
+                    avail_chars = (len(chunks[ci]) - co) // bpc
+                    take = min(rem, avail_chars)
+                    seg = chunks[ci][co : co + take * bpc]
+                    parts.append(seg.decode("utf-16-le" if u16 else "latin-1", errors="ignore"))
+                    co += take * bpc
+                    rem -= take
+                return "".join(parts)
+
+            for _ in range(unique_cnt):
+                hdr = read_raw(3)
+                if len(hdr) < 3:
+                    break
+                nchars = struct.unpack_from("<H", hdr, 0)[0]
+                flags = hdr[2]
+                rt_cnt = struct.unpack_from("<H", read_raw(2), 0)[0] if (flags & 0x08) else 0
+                ext_len = struct.unpack_from("<I", read_raw(4), 0)[0] if (flags & 0x04) else 0
+                sst.append(read_str_chars(nchars, bool(flags & 0x01)))
+                if rt_cnt:
+                    read_raw(rt_cnt * 4)
+                if ext_len:
+                    read_raw(ext_len)
+
+    def decode_rk(rk_val: int) -> float:
+        if rk_val & 0x02:
+            v = float(rk_val >> 2)
+        else:
+            v = struct.unpack("<d", struct.pack("<II", 0, rk_val & 0xFFFFFFFC))[0]
+        if rk_val & 0x01:
+            v /= 100.0
+        return v
+
+    out_sheets: dict[str, dict[int, dict[int, Any]]] = {}
+    for offset, sname in sheet_defs:
+        if target_sheet_names is not None and sname not in target_sheet_names:
+            continue
+        rows: dict[int, dict[int, Any]] = {}
+        p = offset
+        while p + 4 <= n:
+            rid, rlen = struct.unpack_from("<HH", wb, p)
+            rd = wb[p + 4 : p + 4 + rlen]
+            p += 4 + rlen
+            if rid == 0x000A:
+                break
+            elif rid == 0x0203 and rlen >= 14:  # NUMBER
+                r, c, _xf, val = struct.unpack_from("<HHHd", rd, 0)
+                rows.setdefault(r, {})[c] = val
+            elif rid == 0x027E and rlen >= 10:  # RK
+                r, c, _xf, rk = struct.unpack_from("<HHHI", rd, 0)
+                rows.setdefault(r, {})[c] = decode_rk(rk)
+            elif rid == 0x00BD and rlen >= 6:  # MULRK
+                r, c_first = struct.unpack_from("<HH", rd, 0)
+                c_last = struct.unpack_from("<H", rd, rlen - 2)[0]
+                row_d = rows.setdefault(r, {})
+                for idx, c in enumerate(range(c_first, c_last + 1)):
+                    off_k = 4 + idx * 6
+                    if off_k + 6 <= rlen - 2:
+                        rk = struct.unpack_from("<I", rd, off_k + 2)[0]
+                        row_d[c] = decode_rk(rk)
+            elif rid == 0x00FD and rlen >= 10:  # LABELSST
+                r, c, _xf, sidx = struct.unpack_from("<HHHI", rd, 0)
+                if sidx < len(sst):
+                    rows.setdefault(r, {})[c] = sst[sidx]
+            elif rid == 0x0204 and rlen >= 8:  # LABEL
+                r, c, _xf, slen = struct.unpack_from("<HHHH", rd, 0)
+                rows.setdefault(r, {})[c] = rd[8 : 8 + slen].decode("latin-1", errors="ignore")
+        out_sheets[sname] = rows
+    return out_sheets
+
+
+def fetch_nyfed_acm_tp10(start_date: str) -> list[tuple[str, float]]:
+    """Fetch NY Fed official ACM 10-Year Treasury Term Premia (daily ACMTP10, %) from ACMTermPremium.xls."""
+    url = "https://www.newyorkfed.org/medialibrary/media/research/data_indicators/ACMTermPremium.xls"
+    raw = http_get(url, timeout=45, retries=2)
+    sheets = parse_biff8_sheets(raw, {"ACM Daily"})
+    rows = sheets.get("ACM Daily")
+    if not rows:
+        return []
+    header = rows.get(0, {})
+    tp10_col = None
+    for col_idx, name in header.items():
+        if str(name).strip().upper() == "ACMTP10":
+            tp10_col = col_idx
+            break
+    if tp10_col is None:
+        return []
+    d0 = datetime.date(1899, 12, 30)
+    out: list[tuple[str, float]] = []
+    for r_idx in sorted(rows.keys()):
+        if r_idx == 0:
+            continue
+        row = rows[r_idx]
+        raw_d = row.get(0)
+        val = safe_float(row.get(tp10_col))
+        if raw_d is None or val is None:
+            continue
+        iso: str | None = None
+        if isinstance(raw_d, (int, float)) and raw_d > 20000:
+            iso = (d0 + datetime.timedelta(days=int(round(raw_d)))).isoformat()
+        else:
+            s = str(raw_d).strip()
+            for fmt in ("%d-%b-%Y", "%Y-%m-%d", "%m/%d/%Y"):
+                try:
+                    iso = datetime.datetime.strptime(s, fmt).date().isoformat()
+                    break
+                except ValueError:
+                    continue
+        if iso and iso >= start_date:
+            out.append((iso, round(val, 4)))
+    return out
+
+
+def fetch_eia_wti(start_date: str) -> list[tuple[str, float]]:
+    """Fetch official EIA Cushing, OK WTI Spot Price FOB (USD/bbl) daily series from RWTCd.xls."""
+    url = "https://www.eia.gov/dnav/pet/hist_xls/RWTCd.xls"
+    raw = http_get(url, timeout=25, retries=2)
+    sheets = parse_biff8_sheets(raw, {"Data 1"})
+    rows = sheets.get("Data 1")
+    if not rows:
+        return []
+    d0 = datetime.date(1899, 12, 30)
+    out: list[tuple[str, float]] = []
+    for r_idx in sorted(rows.keys()):
+        row = rows[r_idx]
+        raw_d = row.get(0)
+        val = safe_float(row.get(1))
+        if not isinstance(raw_d, (int, float)) or raw_d < 20000 or val is None:
+            continue
+        iso = (d0 + datetime.timedelta(days=int(round(raw_d)))).isoformat()
+        if iso >= start_date:
+            out.append((iso, round(val, 2)))
+    return out
+
+
 def fetch_cboe_vix(start_date: str) -> list[tuple[str, float]]:
     url = "https://cdn.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv"
     raw = http_get(url, timeout=20)
@@ -462,23 +783,39 @@ def fetch_cboe_vix(start_date: str) -> list[tuple[str, float]]:
 
 
 def fetch_chicago_fed_nfci(start_date: str) -> list[tuple[str, float]]:
-    url = "https://www.chicagofed.org/-/media/publications/nfci/nfci-data-series-csv.csv"
-    raw = http_get(url, timeout=20)
-    text = raw.decode("utf-8-sig", errors="ignore")
-    out: list[tuple[str, float]] = []
-    reader = csv.DictReader(io.StringIO(text))
-    for row in reader:
-        ds = (row.get("Friday_of_Week") or "").strip()
+    """Fetch Chicago Fed weekly NFCI CSV (prioritizing live api.data.chicagofed.org endpoint)."""
+    urls = [
+        "https://api.data.chicagofed.org/NFCI/nfci-data-series-csv.csv",
+        "https://www.chicagofed.org/-/media/publications/nfci/nfci-data-series-csv.csv",
+    ]
+    last_err: Exception | None = None
+    for url in urls:
         try:
-            d = datetime.datetime.strptime(ds, "%m/%d/%Y").date().isoformat()
-        except ValueError:
-            continue
-        if d < start_date:
-            continue
-        v = safe_float(row.get("NFCI"))
-        if v is not None:
-            out.append((d, v))
-    return out
+            raw = http_get(url, timeout=20)
+            text = raw.decode("utf-8-sig", errors="ignore")
+            out: list[tuple[str, float]] = []
+            reader = csv.DictReader(io.StringIO(text))
+            for row in reader:
+                ds = (row.get("Friday_of_Week") or "").strip()
+                d: str | None = None
+                for fmt in ("%m/%d/%Y", "%Y-%m-%d"):
+                    try:
+                        d = datetime.datetime.strptime(ds, fmt).date().isoformat()
+                        break
+                    except ValueError:
+                        continue
+                if not d or d < start_date:
+                    continue
+                v = safe_float(row.get("NFCI"))
+                if v is not None:
+                    out.append((d, v))
+            if out:
+                return out
+        except Exception as exc:
+            last_err = exc
+    if last_err:
+        raise last_err
+    return []
 
 
 def fetch_cleveland_median_cpi(start_date: str) -> list[tuple[str, float]]:
@@ -581,14 +918,14 @@ def fetch_bea_nipa(min_year: int) -> dict[str, dict[str, float]]:
 
 
 def fetch_fed_h41_latest() -> dict[str, list[tuple[str, float]]]:
-    """Parse current Fed H.4.1 release HTML for latest & prior-week Wednesday WALCL and WTREGEN (M USD)."""
+    """Parse current Fed H.4.1 release HTML for latest & prior-week WALCL, WTREGEN, and WRESBAL (M USD)."""
     url = "https://www.federalreserve.gov/releases/h41/current/h41.htm"
     raw = http_get(url, timeout=20)
     text = raw.decode("utf-8", errors="ignore")
 
     m_date = re.search(r"Wednesday\s+([A-Z][a-z]+\s+\d{1,2},\s+\d{4})", text)
     if not m_date:
-        return {"WALCL": [], "WTREGEN": []}
+        return {"WALCL": [], "WTREGEN": [], "WRESBAL": []}
     date_str = m_date.group(1)
     wed_dt: datetime.date | None = None
     for fmt in ("%b %d, %Y", "%B %d, %Y"):
@@ -598,7 +935,7 @@ def fetch_fed_h41_latest() -> dict[str, list[tuple[str, float]]]:
         except ValueError:
             continue
     if wed_dt is None:
-        return {"WALCL": [], "WTREGEN": []}
+        return {"WALCL": [], "WTREGEN": [], "WRESBAL": []}
     prev_wed = wed_dt - datetime.timedelta(days=7)
 
     def parse_h41_num(cell: str) -> float | None:
@@ -608,6 +945,7 @@ def fetch_fed_h41_latest() -> dict[str, list[tuple[str, float]]]:
 
     walcl_pts: list[tuple[str, float]] = []
     tga_pts: list[tuple[str, float]] = []
+    res_pts: list[tuple[str, float]] = []
 
     rows = re.findall(r"<tr[^>]*>(.*?)</tr>", text, re.S | re.I)
     for r in rows:
@@ -618,7 +956,7 @@ def fetch_fed_h41_latest() -> dict[str, list[tuple[str, float]]]:
         if len(cells) < 4:
             continue
         label = cells[0]
-        # Consolidated Statement table has columns: [Label, Eliminations, Wednesday level, Change 1w, Change 1y]
+        # Consolidated Statement table: [Label, Eliminations, Wednesday level, Change 1w, Change 1y]
         if label == "Total assets" and not walcl_pts and cells[1].startswith("("):
             lvl = parse_h41_num(cells[2])
             chg1w = parse_h41_num(cells[3])
@@ -633,7 +971,57 @@ def fetch_fed_h41_latest() -> dict[str, list[tuple[str, float]]]:
                 if chg1w is not None:
                     tga_pts.append((prev_wed.isoformat(), lvl - chg1w))
                 tga_pts.append((wed_dt.isoformat(), lvl))
-    return {"WALCL": walcl_pts, "WTREGEN": tga_pts}
+        # Table 1 Factors Absorbing Reserve Funds: [Label, Week avg, Chg 1w, Chg 1y, Wednesday level]
+        if "Reserve balances with Federal Reserve Banks" in label and not res_pts:
+            avg_lvl = parse_h41_num(cells[1])
+            chg1w = parse_h41_num(cells[2])
+            if avg_lvl is not None and avg_lvl > 500_000:
+                if chg1w is not None:
+                    res_pts.append((prev_wed.isoformat(), avg_lvl - chg1w))
+                res_pts.append((wed_dt.isoformat(), avg_lvl))
+    return {"WALCL": walcl_pts, "WTREGEN": tga_pts, "WRESBAL": res_pts}
+
+
+def fetch_fed_h41_full(start_date: str) -> dict[str, list[tuple[str, float]]]:
+    """Fetch Federal Reserve official H.4.1 XML zip for full 5Y weekly WALCL, WTREGEN, and WRESBAL (M USD)."""
+    url = "https://www.federalreserve.gov/releases/h41/data/FRB_h41_xml.zip"
+    target_map = {
+        "RESPPMA_N.WW": "WALCL",       # Total assets (less eliminations), Wednesday level, M USD
+        "RESPPLLDT_N.WW": "WTREGEN",   # U.S. Treasury, General Account, Wednesday level, M USD
+        "RESH4R_XAW_N.WW": "WRESBAL",  # Reserve balances with Federal Reserve Banks, week avg, M USD
+    }
+    out: dict[str, list[tuple[str, float]]] = {"WALCL": [], "WTREGEN": [], "WRESBAL": []}
+    try:
+        raw = http_get(url, timeout=45, retries=2)
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            data_name = next((n for n in zf.namelist() if n.lower().endswith("data.xml")), None)
+            if not data_name:
+                raise RuntimeError("H41_data.xml not found in zip")
+            xml_text = zf.read(data_name).decode("utf-8", errors="ignore")
+        obs_re = re.compile(r'OBS_VALUE="([^"]+)"\s+TIME_PERIOD="(\d{4}-\d{2}-\d{2})"')
+        for series_code, out_key in target_map.items():
+            marker = f'SERIES_NAME="{series_code}"'
+            pos = xml_text.find(marker)
+            if pos < 0:
+                continue
+            end = xml_text.find("</frb:Series>", pos)
+            if end < 0:
+                end = xml_text.find("Series>", pos)
+            block = xml_text[pos:end] if end > pos else ""
+            pts: list[tuple[str, float]] = []
+            for val_s, dt_s in obs_re.findall(block):
+                if dt_s < start_date:
+                    continue
+                v = safe_float(val_s)
+                if v is not None:
+                    pts.append((dt_s, v))
+            if pts:
+                out[out_key] = pts
+        if out["WALCL"] and out["WRESBAL"]:
+            return out
+    except Exception as exc:
+        print(f"[WARN] Fed H.4.1 XML zip fallback to current HTML: {exc}", file=sys.stderr)
+    return fetch_fed_h41_latest()
 
 
 def fetch_fiscaldata_tga_daily(start_date: str) -> list[tuple[str, float]]:
@@ -866,6 +1254,7 @@ def fetch_treasury_auctions(months_back: int = 12) -> tuple[list[dict[str, Any]]
     recent_key = [
         {
             "issue_date": r["issue_date"],
+            "auction_date": r["record_date"],
             "record_date": r["record_date"],
             "security_type": r["security_type"],
             "security_term": r["security_term"],
@@ -880,13 +1269,80 @@ def fetch_treasury_auctions(months_back: int = 12) -> tuple[list[dict[str, Any]]
     return issuance_mix, recent_key, status
 
 
+def fetch_treasury_upcoming_auctions() -> list[dict[str, Any]]:
+    """Fetch upcoming US Treasury auction schedule (announcement, auction & settlement drain dates + offering size)."""
+    url = "https://www.treasurydirect.gov/TA_WS/securities/upcoming?format=json"
+    raw = http_get(url, timeout=22)
+    items = json.loads(raw.decode("utf-8"))
+    if not isinstance(items, list):
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str, str]] = set()
+    for r in items:
+        ann_d = (r.get("announcementDate") or "")[:10] or None
+        auc_d = (
+            r.get("competitiveAuctionCloseDate")
+            or r.get("auctionDate")
+            or r.get("recordDate")
+            or ""
+        )[:10] or None
+        iss_d = (r.get("issueDate") or "")[:10] or None
+        if not (auc_d or iss_d):
+            continue
+        sec_type_raw = (r.get("type") or r.get("announcedAsSecurityType") or "").strip()
+        if r.get("inflationProtected") == "Yes" or "TIPS" in sec_type_raw.upper():
+            sec_type = "TIPS"
+        elif r.get("floatingRate") == "Yes" or "FRN" in sec_type_raw.upper():
+            sec_type = "FRN"
+        elif "CMB" in sec_type_raw.upper():
+            sec_type = "CMB"
+        else:
+            sec_type = sec_type_raw or "Treasury"
+        orig_term = (r.get("originalSecurityTerm") or "").strip()
+        sec_term = (r.get("securityTerm") or orig_term or "").strip()
+        off_amt = safe_float(r.get("offeringAmount"))
+        reopening = str(r.get("reopening") or r.get("announcedAsReopening") or "").strip().lower() == "yes"
+        cusip = (r.get("cusip") or r.get("announcedAsCusip") or "").strip()
+        key = (cusip or sec_term, sec_type, auc_d or "", iss_d or "")
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(
+            {
+                "cusip": cusip,
+                "announcement_date": ann_d,
+                "auction_date": auc_d,
+                "issue_date": iss_d,
+                "security_type": sec_type,
+                "security_term": sec_term,
+                "original_term": orig_term or sec_term,
+                "offering_b_usd": round(off_amt / 1e9, 2) if off_amt is not None and off_amt > 0 else None,
+                "reopening": reopening,
+            }
+        )
+    out.sort(key=lambda x: (x["auction_date"] or x["issue_date"] or "9999-99-99", x["issue_date"] or "9999-99-99", x["security_type"]))
+    return out
+
+
 def fetch_fed_rss_releases(limit: int = 12) -> tuple[list[dict[str, Any]], str]:
-    """Fetch official Federal Reserve RSS feeds for monetary, regulatory, liquidity & legislation updates."""
+    """Fetch high-signal Federal Reserve official RSS releases (denoised + deterministic Chinese digest)."""
+    # Exclude press_orders.xml which consists almost exclusively of small-bank M&A / holding company application approvals
     feeds = [
         ("https://www.federalreserve.gov/feeds/press_monetary.xml", "monetary"),
         ("https://www.federalreserve.gov/feeds/press_bcreg.xml", "regulatory"),
-        ("https://www.federalreserve.gov/feeds/press_orders.xml", "regulatory"),
     ]
+    noise_re = re.compile(
+        r"(approval of (?:two |three )?applications? by|"
+        r"approval of notice|"
+        r"smaller loan exemption from appraisal|"
+        r"consumer leasing rules|"
+        r"truth in lending|"
+        r"enforcement action|"
+        r"written agreement with|"
+        r"termination of enforcement|"
+        r"prohibition order)",
+        re.I,
+    )
     items: list[dict[str, Any]] = []
     seen_urls: set[str] = set()
 
@@ -904,9 +1360,10 @@ def fetch_fed_rss_releases(limit: int = 12) -> tuple[list[dict[str, Any]], str]:
                 "reserve balance",
                 "btfp",
                 "discount window",
+                "discount rate",
             )
         ):
-            return "liquidity"
+            return "liquidity" if default_cat != "monetary" or "discount" not in blob else "monetary"
         if default_cat == "monetary":
             return "monetary"
         if any(
@@ -920,10 +1377,46 @@ def fetch_fed_rss_releases(limit: int = 12) -> tuple[list[dict[str, Any]], str]:
                 "proposed rule",
                 "basel",
                 "capital framework",
+                "supplementary leverage",
+                "slr",
             )
         ):
             return "legislation"
         return "regulatory"
+
+    def localize_release(title: str, desc: str, cat: str) -> tuple[str, str]:
+        tl = title.lower()
+        if "issues fomc statement" in tl:
+            return "FOMC 发布最新货币政策声明", "美联储公开市场委员会公布联邦基金目标利率区间与货币政策立场声明。"
+        if "economic projections" in tl:
+            return "美联储发布 FOMC 经济预测摘要（SEP / 点阵图）", "公布与会官员对 GDP、失业率、核心 PCE 及联邦基金利率路径的中位数预测。"
+        if "minutes of the federal open market committee" in tl:
+            return "美联储公布 FOMC 货币政策会议纪要", "披露最近一次 FOMC 议息会议关于通胀、就业与利率路径的内部讨论细节。"
+        if "minutes of the board's discount rate meetings" in tl:
+            return "美联储理事会公布贴现率会议纪要", "披露各地区联储银行关于一级信贷贴现率调整的建议及理事会决议。"
+        if "tentative schedule of federal open market committee" in tl:
+            return "美联储公布 FOMC 年度议息会议排期", "更新公开市场委员会未来年度例会日程安排。"
+        if "regulatory capital framework" in tl or "basel" in tl:
+            return "监管机构发布银行资本框架现代化最终规则", "涉及美国银行体系资本金要求与巴塞尔监管规则落地，影响银行放贷与美债做市能力。"
+        if "stress test" in tl:
+            return "美联储敲定银行压力测试透明度与资本缓冲调整", "优化年度压力测试披露框架并降低压力资本缓冲（SCB）波动性。"
+        if "fixed-dollar thresholds" in tl or "dollar thresholds" in tl:
+            return "美联储就更新多项银行监管金额门槛公开征求意见", "按名义经济规模变化定期调整多项银行审慎监管规则的资产/金额适用门槛。"
+        if "resolution plan" in tl:
+            return "监管机构发布大型银行机构处置计划（生前遗嘱）反馈", "评估系统重要性银行危机处置预案与资本/流动性缓冲稳健性。"
+        if "third-party risk management" in tl:
+            return "监管机构延长第三方风险管理指引征求意见期", "涉及银行与金融科技/外部服务商合作的风险管理监管框架。"
+        if "regulation o" in tl:
+            return "美联储延长 Regulation O 现代化提案征求意见期", "涉及银行内部关联方信贷规则修订。"
+        if "balance sheet" in tl or "reserve" in tl or "repo" in tl:
+            return "美联储发布资产负债表与流动性工具公告", "涉及准备金管理、缩表（QT）或公开市场回购流动性操作。"
+        cat_zh = {
+            "monetary": "美联储货币政策官方公告",
+            "liquidity": "美联储流动性与操作公告",
+            "legislation": "美联储监管法规与资本规则公告",
+            "regulatory": "美联储银行审慎监管公告",
+        }.get(cat, "美联储官方公告")
+        return cat_zh, (desc[:160] if desc else title)
 
     for url, default_cat in feeds:
         try:
@@ -932,13 +1425,15 @@ def fetch_fed_rss_releases(limit: int = 12) -> tuple[list[dict[str, Any]], str]:
         except Exception as exc:
             print(f"[WARN] Fed RSS error ({url}): {exc}", file=sys.stderr)
             continue
-        for it in root.findall(".//item")[:10]:
+        for it in root.findall(".//item")[:15]:
             link = (it.findtext("link") or "").strip()
             if not link or link in seen_urls:
                 continue
-            seen_urls.add(link)
             title = re.sub(r"\s+", " ", html.unescape(it.findtext("title") or "")).strip()
             desc = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", it.findtext("description") or ""))).strip()
+            if noise_re.search(title) or noise_re.search(desc):
+                continue
+            seen_urls.add(link)
             pub_raw = (it.findtext("pubDate") or "").strip()
             iso_date = TODAY_UTC.isoformat()
             if pub_raw:
@@ -947,23 +1442,675 @@ def fetch_fed_rss_releases(limit: int = 12) -> tuple[list[dict[str, Any]], str]:
                     iso_date = dt.date().isoformat()
                 except Exception:
                     pass
+            cat = classify(default_cat, title, desc)
+            title_zh, summary_zh = localize_release(title, desc, cat)
             summary = desc[:220] if desc else title
             items.append(
                 {
                     "date": iso_date,
-                    "category": classify(default_cat, title, desc),
+                    "category": cat,
                     "title": title,
+                    "title_zh": title_zh,
                     "summary": summary,
+                    "summary_zh": summary_zh,
                     "url": link,
                 }
             )
 
     items.sort(key=lambda x: (x["date"], x["category"] == "monetary"), reverse=True)
-    # Ensure a balanced mix led by monetary releases
     monetary = [x for x in items if x["category"] in {"monetary", "liquidity"}][:7]
     others = [x for x in items if x not in monetary][:5]
     merged = sorted(monetary + others, key=lambda x: x["date"], reverse=True)[:limit]
     return merged, ("ok" if merged else "unavailable")
+
+
+# ---------------------------------------------------------------------------
+# Official Fed Speakers History + Objective Policy Stance & Shift Scoring
+# ---------------------------------------------------------------------------
+
+FED_OFFICIAL_PROFILES: dict[str, dict[str, str]] = {
+    "warsh": {
+        "name_zh": "凯文·沃什",
+        "name_en": "Kevin Warsh",
+        "role_zh": "美联储主席",
+        "role_en": "Chairman",
+        "voter_status": "永久票委",
+        "priority": "1",
+    },
+    "powell": {
+        "name_zh": "杰罗姆·鲍威尔",
+        "name_en": "Jerome H. Powell",
+        "role_zh": "美联储理事（前主席）",
+        "role_en": "Governor (Former Chair)",
+        "voter_status": "永久票委",
+        "priority": "2",
+    },
+    "williams": {
+        "name_zh": "约翰·威廉姆斯",
+        "name_en": "John C. Williams",
+        "role_zh": "纽约联储主席（FOMC 副主席）",
+        "role_en": "President, NY Fed",
+        "voter_status": "永久票委",
+        "priority": "3",
+    },
+    "jefferson": {
+        "name_zh": "菲利普·杰斐逊",
+        "name_en": "Philip N. Jefferson",
+        "role_zh": "美联储副主席",
+        "role_en": "Vice Chair",
+        "voter_status": "永久票委",
+        "priority": "4",
+    },
+    "bowman": {
+        "name_zh": "米歇尔·鲍曼",
+        "name_en": "Michelle W. Bowman",
+        "role_zh": "金融监管副主席",
+        "role_en": "Vice Chair for Supervision",
+        "voter_status": "永久票委",
+        "priority": "5",
+    },
+    "waller": {
+        "name_zh": "克里斯托弗·沃勒",
+        "name_en": "Christopher J. Waller",
+        "role_zh": "美联储理事",
+        "role_en": "Governor",
+        "voter_status": "永久票委",
+        "priority": "6",
+    },
+    "cook": {
+        "name_zh": "丽莎·库克",
+        "name_en": "Lisa D. Cook",
+        "role_zh": "美联储理事",
+        "role_en": "Governor",
+        "voter_status": "永久票委",
+        "priority": "7",
+    },
+    "barr": {
+        "name_zh": "迈克尔·巴尔",
+        "name_en": "Michael S. Barr",
+        "role_zh": "美联储理事",
+        "role_en": "Governor",
+        "voter_status": "永久票委",
+        "priority": "8",
+    },
+    "miran": {
+        "name_zh": "斯蒂芬·米兰",
+        "name_en": "Stephen I. Miran",
+        "role_zh": "美联储理事",
+        "role_en": "Governor",
+        "voter_status": "永久票委",
+        "priority": "9",
+    },
+    "kugler": {
+        "name_zh": "阿德里安娜·库格勒",
+        "name_en": "Adriana D. Kugler",
+        "role_zh": "美联储前理事",
+        "role_en": "Former Governor",
+        "voter_status": "历史记录",
+        "priority": "10",
+    },
+}
+
+HAWKISH_PHRASES: list[tuple[str, float, str]] = [
+    ("upside risks to inflation", 1.8, "通胀上行风险"),
+    ("inflation remains elevated", 1.5, "通胀仍处高位"),
+    ("inflation remains above", 1.4, "通胀高于目标"),
+    ("inflation pressures have persisted", 1.6, "通胀压力持续"),
+    ("persistent inflation", 1.4, "通胀持续粘性"),
+    ("sticky inflation", 1.5, "粘性通胀"),
+    ("bringing inflation down", 1.1, "致力于压低通胀"),
+    ("bring inflation down", 1.1, "压低通胀"),
+    ("reaccelerating inflation", 1.8, "通胀再加速"),
+    ("higher for longer", 1.6, "高利率维持更久"),
+    ("restrictive stance", 1.2, "限制性政策立场"),
+    ("restrictive monetary policy", 1.2, "限制性货币政策"),
+    ("sufficiently restrictive", 1.3, "足够限制性"),
+    ("not in a hurry", 1.4, "不急于降息"),
+    ("no rush to", 1.4, "不急于调整"),
+    ("patient", 0.7, "保持耐心"),
+    ("cautious approach", 1.0, "谨慎行事"),
+    ("cautious about", 0.9, "谨慎对待"),
+    ("further tightening", 1.8, "进一步收紧"),
+    ("additional firming", 1.8, "额外加息收紧"),
+    ("rate increase", 1.6, "加息"),
+    ("raise the target range", 1.8, "上调目标利率区间"),
+    ("raising the federal funds rate", 1.8, "提高联邦基金利率"),
+    ("tighten policy", 1.6, "收紧政策"),
+    ("tightening monetary policy", 1.6, "收紧货币政策"),
+    ("vigilant", 1.0, "保持警惕"),
+    ("broadening", 0.8, "价格上涨扩散"),
+    ("price stability remains", 0.9, "物价稳定优先"),
+    ("inflation expectations", 0.7, "通胀预期锚定"),
+    ("overheating", 1.3, "经济过热"),
+]
+
+DOVISH_PHRASES: list[tuple[str, float, str]] = [
+    ("downside risks to employment", 1.8, "就业下行风险"),
+    ("downside risks to the labor market", 1.8, "劳动力市场下行风险"),
+    ("labor market has cooled", 1.4, "就业市场降温"),
+    ("labor market has softened", 1.5, "就业市场走软"),
+    ("cooling labor market", 1.4, "就业降温"),
+    ("softening labor market", 1.5, "就业走弱"),
+    ("rising unemployment", 1.5, "失业率上升"),
+    ("rate cut", 1.6, "降息"),
+    ("cut rates", 1.6, "降息"),
+    ("lower the target range", 1.8, "下调目标利率区间"),
+    ("lowering the policy rate", 1.7, "下调政策利率"),
+    ("reduce the policy rate", 1.6, "降低政策利率"),
+    ("policy normalization", 1.2, "政策正常化"),
+    ("move toward neutral", 1.4, "向中性利率靠拢"),
+    ("less restrictive", 1.3, "降低限制性程度"),
+    ("recalibration", 1.1, "政策再校准"),
+    ("disinflation", 1.1, "去通胀进程"),
+    ("confidence that inflation is moving", 1.3, "对通胀回落有信心"),
+    ("inflation has eased", 1.2, "通胀已缓和"),
+    ("inflation has cooled", 1.2, "通胀已降温"),
+    ("support maximum employment", 1.2, "支持充分就业"),
+    ("accommodative", 1.1, "宽松立场"),
+    ("slowing growth", 1.0, "增长放缓"),
+    ("economic slowdown", 1.2, "经济放缓"),
+    ("recession", 1.3, "衰退风险"),
+]
+
+MONETARY_CONTEXT_KEYWORDS = (
+    "monetary policy",
+    "inflation",
+    "federal funds",
+    "target range",
+    "labor market",
+    "employment",
+    "price stability",
+    "interest rate",
+    "fomc",
+    "economic outlook",
+    "balance sheet",
+    "dual mandate",
+)
+
+
+def _match_official_id(speaker_str: str) -> str | None:
+    sl = (speaker_str or "").lower()
+    for oid in FED_OFFICIAL_PROFILES:
+        if oid in sl:
+            return oid
+    return None
+
+
+def _score_to_stance(score: float) -> tuple[str, str]:
+    if score >= 0.75:
+        return "hawkish", "偏鹰"
+    if score >= 0.25:
+        return "leaning_hawkish", "中性偏鹰"
+    if score <= -0.75:
+        return "dovish", "偏鸽"
+    if score <= -0.25:
+        return "leaning_dovish", "中性偏鸽"
+    return "neutral", "中性"
+
+
+def _compute_shift(cur_score: float, prev_score: float | None) -> tuple[str, str, float | None]:
+    if prev_score is None:
+        return "initial", "首次记录", None
+    diff = round(cur_score - prev_score, 2)
+    if diff >= 0.30:
+        return "more_hawkish", "转鹰 ↑", diff
+    if diff <= -0.30:
+        return "more_dovish", "转鸽 ↓", diff
+    return "unchanged", "维持 →", diff
+
+
+def _extract_speech_paragraphs(raw_html: str, is_nyfed: bool) -> list[str]:
+    if is_nyfed:
+        m = re.search(
+            r'<div[^>]+class="[^"]*ts-article-text[^"]*"[^>]*>(.*?)</div>\s*(?:<div[^>]+class="[^"]*(?:ts-article|footer|related)|</section)',
+            raw_html,
+            re.S | re.I,
+        )
+        chunk = m.group(1) if m else raw_html
+    else:
+        m = re.search(
+            r'<div[^>]+id="article"[^>]*>(.*?)<div[^>]+id="lastUpdate"',
+            raw_html,
+            re.S | re.I,
+        )
+        chunk = m.group(1) if m else raw_html
+    skip_phrases = (
+        "official websites use .gov",
+        "views i express",
+        "views expressed here are my own",
+        "views you will hear today are mine alone",
+        "not necessarily reflect those of",
+        "thank you for the invitation",
+        "thank you for inviting me",
+        "good morning.",
+        "good afternoon.",
+        "good evening.",
+        "return to text",
+        "accessible version",
+        "watch live",
+    )
+    out: list[str] = []
+    for p_attrs, p_raw in re.findall(r"<p([^>]*)>(.*?)</p>", chunk, re.S | re.I):
+        if re.search(r'class="[^"]*(?:article__time|speaker|location|title)[^"]*"', p_attrs, re.I):
+            continue
+        # Remove footnote superscript anchors and inline headings before stripping tags
+        cleaned = re.sub(r"<sup[^>]*>.*?</sup>", "", p_raw, flags=re.S | re.I)
+        cleaned = re.sub(r"<strong[^>]*>.*?</strong>", "", cleaned, count=1, flags=re.S | re.I) if len(p_raw) < 90 else cleaned
+        cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+        cleaned = html.unescape(cleaned).replace("\xa0", " ")
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+        if len(cleaned) < 55:
+            continue
+        low = cleaned.lower()
+        if low.startswith(("at the ", 'at "', "at '", "prepared for ", "delivered at ", "remarks at ")):
+            continue
+        if any(sp in low for sp in skip_phrases):
+            continue
+        out.append(cleaned)
+    return out
+
+
+def _score_speech_content(title: str, paragraphs: list[str]) -> dict[str, Any]:
+    full_text = f"{title}. " + " ".join(paragraphs)
+    low = full_text.lower()
+
+    context_hits = sum(1 for kw in MONETARY_CONTEXT_KEYWORDS if kw in low)
+    hawk_total = 0.0
+    dove_total = 0.0
+    hawk_tags: list[str] = []
+    dove_tags: list[str] = []
+
+    for phrase, weight, zh in HAWKISH_PHRASES:
+        cnt = low.count(phrase)
+        if cnt > 0:
+            # Cap single-phrase repetition at 3 so one repeated word does not dominate
+            hawk_total += weight * min(cnt, 3)
+            if zh not in hawk_tags:
+                hawk_tags.append(zh)
+
+    for phrase, weight, zh in DOVISH_PHRASES:
+        cnt = low.count(phrase)
+        if cnt > 0:
+            dove_total += weight * min(cnt, 3)
+            if zh not in dove_tags:
+                dove_tags.append(zh)
+
+    total_signal = hawk_total + dove_total
+    policy_relevant = context_hits >= 2 and total_signal >= 1.2
+    if total_signal <= 0.0:
+        score = 0.0
+    else:
+        # Smooth normalized score in [-2.0, +2.0], damped when total signal is tiny
+        raw_ratio = (hawk_total - dove_total) / (total_signal + 2.2)
+        score = max(-2.0, min(2.0, round(raw_ratio * 2.4, 2)))
+    if not policy_relevant and abs(score) > 0.24:
+        # Non-monetary/supervision remarks stay neutral unless clear monetary policy substance exists
+        score = 0.0
+
+    stance_code, stance_label = _score_to_stance(score)
+
+    # Extract 1-2 genuine verbatim policy sentences from official paragraphs
+    scored_sents: list[tuple[float, str]] = []
+    all_phrases = [p for p, _, _ in HAWKISH_PHRASES] + [p for p, _, _ in DOVISH_PHRASES]
+    for para in paragraphs[:35]:
+        for sent in re.split(r"(?<=[.!?])\s+", para):
+            s = sent.strip()
+            if not (65 <= len(s) <= 270):
+                continue
+            sl = s.lower()
+            if any(b in sl for b in ("thank you", "pleasure to be", "views are my own", "disclaimer", "footnote")):
+                continue
+            pts = 0.0
+            for ph in all_phrases:
+                if ph in sl:
+                    pts += 3.0
+            for kw in MONETARY_CONTEXT_KEYWORDS:
+                if kw in sl:
+                    pts += 1.0
+            if pts > 0:
+                scored_sents.append((pts, s))
+
+    scored_sents.sort(key=lambda x: x[0], reverse=True)
+    quotes: list[str] = []
+    for _, s in scored_sents:
+        if s not in quotes:
+            quotes.append(s)
+        if len(quotes) >= 2:
+            break
+    if not quotes and paragraphs:
+        # Fallback to first clean substantive sentence from the official speech
+        for sent in re.split(r"(?<=[.!?])\s+", paragraphs[0]):
+            s = sent.strip()
+            if 50 <= len(s) <= 270:
+                quotes.append(s)
+                break
+
+    return {
+        "policy_relevant": policy_relevant,
+        "stance_score": score,
+        "stance_code": stance_code,
+        "stance_label": stance_label,
+        "hawkish_hits": hawk_tags[:5],
+        "dovish_hits": dove_tags[:5],
+        "quotes": quotes,
+    }
+
+
+def fetch_fed_speakers(months_back: int = 18) -> dict[str, Any]:
+    """Fetch official Federal Reserve & NY Fed speeches, extract verbatim quotes, and score stance shifts."""
+    cutoff_date = (TODAY_UTC - datetime.timedelta(days=int(months_back * 30.5))).isoformat()
+    raw_candidates: list[dict[str, Any]] = []
+    seen_urls: set[str] = set()
+    sources_used: list[str] = []
+
+    # 1. Federal Reserve Board official speeches JSON
+    try:
+        raw_json = http_get("https://www.federalreserve.gov/json/ne-speeches.json", timeout=22)
+        items = json.loads(raw_json.decode("utf-8-sig"))
+        for sp in items:
+            parts = (sp.get("d") or "").split()
+            if not parts:
+                continue
+            try:
+                iso = datetime.datetime.strptime(parts[0], "%m/%d/%Y").date().isoformat()
+            except ValueError:
+                continue
+            if iso < cutoff_date:
+                continue
+            speaker_raw = re.sub(r"\s+", " ", html.unescape(sp.get("s") or "")).strip()
+            oid = _match_official_id(speaker_raw)
+            if not oid:
+                continue
+            rel_link = (sp.get("l") or "").strip()
+            if not rel_link:
+                continue
+            full_url = (
+                rel_link
+                if rel_link.startswith("http")
+                else f"https://www.federalreserve.gov{rel_link if rel_link.startswith('/') else '/' + rel_link}"
+            )
+            if full_url in seen_urls:
+                continue
+            seen_urls.add(full_url)
+            title = re.sub(r"\s+", " ", html.unescape(sp.get("t") or "")).strip()
+            location = re.sub(r"\s+", " ", html.unescape(sp.get("lo") or "")).strip()
+            raw_candidates.append(
+                {
+                    "date": iso,
+                    "official_id": oid,
+                    "speaker_raw": speaker_raw,
+                    "title": title,
+                    "location": location[:180],
+                    "url": full_url,
+                    "source": "Fed",
+                    "is_nyfed": False,
+                }
+            )
+        sources_used.append("Federal Reserve Board JSON (ne-speeches.json)")
+    except Exception as exc:
+        print(f"[WARN] Fed speeches JSON failed: {exc}", file=sys.stderr)
+
+    # 2. Federal Reserve official RSS (speeches_and_testimony.xml) for newest breaking remarks
+    try:
+        raw_rss = http_get("https://www.federalreserve.gov/feeds/speeches_and_testimony.xml", timeout=15).lstrip(b"\xef\xbb\xbf")
+        root = ET.fromstring(raw_rss)
+        for it in root.findall(".//item")[:20]:
+            link = (it.findtext("link") or "").strip()
+            if not link or link in seen_urls:
+                continue
+            title_raw = re.sub(r"\s+", " ", html.unescape(it.findtext("title") or "")).strip()
+            oid = _match_official_id(title_raw)
+            if not oid:
+                continue
+            pub_raw = (it.findtext("pubDate") or "").strip()
+            iso = TODAY_UTC.isoformat()
+            if pub_raw:
+                try:
+                    iso = email.utils.parsedate_to_datetime(pub_raw).date().isoformat()
+                except Exception:
+                    pass
+            if iso < cutoff_date:
+                continue
+            seen_urls.add(link)
+            clean_title = title_raw.split(",", 1)[1].strip() if "," in title_raw else title_raw
+            raw_candidates.append(
+                {
+                    "date": iso,
+                    "official_id": oid,
+                    "speaker_raw": FED_OFFICIAL_PROFILES[oid]["name_en"],
+                    "title": clean_title,
+                    "location": "",
+                    "url": link,
+                    "source": "Fed",
+                    "is_nyfed": False,
+                }
+            )
+        sources_used.append("Federal Reserve Speeches RSS")
+    except Exception as exc:
+        print(f"[WARN] Fed speeches RSS failed: {exc}", file=sys.stderr)
+
+    # 3. NY Fed President John C. Williams official speeches (permanent FOMC voter)
+    try:
+        ny_idx = http_get("https://www.newyorkfed.org/newsevents/speeches/index", timeout=20).decode("utf-8", errors="ignore")
+        wil_links = re.findall(r'href="(/newsevents/speeches/(202[567])/wil(\d{6})[^"]*)"', ny_idx)
+        for path, yr_s, yymmdd in wil_links:
+            try:
+                iso = datetime.date(2000 + int(yymmdd[:2]), int(yymmdd[2:4]), int(yymmdd[4:6])).isoformat()
+            except ValueError:
+                continue
+            if iso < cutoff_date:
+                continue
+            full_url = f"https://www.newyorkfed.org{path}"
+            if full_url in seen_urls:
+                continue
+            seen_urls.add(full_url)
+            raw_candidates.append(
+                {
+                    "date": iso,
+                    "official_id": "williams",
+                    "speaker_raw": "President John C. Williams",
+                    "title": "",
+                    "location": "Federal Reserve Bank of New York",
+                    "url": full_url,
+                    "source": "NYFed",
+                    "is_nyfed": True,
+                }
+            )
+        sources_used.append("NY Fed Speeches (President John C. Williams)")
+    except Exception as exc:
+        print(f"[WARN] NY Fed speeches index failed: {exc}", file=sys.stderr)
+
+    # Prioritize up to 8 speeches per official (favoring monetary/outlook titles + most recent) so fetch completes swiftly
+    monetary_title_re = re.compile(
+        r"(outlook|monetary|inflation|economy|economic|labor|employment|policy|rate|balance sheet|fomc|uncertain|cross currents|progress|perspective|undiscovered)",
+        re.I,
+    )
+    by_official: dict[str, list[dict[str, Any]]] = {}
+    for c in raw_candidates:
+        by_official.setdefault(c["official_id"], []).append(c)
+
+    selected: list[dict[str, Any]] = []
+    for oid, items in by_official.items():
+        items.sort(key=lambda x: x["date"], reverse=True)
+        # Keep most recent 3 unconditionally + up to 5 additional monetary-policy-titled speeches
+        picked: list[dict[str, Any]] = []
+        picked_urls: set[str] = set()
+        for it in items:
+            if len(picked) < 3 or monetary_title_re.search(it["title"]) or it["is_nyfed"]:
+                if it["url"] not in picked_urls:
+                    picked.append(it)
+                    picked_urls.add(it["url"])
+            if len(picked) >= 8:
+                break
+        if len(picked) < 5:
+            for it in items:
+                if it["url"] not in picked_urls:
+                    picked.append(it)
+                    picked_urls.add(it["url"])
+                if len(picked) >= 5:
+                    break
+        selected.extend(picked)
+
+    # Parallel fetch full official speech text & score objectively
+    def process_one(cand: dict[str, Any]) -> dict[str, Any] | None:
+        try:
+            raw_html = http_get(cand["url"], timeout=16, retries=2).decode("utf-8", errors="ignore")
+        except Exception as exc:
+            print(f"[WARN] Speech page fetch failed ({cand['url']}): {exc}", file=sys.stderr)
+            return None
+        title = cand["title"]
+        if not title:
+            m_h1 = re.search(r"<h1[^>]*>(.*?)</h1>", raw_html, re.S | re.I)
+            if m_h1:
+                title = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", m_h1.group(1)))).strip()
+            else:
+                title = "Remarks by President John C. Williams"
+        paragraphs = _extract_speech_paragraphs(raw_html, cand["is_nyfed"])
+        if not paragraphs:
+            return None
+        scored = _score_speech_content(title, paragraphs)
+        prof = FED_OFFICIAL_PROFILES[cand["official_id"]]
+        return {
+            "id": f"{cand['official_id']}-{cand['date'].replace('-', '')}-{abs(hash(cand['url'])) % 10000:04d}",
+            "date": cand["date"],
+            "official_id": cand["official_id"],
+            "speaker_zh": prof["name_zh"],
+            "speaker_en": prof["name_en"],
+            "role_zh": prof["role_zh"],
+            "role_en": prof["role_en"],
+            "title": title,
+            "location": cand["location"],
+            "source": cand["source"],
+            "url": cand["url"],
+            "policy_relevant": scored["policy_relevant"],
+            "stance_score": scored["stance_score"],
+            "stance_code": scored["stance_code"],
+            "stance_label": scored["stance_label"],
+            "hawkish_hits": scored["hawkish_hits"],
+            "dovish_hits": scored["dovish_hits"],
+            "quotes": scored["quotes"],
+            "stance_shift": "initial",
+            "stance_shift_label": "首次记录",
+            "score_delta": None,
+        }
+
+    processed: list[dict[str, Any]] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        for res in pool.map(process_one, selected):
+            if res is not None:
+                processed.append(res)
+
+    # Compute chronological stance_shift per official (preferring policy-relevant prior speeches)
+    by_off_done: dict[str, list[dict[str, Any]]] = {}
+    for sp in processed:
+        by_off_done.setdefault(sp["official_id"], []).append(sp)
+
+    officials_out: list[dict[str, Any]] = []
+    for oid, prof in sorted(FED_OFFICIAL_PROFILES.items(), key=lambda kv: int(kv[1]["priority"])):
+        sp_list = by_off_done.get(oid, [])
+        if not sp_list:
+            continue
+        sp_list.sort(key=lambda x: (x["date"], x["id"]))
+        # Attach per-speech shift vs previous speech (for policy-relevant speeches, compare vs previous policy-relevant if available)
+        prev_policy_scores: list[tuple[str, float]] = []
+        prev_any_score: float | None = None
+        for sp in sp_list:
+            if not sp["policy_relevant"]:
+                sp["stance_shift"] = "unchanged"
+                sp["stance_shift_label"] = "非政策主题"
+                sp["score_delta"] = None
+                continue
+            if prev_policy_scores:
+                # Compare against prior 90-day average of policy-relevant speeches, else immediate prior policy speech
+                cur_dt = datetime.date.fromisoformat(sp["date"])
+                win90 = [
+                    sc
+                    for d_s, sc in prev_policy_scores
+                    if 0 < (cur_dt - datetime.date.fromisoformat(d_s)).days <= 90
+                ]
+                ref_score = statistics.mean(win90) if win90 else prev_policy_scores[-1][1]
+            elif prev_any_score is not None:
+                ref_score = prev_any_score
+            else:
+                ref_score = None
+            sh_code, sh_lbl, sh_delta = _compute_shift(sp["stance_score"], ref_score)
+            sp["stance_shift"] = sh_code
+            sp["stance_shift_label"] = sh_lbl
+            sp["score_delta"] = sh_delta
+            prev_any_score = sp["stance_score"]
+            prev_policy_scores.append((sp["date"], sp["stance_score"]))
+
+        # Official card summary uses latest policy-relevant speech (falling back to latest speech)
+        policy_sps = [x for x in sp_list if x["policy_relevant"]]
+        anchor_sp = policy_sps[-1] if policy_sps else sp_list[-1]
+        timeline_src = policy_sps if len(policy_sps) >= 2 else sp_list
+        trajectory = [
+            {
+                "date": x["date"],
+                "score": x["stance_score"],
+                "stance_code": x["stance_code"],
+                "stance_label": x["stance_label"],
+                "title": x["title"],
+            }
+            for x in timeline_src[-6:]
+        ]
+        officials_out.append(
+            {
+                "id": oid,
+                "name_zh": prof["name_zh"],
+                "name_en": prof["name_en"],
+                "role_zh": prof["role_zh"],
+                "role_en": prof["role_en"],
+                "voter_status": prof["voter_status"],
+                "speech_count": len(sp_list),
+                "policy_speech_count": len(policy_sps),
+                "latest_date": anchor_sp["date"],
+                "latest_title": anchor_sp["title"],
+                "latest_url": anchor_sp["url"],
+                "latest_quote": anchor_sp["quotes"][0] if anchor_sp["quotes"] else "",
+                "latest_score": anchor_sp["stance_score"],
+                "latest_stance_code": anchor_sp["stance_code"],
+                "latest_stance_label": anchor_sp["stance_label"],
+                "stance_shift": anchor_sp["stance_shift"],
+                "stance_shift_label": anchor_sp["stance_shift_label"],
+                "score_delta": anchor_sp["score_delta"],
+                "trajectory": trajectory,
+            }
+        )
+
+    processed.sort(key=lambda x: (x["date"], x["policy_relevant"]), reverse=True)
+    hawk_n = sum(1 for o in officials_out if o["latest_stance_code"] in {"hawkish", "leaning_hawkish"})
+    dove_n = sum(1 for o in officials_out if o["latest_stance_code"] in {"dovish", "leaning_dovish"})
+    neut_n = len(officials_out) - hawk_n - dove_n
+    avg_score = round(statistics.mean([o["latest_score"] for o in officials_out]), 2) if officials_out else None
+
+    return {
+        "meta": {
+            "schema_version": "2.1",
+            "generated_at": GENERATED_AT,
+            "as_of_date": processed[0]["date"] if processed else TODAY_UTC.isoformat(),
+            "sources": sources_used or ["Federal Reserve"],
+            "window_months": months_back,
+            "boundary": BOUNDARY_NOTE,
+        },
+        "methodology": (
+            "立场与转变基于美联储理事会（federalreserve.gov）及纽约联储（newyorkfed.org）官方演讲全文的公开关键词/短语规则自动统计："
+            "通胀粘性/上行风险/限制性立场/谨慎降息等记正向鹰派权重，就业下行风险/政策正常化/降息/去通胀信心等记负向鸽派权重，归一化至 [-2.0, +2.0]；"
+            "「态度转变」对比官员最新政策讲话与前一场或前 90 天均值分差（>=+0.30 转鹰 ↑，<=-0.30 转鸽 ↓，其余维持 →）。每条记录均附官方原文摘录与直达链接供核验。"
+        ),
+        "summary": {
+            "total_speeches": len(processed),
+            "policy_speeches": sum(1 for x in processed if x["policy_relevant"]),
+            "officials_count": len(officials_out),
+            "hawkish_officials": hawk_n,
+            "neutral_officials": neut_n,
+            "dovish_officials": dove_n,
+            "avg_stance_score": avg_score,
+            "status": "ok" if processed else "unavailable",
+        },
+        "officials": officials_out,
+        "speeches": processed,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1255,9 +2402,15 @@ def main() -> int:
         "T10Y3M",
         "DFII10",
         "T5YIFR",
+        "SOFR",
+        "EFFR",
+        "IORB",
         "WALCL",
         "WTREGEN",
+        "WRESBAL",
         "RRPONTSYD",
+        "THREEFYTP10",
+        "DCOILWTICO",
         "NFCI",
         "BAMLH0A0HYM2",
         "VIXCLS",
@@ -1367,12 +2520,18 @@ def main() -> int:
 
     treasury_years = list(range(TODAY_UTC.year - 5, TODAY_UTC.year + 1))
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
         f_bls = pool.submit(fetch_bls_batch, bls_series_needed, TODAY_UTC.year - 7, TODAY_UTC.year, bls_key)
         f_tr_curve = pool.submit(fetch_treasury_yield_curves, treasury_years)
         f_tga_daily = pool.submit(fetch_fiscaldata_tga_daily, HISTORY_CUTOFF_3Y)
         f_auctions = pool.submit(fetch_treasury_auctions, 12)
+        f_upcoming_aucs = pool.submit(fetch_treasury_upcoming_auctions)
         f_rrp = pool.submit(fetch_nyfed_rrp, HISTORY_CUTOFF_5Y)
+        f_sofr = pool.submit(fetch_nyfed_ref_rate, "sofr", HISTORY_CUTOFF_5Y)
+        f_effr = pool.submit(fetch_nyfed_ref_rate, "effr", HISTORY_CUTOFF_5Y)
+        f_iorb = pool.submit(fetch_fed_prates_iorb, HISTORY_CUTOFF_5Y)
+        f_acm = pool.submit(fetch_nyfed_acm_tp10, HISTORY_CUTOFF_5Y)
+        f_wti = pool.submit(fetch_eia_wti, HISTORY_CUTOFF_5Y)
         f_vix = pool.submit(fetch_cboe_vix, HISTORY_CUTOFF_5Y)
         f_nfci = pool.submit(fetch_chicago_fed_nfci, HISTORY_CUTOFF_5Y)
         f_med_cpi = pool.submit(fetch_cleveland_median_cpi, HISTORY_CUTOFF_5Y)
@@ -1381,8 +2540,9 @@ def main() -> int:
             fred_data.get("PCEPI") and fred_data.get("PCEPILFE") and fred_data.get("A191RL1Q225SBEA")
         )
         f_bea = pool.submit(fetch_bea_nipa, TODAY_UTC.year - 7) if need_bea_zip else None
-        f_h41 = pool.submit(fetch_fed_h41_latest)
+        f_h41 = pool.submit(fetch_fed_h41_full, HISTORY_CUTOFF_5Y)
         f_rss = pool.submit(fetch_fed_rss_releases, 12)
+        f_speakers = pool.submit(fetch_fed_speakers, 18)
 
         def safe_res(fut: concurrent.futures.Future[Any] | None, default: Any, label: str) -> Any:
             if fut is None:
@@ -1401,17 +2561,50 @@ def main() -> int:
         tr_curves = safe_res(f_tr_curve, {}, "Treasury_YieldCurve")
         tga_daily_pts = safe_res(f_tga_daily, [], "Treasury_FiscalData_TGA")
         issuance_mix, recent_auctions, auc_status = safe_res(f_auctions, ([], [], "unavailable"), "Treasury_Auctions")
+        upcoming_auctions = safe_res(f_upcoming_aucs, [], "Treasury_UpcomingAuctions")
         rrp_nyfed_pts = safe_res(f_rrp, [], "NYFed_RRP")
+        sofr_nyfed_pts = safe_res(f_sofr, [], "NYFed_SOFR")
+        effr_nyfed_pts = safe_res(f_effr, [], "NYFed_EFFR")
+        iorb_prates_pts = safe_res(f_iorb, [], "Fed_PRATES_IORB")
+        acm_nyfed_pts = safe_res(f_acm, [], "NYFed_ACM_TermPremia")
+        wti_eia_pts = safe_res(f_wti, [], "EIA_WTI_Crude")
         vix_cboe_pts = safe_res(f_vix, [], "CBOE_VIX")
         nfci_cf_pts = safe_res(f_nfci, [], "ChicagoFed_NFCI")
         med_cpi_pts = safe_res(f_med_cpi, [], "ClevelandFed_MedianCPI")
         trim_pce_raw = safe_res(f_trim_pce, {"yoy": [], "ann_6m": [], "ann_1m": []}, "DallasFed_TrimmedPCE")
         bea_raw = safe_res(f_bea, {}, "BEA_NIPA")
-        h41_raw = safe_res(f_h41, {"WALCL": [], "WTREGEN": []}, "Fed_H41")
+        h41_raw = safe_res(f_h41, {"WALCL": [], "WTREGEN": [], "WRESBAL": []}, "Fed_H41")
         fed_releases, fed_rss_status = safe_res(f_rss, ([], "unavailable"), "Fed_RSS")
+        fed_speakers_doc = safe_res(
+            f_speakers,
+            {
+                "meta": {
+                    "schema_version": "2.1",
+                    "generated_at": GENERATED_AT,
+                    "as_of_date": TODAY_UTC.isoformat(),
+                    "sources": ["Federal Reserve"],
+                    "window_months": 18,
+                    "boundary": BOUNDARY_NOTE,
+                },
+                "methodology": "官方讲话源暂不可达。",
+                "summary": {
+                    "total_speeches": 0,
+                    "policy_speeches": 0,
+                    "officials_count": 0,
+                    "hawkish_officials": 0,
+                    "neutral_officials": 0,
+                    "dovish_officials": 0,
+                    "avg_stance_score": None,
+                    "status": "unavailable",
+                },
+                "officials": [],
+                "speeches": [],
+            },
+            "Fed_Speeches",
+        )
 
     # -----------------------------------------------------------------------
-    # 1. Build Markets & Liquidity Series (15 exact keys)
+    # 1. Build Markets & Liquidity Series (21 exact keys)
     # -----------------------------------------------------------------------
     def pick_source(
         fred_id: str, fallback_pts: list[tuple[str, float]] | list[dict[str, Any]], fallback_source: str, fallback_code: str
@@ -1423,6 +2616,29 @@ def main() -> int:
                 return fallback_pts, fallback_source, fallback_code  # type: ignore[return-value]
             return dedupe_sort_points(fallback_pts, HISTORY_CUTOFF_5Y), fallback_source, fallback_code  # type: ignore[arg-type]
         return [], "FRED", fred_id
+
+    def compute_spread_bps(
+        a_hist: list[dict[str, Any]], b_hist: list[dict[str, Any]], max_b_lag_days: int = 3
+    ) -> list[dict[str, Any]]:
+        if not a_hist or not b_hist:
+            return []
+        b_map = {p["date"]: p["value"] for p in b_hist}
+        b_dates = sorted(b_map.keys())
+        pts: list[tuple[str, float]] = []
+        bi = 0
+        for p in a_hist:
+            d = p["date"]
+            bv = b_map.get(d)
+            if bv is None and max_b_lag_days > 0:
+                while bi + 1 < len(b_dates) and b_dates[bi + 1] <= d:
+                    bi += 1
+                if b_dates[bi] <= d:
+                    gap = (datetime.date.fromisoformat(d) - datetime.date.fromisoformat(b_dates[bi])).days
+                    if gap <= max_b_lag_days:
+                        bv = b_map[b_dates[bi]]
+            if bv is not None:
+                pts.append((d, round((p["value"] - bv) * 100.0, 1)))
+        return dedupe_sort_points(pts, HISTORY_CUTOFF_5Y)
 
     dgs2_h, dgs2_src, dgs2_code = pick_source("DGS2", tr_curves.get("DGS2", []), "Treasury", "BC_2YEAR")
     dgs10_h, dgs10_src, dgs10_code = pick_source("DGS10", tr_curves.get("DGS10", []), "Treasury", "BC_10YEAR")
@@ -1439,11 +2655,19 @@ def main() -> int:
     )
     t5yifr_h, t5yifr_src, t5yifr_code = pick_source("T5YIFR", t5yifr_fb, "Treasury", "5Y5Y_BE_DERIVED")
 
-    # WALCL (M USD): FRED primary, Fed H.4.1 current release (2 Wednesdays) fallback -> status='partial' if < 12 pts
-    walcl_h, walcl_src, walcl_code = pick_source("WALCL", h41_raw.get("WALCL", []), "Fed", "H.4.1_TOTAL_ASSETS")
+    # Interbank money market rates & spreads: SOFR, EFFR, IORB, SOFR-IORB, DGS2-EFFR, ACM_TP10
+    sofr_h, sofr_src, sofr_code = pick_source("SOFR", sofr_nyfed_pts, "NYFed", "SOFR_DAILY")
+    effr_h, effr_src, effr_code = pick_source("EFFR", effr_nyfed_pts, "NYFed", "EFFR_DAILY")
+    iorb_h, iorb_src, iorb_code = pick_source("IORB", iorb_prates_pts, "Fed", "PRATES_RESBM_N.D")
+    sofr_iorb_h = compute_spread_bps(sofr_h, iorb_h, max_b_lag_days=5)
+    dgs2_effr_h = compute_spread_bps(dgs2_h, effr_h, max_b_lag_days=2)
+    acm_tp10_h, acm_src, acm_code = pick_source("THREEFYTP10", acm_nyfed_pts, "NYFed", "ACMTP10")
+
+    # WALCL (M USD): FRED primary, Fed H.4.1 XML full 5Y (fallback current HTML)
+    walcl_h, walcl_src, walcl_code = pick_source("WALCL", h41_raw.get("WALCL", []), "Fed", "H.4.1_RESPPMA_N.WW")
     walcl_status_ov = "partial" if (0 < len(walcl_h) < 12) else None
 
-    # WTREGEN (M USD): FRED primary, Wednesday-aligned FiscalData TGA + H.4.1 fallback
+    # WTREGEN (M USD): FRED primary, Wednesday-aligned FiscalData TGA + H.4.1 XML
     tga_wed_pts = [
         (d, v)
         for d, v in tga_daily_pts
@@ -1452,8 +2676,24 @@ def main() -> int:
     for d, v in h41_raw.get("WTREGEN", []):
         tga_wed_pts.append((d, v))
     wtregen_h, wtregen_src, wtregen_code = pick_source(
-        "WTREGEN", tga_wed_pts, "Treasury", "DTS_TGA_WED_M_USD"
+        "WTREGEN", tga_wed_pts, "Fed", "H.4.1_RESPPLLDT_N.WW"
     )
+
+    # WRESBAL (T USD): FRED primary (B USD -> T USD) or Fed H.4.1 XML (M USD -> T USD)
+    wres_raw_h, wres_src, wres_code = pick_source("WRESBAL", h41_raw.get("WRESBAL", []), "Fed", "H.4.1_RESH4R_XAW_N.WW")
+    wresbal_h = [
+        {
+            "date": p["date"],
+            "value": round(
+                p["value"] / 1_000_000.0
+                if p["value"] > 100_000
+                else (p["value"] / 1_000.0 if p["value"] > 100 else p["value"]),
+                3,
+            ),
+        }
+        for p in wres_raw_h
+    ]
+    wresbal_status_ov = "partial" if (0 < len(wresbal_h) < 12) else None
 
     # RRPONTSYD (B USD): FRED primary, NY Fed Markets API fallback
     rrp_h, rrp_src, rrp_code = pick_source("RRPONTSYD", rrp_nyfed_pts, "NYFed", "ON_RRP_ACCEPTED_B_USD")
@@ -1762,9 +3002,131 @@ def main() -> int:
             thresholds=[],
             history=sp500_h,
         ),
+        "SOFR": build_series_v2(
+            series_id="SOFR",
+            name="担保隔夜融资利率 SOFR",
+            en_name="Secured Overnight Financing Rate (SOFR)",
+            pillar="markets",
+            tier="market",
+            priority="primary",
+            unit="%",
+            delta_unit="bps",
+            delta_scale=100.0,
+            frequency="daily",
+            source=sofr_src,
+            source_series=sofr_code,
+            direction_semantics="higher_is_tighter",
+            description="纽约联储发布的国债抵押隔夜回购基准利率，反映美元批发回购市场真实短端资金成本。",
+            thresholds=[],
+            history=sofr_h,
+            digits=2,
+        ),
+        "EFFR": build_series_v2(
+            series_id="EFFR",
+            name="有效联邦基金利率 EFFR",
+            en_name="Effective Federal Funds Rate (EFFR)",
+            pillar="markets",
+            tier="market",
+            priority="primary",
+            unit="%",
+            delta_unit="bps",
+            delta_scale=100.0,
+            frequency="daily",
+            source=effr_src,
+            source_series=effr_code,
+            direction_semantics="higher_is_tighter",
+            description="纽约联储发布的无担保隔夜同业拆借加权中位数利率，是美联储公开市场操作直接锚定的政策执行利率。",
+            thresholds=[],
+            history=effr_h,
+            digits=2,
+        ),
+        "SOFR_IORB_SPREAD": build_series_v2(
+            series_id="SOFR_IORB_SPREAD",
+            name="SOFR − IORB 资金压力利差",
+            en_name="SOFR minus IORB Funding Spread",
+            pillar="markets",
+            tier="market",
+            priority="primary",
+            unit="bps",
+            delta_unit="bps",
+            frequency="daily",
+            source="NYFed" if sofr_src == "NYFed" else sofr_src,
+            source_series=f"{sofr_code}-{iorb_code}",
+            direction_semantics="higher_is_stress",
+            description="每日 SOFR 减去准备金余额利率 IORB（bp）：持续高于 0 bps 意味着回购市场抵押品供给偏重或银行准备金边际紧绷。",
+            thresholds=[
+                {"value": 0.0, "label": "0 bps 回购紧绷警戒线", "tone": "danger"},
+            ],
+            history=sofr_iorb_h,
+            digits=1,
+        ),
+        "WRESBAL": build_series_v2(
+            series_id="WRESBAL",
+            name="商业银行准备金余额",
+            en_name="Reserve Balances with Federal Reserve Banks",
+            pillar="markets",
+            tier="market",
+            priority="primary",
+            unit="T USD",
+            delta_unit="B USD",
+            delta_scale=1000.0,
+            frequency="weekly",
+            source=wres_src,
+            source_series=wres_code,
+            direction_semantics="higher_is_stronger",
+            description="美联储 H.4.1 周均存款机构准备金余额（万亿美元），衡量银行体系充裕准备金安全垫厚度。",
+            thresholds=[
+                {"value": 3.0, "label": "$3.0T 充裕准备金参考带", "tone": "warning"},
+            ],
+            history=wresbal_h,
+            status_override=wresbal_status_ov,
+            digits=3,
+        ),
+        "DGS2_EFFR_SPREAD": build_series_v2(
+            series_id="DGS2_EFFR_SPREAD",
+            name="2Y − EFFR 市场隐含利率差",
+            en_name="2-Year Treasury minus EFFR Spread",
+            pillar="markets",
+            tier="market",
+            priority="primary",
+            unit="bps",
+            delta_unit="bps",
+            frequency="daily",
+            source="Treasury" if dgs2_src == "Treasury" else dgs2_src,
+            source_series=f"{dgs2_code}-{effr_code}",
+            direction_semantics="neutral",
+            description="2年期美债收益率减去当前有效联邦基金利率 EFFR（bp）：正值代表市场定价未来加息空间，负值代表市场押注降息幅度。",
+            thresholds=[
+                {"value": 0.0, "label": "0 bps 政策中性线", "tone": "neutral"},
+            ],
+            history=dgs2_effr_h,
+            digits=1,
+        ),
+        "ACM_TP10": build_series_v2(
+            series_id="ACM_TP10",
+            name="ACM 10Y 美债期限溢价",
+            en_name="NY Fed ACM 10-Year Treasury Term Premia",
+            pillar="markets",
+            tier="market",
+            priority="primary",
+            unit="%",
+            delta_unit="bps",
+            delta_scale=100.0,
+            frequency="daily",
+            source=acm_src,
+            source_series=acm_code,
+            direction_semantics="higher_is_tighter",
+            description="纽约联储 Adrian-Crump-Moench 模型估算的10年期美债期限溢价，剥离利率预期路径后衡量财政赤字与久期风险补偿。",
+            thresholds=[
+                {"value": 0.0, "label": "0.0% 期限溢价零轴", "tone": "neutral"},
+                {"value": 0.5, "label": "+0.50% 久期溢价偏高", "tone": "warning"},
+            ],
+            history=acm_tp10_h,
+            digits=2,
+        ),
     }
 
-    # Build treasury_plumbing (TGA daily + issuance mix + recent key auctions)
+    # Build treasury_plumbing (TGA daily + issuance mix + upcoming & recent key auctions)
     tga_daily_hist_b = [
         {"date": d, "value": round(v / 1000.0, 2)}
         for d, v in tga_daily_pts
@@ -1795,20 +3157,21 @@ def main() -> int:
         "status": "ok" if (tga_daily_hist_b and auc_status == "ok") else ("partial" if (tga_daily_hist_b or auc_status == "ok") else "unavailable"),
         "tga_daily": tga_daily_obj,
         "issuance_mix_monthly": issuance_mix,
+        "upcoming_auctions": upcoming_auctions,
         "recent_key_auctions": recent_auctions,
     }
 
-    # Structure FOMC & fed_policy_directives from legacy fomc.json + live Fed RSS
+    # Structure FOMC & fed_policy_directives from legacy fomc.json + live Fed RSS & PRATES IORB
     fomc_hl = legacy_fomc.get("headline", {})
     fomc_mid = safe_float(fomc_hl.get("value"))
     fomc_lower = round(fomc_mid - 0.125, 3) if fomc_mid is not None else None
     fomc_upper = round(fomc_mid + 0.125, 3) if fomc_mid is not None else None
 
-    iorb_val = None
+    iorb_val = iorb_h[-1]["value"] if iorb_h else None
     on_rrp_rate_val = None
     for item in legacy_fomc.get("breakdown", []):
         lbl = item.get("label", "")
-        if "IORB" in lbl:
+        if "IORB" in lbl and iorb_val is None:
             iorb_val = safe_float(item.get("value"))
         elif "ON RRP" in lbl:
             on_rrp_rate_val = safe_float(item.get("value"))
@@ -2070,6 +3433,29 @@ def main() -> int:
             history=trim_pce_h,
             yoy=trim_pce_h[-1]["value"] if trim_pce_h else None,
             ann_6m=trim_pce_6m_val,
+        ),
+        "WTI_CRUDE": build_series_v2(
+            series_id="WTI_CRUDE",
+            name="WTI 原油现货价格",
+            en_name="WTI Crude Oil Spot Price (Cushing, OK)",
+            pillar="inflation",
+            tier="market",
+            priority="primary",
+            unit="USD/bbl",
+            delta_unit="USD/bbl",
+            frequency="daily",
+            source="FRED" if fred_data.get("DCOILWTICO") else ("EIA" if wti_eia_pts else "FRED"),
+            source_series="DCOILWTICO" if fred_data.get("DCOILWTICO") else ("EIA_RWTC_D" if wti_eia_pts else "DCOILWTICO"),
+            direction_semantics="higher_is_hotter",
+            description="美国 EIA 库欣 WTI 原油现货价（美元/桶），用作通胀传导链能源供给冲击验证锚，区分能源输入型通胀与核心服务粘性。",
+            thresholds=[
+                {"value": 80.0, "label": "$80 能源传导压力带", "tone": "warning"},
+                {"value": 90.0, "label": "$90 能源冲击警戒", "tone": "danger"},
+            ],
+            history=dedupe_sort_points(fred_data["DCOILWTICO"], HISTORY_CUTOFF_5Y)
+            if fred_data.get("DCOILWTICO")
+            else dedupe_sort_points(wti_eia_pts, HISTORY_CUTOFF_5Y),
+            digits=2,
         ),
     }
 
@@ -2743,8 +4129,8 @@ def main() -> int:
             },
             "secondary_metrics": [
                 sec_metric("10Y 名义收益率", markets_series["DGS10"]),
-                sec_metric("10Y TIPS 实际利率", markets_series["DFII10"]),
-                sec_metric("10Y-2Y 利差", markets_series["T10Y2Y"]),
+                sec_metric("2Y−EFFR 隐含利差", markets_series["DGS2_EFFR_SPREAD"]),
+                sec_metric("ACM 10Y 期限溢价", markets_series["ACM_TP10"]),
                 {
                     "label": "FOMC 目标中点",
                     "value": fomc_mid,
@@ -2756,7 +4142,7 @@ def main() -> int:
         {
             "id": "usd_liquidity",
             "title": "美元流动性与财政管道",
-            "subtitle": "美联储净流动性、财政部每日 TGA 与 ON RRP",
+            "subtitle": "美联储净流动性、银行准备金、TGA 与 SOFR 资金面",
             "status_tone": liq_tone,
             "primary_metric": {
                 "label": "美联储净流动性",
@@ -2780,8 +4166,8 @@ def main() -> int:
                     "unit": "B USD",
                     "date": tga_daily_obj["latest_date"],
                 },
-                sec_metric("ON RRP 规模", markets_series["RRPONTSYD"]),
-                sec_metric("美联储总资产", markets_series["WALCL"]),
+                sec_metric("银行准备金 WRESBAL", markets_series["WRESBAL"]),
+                sec_metric("SOFR−IORB 利差", markets_series["SOFR_IORB_SPREAD"]),
             ],
         },
         {
@@ -2935,7 +4321,7 @@ def main() -> int:
             "schema_version": "2.0",
             "generated_at": GENERATED_AT,
             "as_of_date": as_of_date,
-            "sources": ["BLS", "BEA", "Treasury", "Fed", "Existing"],
+            "sources": ["BLS", "BEA", "Treasury", "Fed", "EIA", "Existing"],
             "boundary": BOUNDARY_NOTE,
         },
         "cpi_breakdown": cpi_breakdown,
@@ -2987,6 +4373,7 @@ def main() -> int:
                 "labor.json",
                 "growth.json",
                 "schedule.json",
+                "fed-speakers.json",
             ],
             "legacy": [
                 "cpi.json",
@@ -3013,11 +4400,12 @@ def main() -> int:
     write_json_file("labor.json", labor_doc)
     write_json_file("growth.json", growth_doc)
     write_json_file("schedule.json", upgraded_schedule)
+    write_json_file("fed-speakers.json", fed_speakers_doc)
     write_json_file("overview.json", overview_doc)
     write_json_file("manifest.json", manifest_doc)
 
     # Print clear summary for CLI / CI logs
-    print(f"Generated v2 datasets as of {as_of_date} (FRED_API_KEY={has_fred}).")
+    print(f"Generated v2.1 datasets as of {as_of_date} (FRED_API_KEY={has_fred}).")
     print(f"Coverage: total={len(all_unique_series)}, ok={ok_n}, partial={part_n}, unavailable={unav_n}")
     for sid in sorted(all_unique_series.keys()):
         s = all_unique_series[sid]
@@ -3030,11 +4418,17 @@ def main() -> int:
         f"Treasury plumbing: status={treasury_plumbing['status']}, "
         f"TGA={tga_daily_obj['balance_b_usd']}B ({tga_daily_obj['latest_date']}, "
         f"1w={tga_daily_obj['delta_1w_b_usd']}B, 4w={tga_daily_obj['delta_4w_b_usd']}B, n={len(tga_daily_hist_b)}), "
-        f"issuance_months={len(issuance_mix)}, key_auctions={len(recent_auctions)}"
+        f"issuance_months={len(issuance_mix)}, upcoming_auctions={len(upcoming_auctions)}, key_auctions={len(recent_auctions)}"
     )
     print(
         f"Fed directives: status={fed_policy_directives['status']}, "
         f"releases={len(fed_releases)}"
+    )
+    sp_sum = fed_speakers_doc.get("summary", {})
+    print(
+        f"Fed speakers: status={sp_sum.get('status')}, "
+        f"officials={sp_sum.get('officials_count')}, speeches={sp_sum.get('total_speeches')} "
+        f"(policy_relevant={sp_sum.get('policy_speeches')})"
     )
     return 0
 

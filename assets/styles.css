@@ -384,6 +384,74 @@ button, select, input {
   border-bottom-color: var(--navy);
 }
 
+.nav-shortcut-link {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  margin-left: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--navy);
+  background: var(--navy-wash);
+  border: 1px solid var(--navy-line);
+  border-radius: var(--radius-sm);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background var(--transition), color var(--transition), border-color var(--transition);
+}
+
+.nav-shortcut-link:hover {
+  background: var(--navy);
+  border-color: var(--navy);
+  color: #FFFFFF;
+}
+
+/* Sub-anchor jump strip inside deep views */
+.sub-anchor-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  margin-bottom: 20px;
+  background: var(--paper-band);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+
+.sub-anchor-label {
+  font-weight: 700;
+  color: var(--ink-muted);
+  margin-right: 4px;
+}
+
+.sub-anchor-btn {
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  color: var(--ink-2);
+  padding: 3px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--transition), color var(--transition), border-color var(--transition);
+}
+
+.sub-anchor-btn:hover {
+  background: var(--navy-wash);
+  border-color: var(--navy-line);
+  color: var(--navy);
+}
+
+.sub-anchor-btn.is-highlight {
+  background: var(--navy-wash);
+  border-color: var(--navy-line);
+  color: var(--navy);
+  font-weight: 600;
+}
+
 .nav-controls {
   display: flex;
   align-items: center;
@@ -907,6 +975,12 @@ button, select, input {
   gap: 18px;
 }
 
+.split-asymmetric > *,
+.split-equal > *,
+.split-3col > * {
+  min-width: 0;
+}
+
 .data-sheet {
   background: var(--surface);
   border: 1px solid var(--rule);
@@ -1359,11 +1433,264 @@ button, select, input {
   text-decoration: underline;
 }
 
+.directive-title-en {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  line-height: 1.4;
+}
+
 .directive-summary {
   margin: 4px 0 0;
   font-size: 12px;
   color: var(--ink-2);
   line-height: 1.5;
+}
+
+/* ==========================================================================
+   Fed Speakers Matrix & Historical Stance Shift Timeline (v2.1)
+   ========================================================================== */
+
+.speakers-matrix {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.speaker-card {
+  appearance: none;
+  border: 0;
+  border-right: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+  background: var(--surface);
+  padding: 13px 14px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  cursor: pointer;
+  min-width: 0;
+  transition: background var(--transition);
+}
+
+.speaker-card:hover {
+  background: var(--paper);
+}
+
+.speaker-card.is-selected {
+  background: var(--navy-wash);
+  box-shadow: inset 0 0 0 1.5px var(--navy);
+}
+
+.speaker-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.speaker-name {
+  font-family: var(--font-serif);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.2;
+}
+
+.speaker-voter {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.speaker-role {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  margin-top: -4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.speaker-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.speaker-spark-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  margin-top: auto;
+  border-top: 1px solid var(--rule-soft);
+}
+
+.speaker-spark-svg {
+  display: block;
+  max-width: 100%;
+  height: 30px;
+}
+
+.speaker-card-foot {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.speaker-score-num {
+  font-weight: 700;
+  font-size: 12px;
+}
+
+.speeches-stream {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--rule);
+}
+
+.speech-item {
+  display: grid;
+  grid-template-columns: 92px 156px minmax(0, 1fr) auto;
+  gap: 8px 16px;
+  align-items: start;
+  padding: 13px 2px;
+  border-bottom: 1px solid var(--rule-soft);
+}
+
+.speech-item:last-child {
+  border-bottom: 0;
+}
+
+.speech-who {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.speech-who-name {
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.speech-who-role {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.speech-content {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.speech-title-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+
+.speech-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.35;
+}
+
+.speech-title a {
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.speech-title a:hover {
+  color: var(--navy);
+  text-decoration: underline;
+}
+
+.speech-quote {
+  margin: 0;
+  padding: 7px 10px;
+  background: var(--paper);
+  border: 1px solid var(--rule-soft);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-serif);
+  font-size: 12.5px;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+
+.speech-signals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+
+.signal-chip {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  color: var(--ink-2);
+}
+
+.signal-chip.is-hawk {
+  background: var(--vermilion-wash);
+  border-color: var(--vermilion-line);
+  color: var(--vermilion);
+}
+
+.signal-chip.is-dove {
+  background: var(--pine-wash);
+  border-color: var(--pine-line);
+  color: var(--pine);
+}
+
+.drain-date-pill {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--ochre-wash);
+  border: 1px solid var(--ochre-line);
+  color: var(--ochre);
+  font-weight: 600;
+  font-size: 11.5px;
+}
+
+.tba-muted {
+  color: var(--ink-muted);
+  font-style: italic;
+}
+
+.auction-subhead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.auction-subhead-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
 }
 
 .directive-ext {
@@ -1969,6 +2296,10 @@ button, select, input {
   .policy-tools-strip {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
+
+  .speakers-matrix {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 900px) {
@@ -1976,6 +2307,18 @@ button, select, input {
   .split-equal,
   .split-3col {
     grid-template-columns: 1fr;
+  }
+
+  .speakers-matrix {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .speech-item {
+    grid-template-columns: 88px minmax(0, 1fr);
+  }
+
+  .speech-content {
+    grid-column: 1 / -1;
   }
 
   .directive-item {
@@ -2084,6 +2427,14 @@ button, select, input {
 
   .policy-tools-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .speakers-matrix {
+    grid-template-columns: 1fr;
+  }
+
+  .speaker-card {
+    border-right: 0;
   }
 
   .metric-value-lg {

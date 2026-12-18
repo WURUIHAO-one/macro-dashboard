@@ -105,6 +105,8 @@
       u = '$B';
     } else if (u === 'bps') {
       u = 'bp';
+    } else if (u === 'USD/bbl') {
+      u = '$/bbl';
     } else if (u === 'pts' || u === 'index') {
       u = '';
     }
@@ -118,6 +120,8 @@
     const signPrefix = neg ? '-' : '';
     if (!u) return signPrefix + formatted;
     if (u === '%' || u === 'pp' || u === 'bp') return signPrefix + formatted + u;
+    if (u === '$/bbl') return signPrefix + '$' + formatted + '/bbl';
+    if (u === '$') return signPrefix + '$' + formatted;
     if (u === '$T' || u === 'T') return signPrefix + '$' + formatted + 'T';
     if (u === '$B' || u === 'B') return signPrefix + '$' + formatted + 'B';
     if (u === '$M') return signPrefix + '$' + formatted + 'M';
@@ -380,6 +384,9 @@
           stroke: tick === 0 ? COLORS.rule : COLORS.grid,
           'stroke-width': tick === 0 ? 1.2 : 1
         }));
+        const leftAxisUnit = (leftUnit === '$T' || leftUnit === '$B' || leftUnit === '%' || leftUnit === 'bp' || leftUnit === 'bps')
+          ? leftUnit
+          : (leftUnit === 'USD/bbl' || leftUnit === '$/bbl' ? '$' : '');
         svg.appendChild(svgEl('text', {
           x: padLeft - 7,
           y: y + 3.5,
@@ -387,7 +394,7 @@
           fill: COLORS.muted,
           'font-size': 11,
           class: 'tabular'
-        }, formatValue(tick, leftUnit === '$T' || leftUnit === '$B' || leftUnit === '%' ? leftUnit : '', leftDec)));
+        }, formatValue(tick, leftAxisUnit, leftDec)));
       }
 
       // Right Y labels
@@ -1579,6 +1586,48 @@
     );
   }
 
+  // =========================================================================
+  // 8. Mini Historical Stance Trajectory Spark-Dot SVG (Fed Speakers Matrix)
+  // =========================================================================
+  function renderMiniStanceSVG(trajectory) {
+    const pts = Array.isArray(trajectory) ? trajectory.filter((p) => p && isNum(p.score)) : [];
+    const w = 136;
+    const h = 34;
+    const padX = 8;
+    const padY = 6;
+    const midY = h / 2;
+    if (pts.length === 0) {
+      return `<svg class="speaker-spark-svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" aria-hidden="true"><line x1="${padX}" x2="${w - padX}" y1="${midY}" y2="${midY}" stroke="${COLORS.rule}" stroke-dasharray="3 2" stroke-width="1"/></svg>`;
+    }
+    const yOf = (sc) => {
+      const clamped = Math.max(-2, Math.min(2, toNum(sc)));
+      return padY + ((2 - clamped) / 4) * (h - padY * 2);
+    };
+    const step = pts.length > 1 ? (w - padX * 2) / (pts.length - 1) : 0;
+    const coords = pts.map((p, i) => ({
+      x: pts.length === 1 ? w / 2 : padX + i * step,
+      y: yOf(p.score),
+      score: toNum(p.score),
+      date: p.date || '',
+      label: p.stance_label || ''
+    }));
+    const dotColor = (sc) => (sc >= 0.75 ? COLORS.vermilion : sc >= 0.25 ? COLORS.ochre : sc <= -0.75 ? COLORS.pine : sc <= -0.25 ? COLORS.navy : COLORS.slate);
+    const poly = coords.length >= 2
+      ? `<path d="${coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ')}" fill="none" stroke="${COLORS.ink2}" stroke-width="1.3" opacity="0.65"/>`
+      : '';
+    const circles = coords.map((c, i) => {
+      const isLast = i === coords.length - 1;
+      return `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${isLast ? 3.8 : 2.6}" fill="${dotColor(c.score)}" stroke="${COLORS.surface}" stroke-width="${isLast ? 1.4 : 1}"><title>${escapeHtml(c.date)} · ${escapeHtml(c.label)} (${c.score >= 0 ? '+' : ''}${c.score.toFixed(2)})</title></circle>`;
+    }).join('');
+    return (
+      `<svg class="speaker-spark-svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="历史立场分值走势">` +
+      `<line x1="${padX}" x2="${w - padX}" y1="${midY}" y2="${midY}" stroke="${COLORS.rule}" stroke-dasharray="3 2" stroke-width="1"/>` +
+      poly +
+      circles +
+      '</svg>'
+    );
+  }
+
   global.MacroCharts = {
     COLORS,
     isNum,
@@ -1594,6 +1643,7 @@
     renderDotPlotChart,
     renderSparkline,
     renderPercentileBarHTML,
+    renderMiniStanceSVG,
     hideTooltip
   };
 })(window);
