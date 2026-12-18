@@ -100,7 +100,7 @@ def load_json_file(filename: str) -> dict[str, Any]:
 def write_json_file(filename: str, payload: Any) -> None:
     path = os.path.join(DATA_DIR, filename)
     with open(path, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2, allow_nan=False)
+        json.dump(payload, f, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
         f.write("\n")
 
 

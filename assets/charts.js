@@ -4,10 +4,7 @@
    FOMC Dot Plot, Sparkline, Crosshair Tooltips, Thresholds & Time Windows
    ========================================================================== */
 
-(function (global) {
-  'use strict';
-
-  const SVG_NS = 'http://www.w3.org/2000/svg';
+const SVG_NS = 'http://www.w3.org/2000/svg';
 
   const COLORS = {
     navy: '#1B365D',
@@ -2200,7 +2197,7 @@
     });
   }
 
-  global.MacroCharts = {
+  export {
     COLORS,
     BREAKDOWN_PALETTE,
     isNum,
@@ -2222,4 +2219,28 @@
     renderVolCurveChart,
     hideTooltip
   };
-})(window);
+
+  const MacroCharts = {
+    COLORS,
+    BREAKDOWN_PALETTE,
+    isNum,
+    toNum,
+    normalizeZero,
+    escapeHtml,
+    formatValue,
+    formatSignedDelta,
+    filterHistoryByWindow,
+    renderLineChart,
+    renderBarChart,
+    renderStackedBarChart,
+    renderQuadrantChart,
+    renderDotPlotChart,
+    renderSparkline,
+    renderPercentileBarHTML,
+    renderMiniStanceSVG,
+    renderInlineSparklineSVG,
+    renderVolCurveChart,
+    hideTooltip
+  };
+
+  export default MacroCharts;
