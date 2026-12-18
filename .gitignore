@@ -11,6 +11,15 @@
 *.sqlite3
 *.db
 
+# Local AI / IDE / tooling directories
+.gemini/
+.claude/
+.codex/
+.cursor/
+.vscode/
+.idea/
+.cache/
+
 # Dependencies & build artifacts
 node_modules/
 .venv/

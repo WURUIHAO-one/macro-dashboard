@@ -1,0 +1,555 @@
+#!/usr/bin/env python3
+"""Validate all Macro Dashboard JSON datasets (legacy + Schema v2).
+
+Exit code 0 on pass, non-zero on any schema, UTF-8, NaN/Infinity, sorting,
+unit-conversion, or contract violation. Uses Python standard library only.
+"""
+
+from __future__ import annotations
+
+import glob
+import json
+import math
+import os
+import re
+import sys
+from typing import Any
+
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA_DIR = os.path.join(ROOT_DIR, "data")
+
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+LEGACY_FILES = [
+    "cpi.json",
+    "ppi.json",
+    "nfp.json",
+    "eci.json",
+    "gdp.json",
+    "pce.json",
+    "fomc.json",
+    "schedule.json",
+]
+
+V2_FILES = [
+    "manifest.json",
+    "overview.json",
+    "markets-liquidity.json",
+    "inflation.json",
+    "labor.json",
+    "growth.json",
+    "schedule.json",
+]
+
+ALLOWED_SOURCES = {"FRED", "BLS", "BEA", "Treasury", "NYFed", "CBOE", "Fed", "Existing"}
+ALLOWED_STATUS = {"ok", "partial", "unavailable"}
+ALLOWED_DIRECTION = {
+    "higher_is_hotter",
+    "higher_is_tighter",
+    "higher_is_stress",
+    "higher_is_stronger",
+    "neutral",
+}
+ALLOWED_TONES = {"target", "warning", "danger", "neutral"}
+ALLOWED_THERMO_TONES = {"easing", "neutral", "tightening", "stress", "na"}
+ALLOWED_QUADRANTS = {
+    "goldilocks",
+    "reflation",
+    "stagflation",
+    "contraction",
+    "insufficient_data",
+}
+
+SERIES_REQUIRED_KEYS = {
+    "id",
+    "name",
+    "en_name",
+    "pillar",
+    "tier",
+    "priority",
+    "unit",
+    "frequency",
+    "source",
+    "source_series",
+    "status",
+    "latest",
+    "thresholds",
+    "direction_semantics",
+    "description",
+    "history",
+    "history_mom",
+    "history_3m_ann",
+}
+
+LATEST_REQUIRED_KEYS = {
+    "date",
+    "value",
+    "previous_date",
+    "previous_value",
+    "delta",
+    "delta_unit",
+    "yoy",
+    "mom",
+    "ann_3m",
+    "ann_6m",
+    "percentile_3y",
+    "percentile_5y",
+    "consensus",
+    "surprise",
+}
+
+PILLAR_SERIES_KEYS = {
+    "markets-liquidity.json": {
+        "DGS2",
+        "DGS10",
+        "T10Y2Y",
+        "T10Y3M",
+        "DFII10",
+        "T5YIFR",
+        "WALCL",
+        "WTREGEN",
+        "RRPONTSYD",
+        "NET_LIQUIDITY",
+        "NFCI",
+        "BAMLH0A0HYM2",
+        "VIXCLS",
+        "DTWEXBGS",
+        "SP500",
+    },
+    "inflation.json": {
+        "PPI_YOY",
+        "PPI_CORE_YOY",
+        "CPI_YOY",
+        "CPI_CORE_YOY",
+        "PCE_YOY",
+        "PCE_CORE_YOY",
+        "T5YIFR",
+        "MEDIAN_CPI",
+        "TRIMMED_PCE",
+    },
+    "labor.json": {
+        "ICSA",
+        "JTSJOL",
+        "NFP_PAYROLLS",
+        "UNRATE",
+        "AHE_YOY",
+        "SAHMREALTIME",
+        "ECI_YOY",
+    },
+    "growth.json": {
+        "GDPNOW",
+        "GDP_REAL_QOQ_SAAR",
+        "INDPRO",
+        "PERMIT",
+    },
+}
+
+
+class Validator:
+    def __init__(self) -> None:
+        self.errors: list[str] = []
+        self.warnings: list[str] = []
+
+    def err(self, msg: str) -> None:
+        self.errors.append(msg)
+
+    def warn(self, msg: str) -> None:
+        self.warnings.append(msg)
+
+    def load_json(self, path: str) -> Any:
+        def reject_const(val: str) -> Any:
+            raise ValueError(f"Illegal JSON constant: {val}")
+
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f, parse_constant=reject_const)
+        except Exception as exc:
+            self.err(f"{os.path.basename(path)}: failed UTF-8/JSON parse: {exc}")
+            return None
+
+        self._check_finite(data, os.path.basename(path))
+        return data
+
+    def _check_finite(self, obj: Any, ctx: str) -> None:
+        if isinstance(obj, float):
+            if not math.isfinite(obj):
+                self.err(f"{ctx}: non-finite float {obj}")
+        elif isinstance(obj, dict):
+            for k, v in obj.items():
+                self._check_finite(v, f"{ctx}.{k}")
+        elif isinstance(obj, list):
+            for i, v in enumerate(obj):
+                self._check_finite(v, f"{ctx}[{i}]")
+
+    def validate_history_list(self, items: Any, ctx: str) -> None:
+        if not isinstance(items, list):
+            self.err(f"{ctx}: expected list, got {type(items).__name__}")
+            return
+        prev_date: str | None = None
+        for idx, pt in enumerate(items):
+            if not isinstance(pt, dict):
+                self.err(f"{ctx}[{idx}]: expected object")
+                continue
+            d = pt.get("date")
+            v = pt.get("value")
+            if not isinstance(d, str) or not DATE_RE.match(d):
+                self.err(f"{ctx}[{idx}]: invalid date {d!r}")
+                continue
+            if prev_date is not None and d <= prev_date:
+                self.err(f"{ctx}[{idx}]: date {d} not strictly ascending after {prev_date}")
+            prev_date = d
+            if not isinstance(v, (int, float)) or isinstance(v, bool):
+                self.err(f"{ctx}[{idx}]: non-numeric value {v!r}")
+
+    def validate_series(self, key: str, s: Any, ctx: str) -> None:
+        if not isinstance(s, dict):
+            self.err(f"{ctx}: SeriesV2 must be object")
+            return
+        missing = SERIES_REQUIRED_KEYS - set(s.keys())
+        if missing:
+            self.err(f"{ctx}: missing SeriesV2 keys {sorted(missing)}")
+        if s.get("id") != key:
+            self.err(f"{ctx}: id {s.get('id')!r} != dict key {key!r}")
+        if s.get("source") not in ALLOWED_SOURCES:
+            self.err(f"{ctx}: invalid source {s.get('source')!r}")
+        status = s.get("status")
+        if status not in ALLOWED_STATUS:
+            self.err(f"{ctx}: invalid status {status!r}")
+        if s.get("direction_semantics") not in ALLOWED_DIRECTION:
+            self.err(f"{ctx}: invalid direction_semantics {s.get('direction_semantics')!r}")
+
+        thresholds = s.get("thresholds")
+        if not isinstance(thresholds, list):
+            self.err(f"{ctx}.thresholds: must be list")
+        else:
+            for ti, t in enumerate(thresholds):
+                if not isinstance(t, dict) or "value" not in t or "label" not in t or t.get("tone") not in ALLOWED_TONES:
+                    self.err(f"{ctx}.thresholds[{ti}]: malformed threshold {t!r}")
+
+        latest = s.get("latest")
+        if not isinstance(latest, dict):
+            self.err(f"{ctx}.latest: must be object")
+        else:
+            lmissing = LATEST_REQUIRED_KEYS - set(latest.keys())
+            if lmissing:
+                self.err(f"{ctx}.latest: missing keys {sorted(lmissing)}")
+            val = latest.get("value")
+            dt = latest.get("date")
+            if status == "unavailable":
+                if val is not None:
+                    self.err(f"{ctx}.latest.value: must be null when status='unavailable', got {val!r}")
+            elif status == "ok":
+                if not isinstance(val, (int, float)) or isinstance(val, bool):
+                    self.err(f"{ctx}.latest.value: must be numeric when status='ok', got {val!r}")
+                if not isinstance(dt, str) or not DATE_RE.match(dt):
+                    self.err(f"{ctx}.latest.date: must be YYYY-MM-DD when status='ok', got {dt!r}")
+            if dt is not None and (not isinstance(dt, str) or not DATE_RE.match(dt)):
+                self.err(f"{ctx}.latest.date: invalid format {dt!r}")
+
+            for pkey in ("percentile_3y", "percentile_5y"):
+                pv = latest.get(pkey)
+                if pv is not None:
+                    if not isinstance(pv, (int, float)) or isinstance(pv, bool) or not (0.0 <= pv <= 100.0):
+                        self.err(f"{ctx}.latest.{pkey}: out of [0,100] range ({pv!r})")
+
+        self.validate_history_list(s.get("history"), f"{ctx}.history")
+        self.validate_history_list(s.get("history_mom"), f"{ctx}.history_mom")
+        self.validate_history_list(s.get("history_3m_ann"), f"{ctx}.history_3m_ann")
+
+    def validate_all(self) -> int:
+        # 1. Parse all data/*.json
+        all_paths = sorted(glob.glob(os.path.join(DATA_DIR, "*.json")))
+        if not all_paths:
+            self.err("No JSON files found in data/")
+            return 1
+
+        loaded: dict[str, Any] = {}
+        for p in all_paths:
+            name = os.path.basename(p)
+            loaded[name] = self.load_json(p)
+
+        # 2. Check legacy + v2 file presence
+        for req in sorted(set(LEGACY_FILES) | set(V2_FILES)):
+            if req not in loaded or loaded[req] is None:
+                self.err(f"Missing or unreadable required file: data/{req}")
+
+        # 3. Validate pillar files & SeriesV2 objects
+        unique_series: dict[str, dict[str, Any]] = {}
+        for fname, expected_keys in PILLAR_SERIES_KEYS.items():
+            doc = loaded.get(fname)
+            if not isinstance(doc, dict):
+                continue
+            if "meta" not in doc or not isinstance(doc["meta"], dict):
+                self.err(f"{fname}: missing meta object")
+            series_map = doc.get("series")
+            if not isinstance(series_map, dict):
+                self.err(f"{fname}: missing series object")
+                continue
+            actual_keys = set(series_map.keys())
+            if actual_keys != expected_keys:
+                missing = sorted(expected_keys - actual_keys)
+                extra = sorted(actual_keys - expected_keys)
+                self.err(f"{fname}.series: key mismatch (missing={missing}, extra={extra})")
+            for k, s in series_map.items():
+                self.validate_series(k, s, f"{fname}.series.{k}")
+                if isinstance(s, dict):
+                    unique_series[k] = s
+
+        # 4. File-specific contract checks
+        self._validate_markets(loaded.get("markets-liquidity.json"))
+        self._validate_inflation(loaded.get("inflation.json"))
+        self._validate_labor(loaded.get("labor.json"))
+        self._validate_growth(loaded.get("growth.json"))
+        self._validate_schedule(loaded.get("schedule.json"))
+        self._validate_overview(loaded.get("overview.json"))
+        self._validate_manifest(loaded.get("manifest.json"), unique_series)
+
+        # Report summary
+        counts = {"ok": 0, "partial": 0, "unavailable": 0}
+        for s in unique_series.values():
+            st = s.get("status", "unavailable")
+            counts[st] = counts.get(st, 0) + 1
+
+        print(f"Validated {len(all_paths)} JSON files in data/.")
+        print(
+            f"Unique v2 series: {len(unique_series)} "
+            f"(ok={counts['ok']}, partial={counts['partial']}, unavailable={counts['unavailable']})"
+        )
+        for w in self.warnings:
+            print(f"[WARN] {w}")
+        if self.errors:
+            print(f"[FAIL] {len(self.errors)} validation error(s):", file=sys.stderr)
+            for e in self.errors:
+                print(f"  - {e}", file=sys.stderr)
+            return 1
+
+        print("JSON & Schema v2 validation OK.")
+        return 0
+
+    def _validate_markets(self, doc: Any) -> None:
+        if not isinstance(doc, dict):
+            return
+        for key in ("fomc", "net_liquidity_formula", "treasury_plumbing", "fed_policy_directives"):
+            if key not in doc:
+                self.err(f"markets-liquidity.json: missing top-level key '{key}'")
+
+        # Net liquidity unit check
+        series = doc.get("series", {})
+        if isinstance(series, dict):
+            walcl = series.get("WALCL", {}).get("latest", {}).get("value")
+            tga = series.get("WTREGEN", {}).get("latest", {}).get("value")
+            rrp = series.get("RRPONTSYD", {}).get("latest", {}).get("value")
+            nl = series.get("NET_LIQUIDITY", {}).get("latest", {}).get("value")
+            if all(isinstance(x, (int, float)) for x in (walcl, tga, rrp, nl)):
+                # Verify aligned date point in NET_LIQUIDITY history if dates differ slightly
+                nl_date = series["NET_LIQUIDITY"]["latest"].get("date")
+                w_hist = {p["date"]: p["value"] for p in series["WALCL"].get("history", [])}
+                t_hist = {p["date"]: p["value"] for p in series["WTREGEN"].get("history", [])}
+                r_hist = series["RRPONTSYD"].get("history", [])
+                if nl_date in w_hist and nl_date in t_hist and r_hist:
+                    r_val = None
+                    for p in r_hist:
+                        if p["date"] <= nl_date:
+                            r_val = p["value"]
+                        else:
+                            break
+                    if r_val is not None:
+                        expected_nl = (w_hist[nl_date] - t_hist[nl_date] - r_val * 1000.0) / 1_000_000.0
+                        if abs(nl - expected_nl) > 0.01:
+                            self.err(
+                                f"markets-liquidity.json: NET_LIQUIDITY mismatch on {nl_date}: "
+                                f"got {nl}, expected {expected_nl:.4f} T USD"
+                            )
+                        if not (1.0 <= nl <= 15.0):
+                            self.err(f"markets-liquidity.json: NET_LIQUIDITY {nl} T USD out of plausible range [1, 15]")
+
+        # treasury_plumbing check
+        tp = doc.get("treasury_plumbing")
+        if isinstance(tp, dict):
+            for k in ("source", "status", "tga_daily", "issuance_mix_monthly", "recent_key_auctions"):
+                if k not in tp:
+                    self.err(f"markets-liquidity.json.treasury_plumbing: missing '{k}'")
+            tga_daily = tp.get("tga_daily")
+            if isinstance(tga_daily, dict):
+                for k in ("latest_date", "balance_b_usd", "delta_1w_b_usd", "delta_4w_b_usd", "history"):
+                    if k not in tga_daily:
+                        self.err(f"markets-liquidity.json.treasury_plumbing.tga_daily: missing '{k}'")
+                self.validate_history_list(
+                    tga_daily.get("history"), "markets-liquidity.json.treasury_plumbing.tga_daily.history"
+                )
+            if not isinstance(tp.get("issuance_mix_monthly"), list):
+                self.err("markets-liquidity.json.treasury_plumbing.issuance_mix_monthly: must be list")
+            if not isinstance(tp.get("recent_key_auctions"), list):
+                self.err("markets-liquidity.json.treasury_plumbing.recent_key_auctions: must be list")
+
+        # fed_policy_directives check
+        fpd = doc.get("fed_policy_directives")
+        if isinstance(fpd, dict):
+            for k in ("source", "status", "policy_tools", "recent_releases"):
+                if k not in fpd:
+                    self.err(f"markets-liquidity.json.fed_policy_directives: missing '{k}'")
+            pt = fpd.get("policy_tools")
+            if isinstance(pt, dict):
+                for k in (
+                    "fed_funds_target",
+                    "iorb_pct",
+                    "on_rrp_rate_pct",
+                    "qt_treasury_cap_b_usd",
+                    "qt_mbs_cap_b_usd",
+                    "note",
+                ):
+                    if k not in pt:
+                        self.err(f"markets-liquidity.json.fed_policy_directives.policy_tools: missing '{k}'")
+            rels = fpd.get("recent_releases")
+            if not isinstance(rels, list):
+                self.err("markets-liquidity.json.fed_policy_directives.recent_releases: must be list")
+            else:
+                for idx, rel in enumerate(rels):
+                    if not isinstance(rel, dict):
+                        self.err(f"fed_policy_directives.recent_releases[{idx}]: must be object")
+                        continue
+                    for rk in ("date", "category", "title", "summary", "url"):
+                        if rk not in rel:
+                            self.err(f"fed_policy_directives.recent_releases[{idx}]: missing '{rk}'")
+                    if rel.get("category") not in {"monetary", "regulatory", "liquidity", "legislation"}:
+                        self.err(f"fed_policy_directives.recent_releases[{idx}]: invalid category {rel.get('category')!r}")
+
+    def _validate_inflation(self, doc: Any) -> None:
+        if not isinstance(doc, dict):
+            return
+        for key in ("cpi_breakdown", "pce_breakdown", "ppi_breakdown"):
+            if key not in doc or not isinstance(doc[key], dict):
+                self.err(f"inflation.json: missing or invalid '{key}'")
+
+    def _validate_labor(self, doc: Any) -> None:
+        if not isinstance(doc, dict):
+            return
+        for key in ("nfp_breakdown", "eci_detail"):
+            if key not in doc or not isinstance(doc[key], dict):
+                self.err(f"labor.json: missing or invalid '{key}'")
+        if isinstance(doc.get("eci_detail"), dict) and doc["eci_detail"].get("priority") != "secondary":
+            self.err("labor.json.eci_detail.priority must be 'secondary'")
+        eci_series = doc.get("series", {}).get("ECI_YOY", {})
+        if isinstance(eci_series, dict) and eci_series.get("priority") != "secondary":
+            self.err("labor.json.series.ECI_YOY.priority must be 'secondary'")
+
+    def _validate_growth(self, doc: Any) -> None:
+        if not isinstance(doc, dict):
+            return
+        gc = doc.get("gdp_components")
+        if not isinstance(gc, dict):
+            self.err("growth.json: missing or invalid 'gdp_components'")
+        elif gc.get("priority") != "secondary":
+            self.err("growth.json.gdp_components.priority must be 'secondary'")
+
+    def _validate_schedule(self, doc: Any) -> None:
+        if not isinstance(doc, dict):
+            return
+        for key in ("rows", "meta", "events"):
+            if key not in doc:
+                self.err(f"schedule.json: missing '{key}'")
+        events = doc.get("events")
+        if isinstance(events, list):
+            req = {
+                "id",
+                "title",
+                "indicator",
+                "tier",
+                "release_utc",
+                "release_et",
+                "release_bjt",
+                "period",
+                "source",
+                "previous",
+                "consensus",
+                "actual",
+                "status",
+            }
+            for idx, ev in enumerate(events):
+                if not isinstance(ev, dict):
+                    self.err(f"schedule.json.events[{idx}]: must be object")
+                    continue
+                missing = req - set(ev.keys())
+                if missing:
+                    self.err(f"schedule.json.events[{idx}]: missing keys {sorted(missing)}")
+
+    def _validate_overview(self, doc: Any) -> None:
+        if not isinstance(doc, dict):
+            return
+        for key in ("as_of_date", "generated_at", "regime", "thermometers", "transmission_chain", "next_tier1_events"):
+            if key not in doc:
+                self.err(f"overview.json: missing '{key}'")
+
+        regime = doc.get("regime")
+        if isinstance(regime, dict):
+            for k in ("growth_score", "inflation_score", "quadrant", "quadrant_label", "basis_note", "trajectory"):
+                if k not in regime:
+                    self.err(f"overview.json.regime: missing '{k}'")
+            if regime.get("quadrant") not in ALLOWED_QUADRANTS:
+                self.err(f"overview.json.regime.quadrant: invalid value {regime.get('quadrant')!r}")
+
+        thermos = doc.get("thermometers")
+        expected_ids = ["rates_policy", "usd_liquidity", "vol_credit", "growth_inflation"]
+        if not isinstance(thermos, list) or len(thermos) != 4:
+            self.err("overview.json.thermometers: must be list of exactly 4 items")
+        else:
+            actual_ids = [t.get("id") if isinstance(t, dict) else None for t in thermos]
+            if actual_ids != expected_ids:
+                self.err(f"overview.json.thermometers: expected ids {expected_ids}, got {actual_ids}")
+            for t in thermos:
+                if not isinstance(t, dict):
+                    continue
+                if t.get("status_tone") not in ALLOWED_THERMO_TONES:
+                    self.err(f"overview.json.thermometers.{t.get('id')}: invalid status_tone {t.get('status_tone')!r}")
+                if t.get("id") == "usd_liquidity":
+                    sec_labels = [m.get("label", "") for m in t.get("secondary_metrics", []) if isinstance(m, dict)]
+                    has_tga = any("TGA" in lbl for lbl in sec_labels)
+                    if not has_tga:
+                        self.err("overview.json.thermometers.usd_liquidity.secondary_metrics must include TGA balance/delta")
+
+        chain = doc.get("transmission_chain")
+        expected_stages = [
+            (1, "leading_market"),
+            (2, "real_activity"),
+            (3, "fed_policy"),
+            (4, "risk_assets"),
+        ]
+        if not isinstance(chain, list) or len(chain) != 4:
+            self.err("overview.json.transmission_chain: must be list of 4 stages")
+        else:
+            got_stages = [(c.get("stage"), c.get("id")) if isinstance(c, dict) else None for c in chain]
+            if got_stages != expected_stages:
+                self.err(f"overview.json.transmission_chain: expected {expected_stages}, got {got_stages}")
+
+        nxt = doc.get("next_tier1_events")
+        if not isinstance(nxt, list) or len(nxt) > 6:
+            self.err("overview.json.next_tier1_events: must be list of at most 6 items")
+
+    def _validate_manifest(self, doc: Any, unique_series: dict[str, dict[str, Any]]) -> None:
+        if not isinstance(doc, dict):
+            return
+        if doc.get("schema_version") != "2.0":
+            self.err(f"manifest.json: schema_version must be '2.0', got {doc.get('schema_version')!r}")
+        for k in ("generated_at", "as_of_date", "sources", "files", "coverage_summary"):
+            if k not in doc:
+                self.err(f"manifest.json: missing '{k}'")
+        cs = doc.get("coverage_summary")
+        if isinstance(cs, dict):
+            ok_n = sum(1 for s in unique_series.values() if s.get("status") == "ok")
+            part_n = sum(1 for s in unique_series.values() if s.get("status") == "partial")
+            unav_n = sum(1 for s in unique_series.values() if s.get("status") == "unavailable")
+            if cs.get("total_series") != len(unique_series):
+                self.err(f"manifest.json.coverage_summary.total_series={cs.get('total_series')} != {len(unique_series)}")
+            if cs.get("ok") != ok_n or cs.get("partial") != part_n or cs.get("unavailable") != unav_n:
+                self.err(
+                    f"manifest.json.coverage_summary mismatch: reported ({cs.get('ok')},{cs.get('partial')},{cs.get('unavailable')}) "
+                    f"vs actual ({ok_n},{part_n},{unav_n})"
+                )
+
+
+def main() -> int:
+    return Validator().validate_all()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

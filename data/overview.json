@@ -1,0 +1,473 @@
+{
+  "as_of_date": "2026-12-17",
+  "generated_at": "2026-12-18T15:10:34Z",
+  "regime": {
+    "growth_score": 36.5,
+    "inflation_score": 43.6,
+    "quadrant": "reflation",
+    "quadrant_label": "再通胀 / 偏热（增长扩张 / 通胀高于目标）",
+    "basis_note": "客观规则：增长分=36.5（以实际GDP 2.0%、NFP 3M均值 100K、失业率 4.5%、萨姆 0.25pp 为中性零轴），通胀分=43.6（以核心PCE/核心CPI/截尾PCE/中位数CPI偏离2.0%目标计算，>=20对应核心通胀>2.4%）。最新实测输入：Real GDP SAAR=4.3%；NFP 3M均值=47K；UNRATE=4.0%；Sahm=-0.03pp；Core PCE YoY=3.26%；Core CPI YoY=2.89%；Trimmed PCE=2.37%；Median CPI=2.97%。",
+    "trajectory": [
+      {
+        "period": "2026-07",
+        "growth_score": 10.7,
+        "inflation_score": 30.9
+      },
+      {
+        "period": "2026-08",
+        "growth_score": 19.5,
+        "inflation_score": 28.5
+      },
+      {
+        "period": "2026-09",
+        "growth_score": 33.8,
+        "inflation_score": 32.2
+      },
+      {
+        "period": "2026-10",
+        "growth_score": 44.0,
+        "inflation_score": 37.4
+      },
+      {
+        "period": "2026-11",
+        "growth_score": 36.5,
+        "inflation_score": 43.6
+      },
+      {
+        "period": "2026-12",
+        "growth_score": 36.5,
+        "inflation_score": 43.6
+      }
+    ]
+  },
+  "thermometers": [
+    {
+      "id": "rates_policy",
+      "title": "利率与政策预期",
+      "subtitle": "2Y / 10Y / TIPS 实际利率与 FOMC 目标区间",
+      "status_tone": "tightening",
+      "primary_metric": {
+        "label": "2年期美债收益率",
+        "value": 4.81,
+        "unit": "%",
+        "date": "2026-12-17",
+        "delta": 10.0,
+        "delta_unit": "bps",
+        "percentile": 88.2
+      },
+      "secondary_metrics": [
+        {
+          "label": "10Y 名义收益率",
+          "value": 4.99,
+          "unit": "%",
+          "date": "2026-12-17"
+        },
+        {
+          "label": "10Y TIPS 实际利率",
+          "value": 2.86,
+          "unit": "%",
+          "date": "2026-12-17"
+        },
+        {
+          "label": "10Y-2Y 利差",
+          "value": 0.18,
+          "unit": "pp",
+          "date": "2026-12-17"
+        },
+        {
+          "label": "FOMC 目标中点",
+          "value": 4.125,
+          "unit": "%",
+          "date": "2026-12-09"
+        }
+      ]
+    },
+    {
+      "id": "usd_liquidity",
+      "title": "美元流动性与财政管道",
+      "subtitle": "美联储净流动性、财政部每日 TGA 与 ON RRP",
+      "status_tone": "neutral",
+      "primary_metric": {
+        "label": "美联储净流动性",
+        "value": 5.815,
+        "unit": "T USD",
+        "date": "2026-12-16",
+        "delta": -0.105,
+        "delta_unit": "T USD",
+        "percentile": null
+      },
+      "secondary_metrics": [
+        {
+          "label": "TGA 每日余额",
+          "value": 924.4,
+          "unit": "B USD",
+          "date": "2026-12-16"
+        },
+        {
+          "label": "TGA 4周变动",
+          "value": 32.09,
+          "unit": "B USD",
+          "date": "2026-12-16"
+        },
+        {
+          "label": "ON RRP 规模",
+          "value": 19.5,
+          "unit": "B USD",
+          "date": "2026-12-17"
+        },
+        {
+          "label": "美联储总资产",
+          "value": 6749679.0,
+          "unit": "M USD",
+          "date": "2026-12-16"
+        }
+      ]
+    },
+    {
+      "id": "vol_credit",
+      "title": "波动率与信用利差",
+      "subtitle": "VIX、金融条件 NFCI、高收益债利差与美元",
+      "status_tone": "tightening",
+      "primary_metric": {
+        "label": "CBOE VIX 指数",
+        "value": 20.38,
+        "unit": "pts",
+        "date": "2026-12-17",
+        "delta": -3.39,
+        "delta_unit": "pts",
+        "percentile": 68.3
+      },
+      "secondary_metrics": [
+        {
+          "label": "芝加哥联储 NFCI",
+          "value": -0.518,
+          "unit": "pts",
+          "date": "2026-04-24"
+        },
+        {
+          "label": "高收益债利差 HY OAS",
+          "value": null,
+          "unit": "%",
+          "date": null
+        },
+        {
+          "label": "广义美元指数",
+          "value": null,
+          "unit": "index",
+          "date": null
+        }
+      ]
+    },
+    {
+      "id": "growth_inflation",
+      "title": "增长与通胀动量",
+      "subtitle": "核心 PCE / CPI、失业率与实际 GDP 增速",
+      "status_tone": "tightening",
+      "primary_metric": {
+        "label": "核心 PCE 同比",
+        "value": 3.26,
+        "unit": "%",
+        "date": "2026-10-01",
+        "delta": 0.12,
+        "delta_unit": "pp",
+        "percentile": 59.3
+      },
+      "secondary_metrics": [
+        {
+          "label": "核心 CPI 同比",
+          "value": 2.89,
+          "unit": "%",
+          "date": "2026-11-01"
+        },
+        {
+          "label": "失业率 U-3",
+          "value": 4.0,
+          "unit": "%",
+          "date": "2026-11-01"
+        },
+        {
+          "label": "萨姆规则指标",
+          "value": -0.03,
+          "unit": "pp",
+          "date": "2026-11-01"
+        },
+        {
+          "label": "实际 GDP SAAR",
+          "value": 4.3,
+          "unit": "%",
+          "date": "2026-09-01"
+        }
+      ]
+    }
+  ],
+  "transmission_chain": [
+    {
+      "stage": 1,
+      "id": "leading_market",
+      "title": "领先信号与市场定价",
+      "subtitle": "曲线斜率、金融条件与远期通胀预期",
+      "metrics": [
+        {
+          "series_id": "T10Y2Y",
+          "label": "10Y-2Y 利差",
+          "value": 0.18,
+          "unit": "pp",
+          "date": "2026-12-17",
+          "delta": -1.0,
+          "delta_unit": "bps"
+        },
+        {
+          "series_id": "NFCI",
+          "label": "金融条件 NFCI",
+          "value": -0.518,
+          "unit": "pts",
+          "date": "2026-04-24",
+          "delta": -0.02,
+          "delta_unit": "pts"
+        },
+        {
+          "series_id": "T5YIFR",
+          "label": "5Y5Y 通胀预期",
+          "value": 2.15,
+          "unit": "%",
+          "date": "2026-12-17",
+          "delta": 0.04,
+          "delta_unit": "pp"
+        },
+        {
+          "series_id": "VIXCLS",
+          "label": "VIX 波动率",
+          "value": 20.38,
+          "unit": "pts",
+          "date": "2026-12-17",
+          "delta": -3.39,
+          "delta_unit": "pts"
+        }
+      ]
+    },
+    {
+      "stage": 2,
+      "id": "real_activity",
+      "title": "实体经济与通胀读数",
+      "subtitle": "就业市场松紧与核心通胀粘性",
+      "metrics": [
+        {
+          "series_id": "NFP_PAYROLLS",
+          "label": "新增非农 NFP",
+          "value": -6.0,
+          "unit": "K",
+          "date": "2026-11-01",
+          "delta": -150.0,
+          "delta_unit": "K"
+        },
+        {
+          "series_id": "UNRATE",
+          "label": "失业率 U-3",
+          "value": 4.0,
+          "unit": "%",
+          "date": "2026-11-01",
+          "delta": -0.1,
+          "delta_unit": "pp"
+        },
+        {
+          "series_id": "CPI_CORE_YOY",
+          "label": "核心 CPI 同比",
+          "value": 2.89,
+          "unit": "%",
+          "date": "2026-11-01",
+          "delta": 0.33,
+          "delta_unit": "pp"
+        },
+        {
+          "series_id": "PCE_CORE_YOY",
+          "label": "核心 PCE 同比",
+          "value": 3.26,
+          "unit": "%",
+          "date": "2026-10-01",
+          "delta": 0.12,
+          "delta_unit": "pp"
+        }
+      ]
+    },
+    {
+      "stage": 3,
+      "id": "fed_policy",
+      "title": "美联储政策与流动性管道",
+      "subtitle": "短端利率、实际利率与资产负债表净流动性",
+      "metrics": [
+        {
+          "series_id": "DGS2",
+          "label": "2Y 美债收益率",
+          "value": 4.81,
+          "unit": "%",
+          "date": "2026-12-17",
+          "delta": 10.0,
+          "delta_unit": "bps"
+        },
+        {
+          "series_id": "DFII10",
+          "label": "10Y 实际利率",
+          "value": 2.86,
+          "unit": "%",
+          "date": "2026-12-17",
+          "delta": 5.0,
+          "delta_unit": "bps"
+        },
+        {
+          "series_id": "NET_LIQUIDITY",
+          "label": "美联储净流动性",
+          "value": 5.815,
+          "unit": "T USD",
+          "date": "2026-12-16",
+          "delta": -0.105,
+          "delta_unit": "T USD"
+        },
+        {
+          "series_id": "RRPONTSYD",
+          "label": "隔夜逆回购 ON RRP",
+          "value": 19.5,
+          "unit": "B USD",
+          "date": "2026-12-17",
+          "delta": 9.63,
+          "delta_unit": "B USD"
+        }
+      ]
+    },
+    {
+      "stage": 4,
+      "id": "risk_assets",
+      "title": "风险资产与信用定价",
+      "subtitle": "长端折现率、信用利差、美元与美股",
+      "metrics": [
+        {
+          "series_id": "DGS10",
+          "label": "10Y 美债收益率",
+          "value": 4.99,
+          "unit": "%",
+          "date": "2026-12-17",
+          "delta": 9.0,
+          "delta_unit": "bps"
+        },
+        {
+          "series_id": "BAMLH0A0HYM2",
+          "label": "高收益债 OAS",
+          "value": null,
+          "unit": "%",
+          "date": null,
+          "delta": null,
+          "delta_unit": "bps"
+        },
+        {
+          "series_id": "DTWEXBGS",
+          "label": "广义美元指数",
+          "value": null,
+          "unit": "index",
+          "date": null,
+          "delta": null,
+          "delta_unit": "pts"
+        },
+        {
+          "series_id": "SP500",
+          "label": "标普 500",
+          "value": null,
+          "unit": "pts",
+          "date": null,
+          "delta": null,
+          "delta_unit": "pts"
+        }
+      ]
+    }
+  ],
+  "next_tier1_events": [
+    {
+      "id": "CAL-2026-12-PCE",
+      "title": "美国个人消费支出物价指数 (PCE) (2026-11)",
+      "indicator": "PCE",
+      "tier": "tier1",
+      "release_utc": "2026-12-23T13:30:00Z",
+      "release_et": "2026-12-23 08:30 EST",
+      "release_bjt": "2026-12-23 21:30 BJT",
+      "period": "2026-11",
+      "source": "BEA",
+      "previous": null,
+      "consensus": null,
+      "actual": null,
+      "status": "scheduled"
+    },
+    {
+      "id": "CAL-2027-01-NFP",
+      "title": "美国非农就业报告 (NFP) (2026-12)",
+      "indicator": "NFP",
+      "tier": "tier1",
+      "release_utc": "2027-01-08T13:30:00Z",
+      "release_et": "2027-01-08 08:30 EST",
+      "release_bjt": "2027-01-08 21:30 BJT",
+      "period": "2026-12",
+      "source": "BLS",
+      "previous": null,
+      "consensus": null,
+      "actual": null,
+      "status": "scheduled"
+    },
+    {
+      "id": "CAL-2027-01-CPI",
+      "title": "美国消费者物价指数 (CPI) (2026-12)",
+      "indicator": "CPI",
+      "tier": "tier1",
+      "release_utc": "2027-01-13T13:30:00Z",
+      "release_et": "2027-01-13 08:30 EST",
+      "release_bjt": "2027-01-13 21:30 BJT",
+      "period": "2026-12",
+      "source": "BLS",
+      "previous": null,
+      "consensus": null,
+      "actual": null,
+      "status": "scheduled"
+    },
+    {
+      "id": "CAL-2027-01-FOMC",
+      "title": "美联储 FOMC 利率决议 (2027-01)",
+      "indicator": "FOMC",
+      "tier": "tier1",
+      "release_utc": "2027-01-27T19:00:00Z",
+      "release_et": "2027-01-27 14:00 EST",
+      "release_bjt": "2027-01-28 03:00 BJT",
+      "period": "2027-01",
+      "source": "Federal Reserve",
+      "previous": null,
+      "consensus": null,
+      "actual": null,
+      "status": "scheduled"
+    },
+    {
+      "id": "CAL-2027-01-PCE",
+      "title": "美国个人消费支出物价指数 (PCE) (2026-12)",
+      "indicator": "PCE",
+      "tier": "tier1",
+      "release_utc": "2027-01-28T13:30:00Z",
+      "release_et": "2027-01-28 08:30 EST",
+      "release_bjt": "2027-01-28 21:30 BJT",
+      "period": "2026-12",
+      "source": "BEA",
+      "previous": null,
+      "consensus": null,
+      "actual": null,
+      "status": "scheduled"
+    },
+    {
+      "id": "CAL-2027-02-NFP",
+      "title": "美国非农就业报告 (NFP) (2027-01)",
+      "indicator": "NFP",
+      "tier": "tier1",
+      "release_utc": "2027-02-05T13:30:00Z",
+      "release_et": "2027-02-05 08:30 EST",
+      "release_bjt": "2027-02-05 21:30 BJT",
+      "period": "2027-01",
+      "source": "BLS",
+      "previous": null,
+      "consensus": null,
+      "actual": null,
+      "status": "scheduled"
+    }
+  ]
+}
