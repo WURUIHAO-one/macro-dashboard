@@ -1,0 +1,1561 @@
+/* ==========================================================================
+   US Macro Desk — Pure Native Responsive SVG Chart Engine (Zero CDN)
+   Supports: Line/Area, Dual-Axis, Stacked Bar + Share Line, Bar, Quadrant,
+   FOMC Dot Plot, Sparkline, Crosshair Tooltips, Thresholds & Time Windows
+   ========================================================================== */
+
+(function (global) {
+  'use strict';
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+
+  const COLORS = {
+    navy: '#1B365D',
+    vermilion: '#B83B28',
+    pine: '#1F6F54',
+    ochre: '#8C6239',
+    slate: '#6E675F',
+    ink: '#171614',
+    ink2: '#4A463F',
+    muted: '#665F56',
+    rule: '#DCD3C4',
+    grid: '#EAE3D7',
+    paper: '#FAF7F2',
+    surface: '#FFFFFF'
+  };
+
+  const TONE_COLOR = {
+    hot: COLORS.vermilion,
+    danger: COLORS.vermilion,
+    alert: COLORS.vermilion,
+    cool: COLORS.pine,
+    ok: COLORS.pine,
+    anchor: COLORS.navy,
+    info: COLORS.navy,
+    warn: COLORS.ochre,
+    neutral: COLORS.slate
+  };
+
+  // --- Helpers ---
+  function isNum(v) {
+    return v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+  }
+
+  function toNum(v) {
+    return Number(v);
+  }
+
+  function escapeHtml(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function parseDateMs(str) {
+    if (!str) return NaN;
+    const s = String(str).trim();
+    // Support YYYY-MM-DD, YYYY-MM, YYYY-Q1..Q4
+    const qMatch = s.match(/^(\d{4})-?Q([1-4])$/i);
+    if (qMatch) {
+      const yr = Number(qMatch[1]);
+      const mo = (Number(qMatch[2]) - 1) * 3 + 2; // end month of quarter
+      return Date.UTC(yr, mo, 15);
+    }
+    if (/^\d{4}-\d{2}$/.test(s)) {
+      const [y, m] = s.split('-').map(Number);
+      return Date.UTC(y, m - 1, 15);
+    }
+    const ms = Date.parse(s.length === 10 ? s + 'T00:00:00Z' : s);
+    return Number.isFinite(ms) ? ms : NaN;
+  }
+
+  function formatShortDate(str, spanYears) {
+    if (!str) return '';
+    const s = String(str);
+    if (/^\d{4}-?Q[1-4]$/i.test(s)) return s;
+    const parts = s.split('-');
+    if (parts.length >= 2) {
+      if (spanYears && spanYears >= 3.5) {
+        return parts[0] + '-' + parts[1];
+      }
+      return parts[0].slice(2) + '/' + parts[1] + (parts[2] && spanYears < 0.7 ? '/' + parts[2].slice(0, 2) : '');
+    }
+    return s;
+  }
+
+  function formatValue(val, unit, decimals) {
+    if (!isNum(val)) return 'N/A';
+    const n = toNum(val);
+    const neg = n < 0;
+    const absN = Math.abs(n);
+    const d = decimals != null ? decimals : (absN >= 1000 ? 0 : absN >= 100 ? 1 : 2);
+    const formatted = absN.toLocaleString('en-US', {
+      minimumFractionDigits: d,
+      maximumFractionDigits: d
+    });
+    const signPrefix = neg ? '-' : '';
+    if (!unit) return signPrefix + formatted;
+    if (unit === '%' || unit === 'pp' || unit === 'bp') return signPrefix + formatted + unit;
+    if (unit === '$T' || unit === 'T') return signPrefix + '$' + formatted + 'T';
+    if (unit === '$B' || unit === 'B') return signPrefix + '$' + formatted + 'B';
+    if (unit === 'K' || unit === '千人') return signPrefix + formatted + unit;
+    return signPrefix + formatted + ' ' + unit;
+  }
+
+  function formatSignedDelta(delta, unit, decimals) {
+    if (!isNum(delta)) return '';
+    const n = toNum(delta);
+    const sign = n > 0 ? '+' : '';
+    return sign + formatValue(n, unit, decimals);
+  }
+
+  function filterHistoryByWindow(history, windowKey) {
+    if (!Array.isArray(history) || history.length === 0) return [];
+    const cleaned = history
+      .filter((pt) => pt && pt.date && isNum(pt.value))
+      .map((pt) => ({
+        date: String(pt.date),
+        ms: parseDateMs(pt.date),
+        value: toNum(pt.value)
+      }))
+      .filter((pt) => Number.isFinite(pt.ms))
+      .sort((a, b) => a.ms - b.ms);
+
+    if (cleaned.length === 0 || !windowKey || windowKey === 'MAX') return cleaned;
+    const yearsMap = { '1Y': 1, '3Y': 3, '5Y': 5 };
+    const yrs = yearsMap[windowKey];
+    if (!yrs) return cleaned;
+
+    const latestMs = cleaned[cleaned.length - 1].ms;
+    const cutoff = latestMs - yrs * 365.25 * 86400 * 1000;
+    const sliced = cleaned.filter((pt) => pt.ms >= cutoff);
+    return sliced.length >= 2 ? sliced : cleaned.slice(-Math.min(cleaned.length, 6));
+  }
+
+  function niceTicks(minVal, maxVal, targetCount) {
+    const count = targetCount || 5;
+    if (!Number.isFinite(minVal) || !Number.isFinite(maxVal)) return { min: 0, max: 1, ticks: [0, 0.5, 1] };
+    if (minVal === maxVal) {
+      const pad = Math.abs(minVal) > 0 ? Math.abs(minVal) * 0.15 : 1;
+      minVal -= pad;
+      maxVal += pad;
+    }
+    const rawRange = maxVal - minVal;
+    const roughStep = rawRange / Math.max(1, count - 1);
+    const mag = Math.pow(10, Math.floor(Math.log10(roughStep)));
+    const norm = roughStep / mag;
+    let niceStep;
+    if (norm <= 1.2) niceStep = 1 * mag;
+    else if (norm <= 2.2) niceStep = 2 * mag;
+    else if (norm <= 2.8) niceStep = 2.5 * mag;
+    else if (norm <= 5.5) niceStep = 5 * mag;
+    else niceStep = 10 * mag;
+
+    const niceMin = Math.floor(minVal / niceStep) * niceStep;
+    const niceMax = Math.ceil(maxVal / niceStep) * niceStep;
+    const ticks = [];
+    for (let v = niceMin; v <= niceMax + niceStep * 0.5; v += niceStep) {
+      ticks.push(Number(v.toFixed(10)));
+      if (ticks.length > 12) break;
+    }
+    return { min: niceMin, max: niceMax, ticks };
+  }
+
+  function svgEl(tag, attrs, text) {
+    const el = document.createElementNS(SVG_NS, tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v !== undefined && v !== null) el.setAttribute(k, String(v));
+      }
+    }
+    if (text !== undefined && text !== null) el.textContent = String(text);
+    return el;
+  }
+
+  // --- Fixed Global Tooltip Manager ---
+  function getTooltipEl() {
+    return document.getElementById('global-chart-tooltip');
+  }
+
+  function showTooltip(clientX, clientY, html) {
+    const tt = getTooltipEl();
+    if (!tt) return;
+    tt.innerHTML = html;
+    tt.hidden = false;
+    const rect = tt.getBoundingClientRect();
+    const pad = 14;
+    let left = clientX + pad;
+    let top = clientY - rect.height / 2;
+    if (left + rect.width > window.innerWidth - 10) {
+      left = clientX - rect.width - pad;
+    }
+    if (left < 10) left = 10;
+    if (top < 10) top = 10;
+    if (top + rect.height > window.innerHeight - 10) {
+      top = window.innerHeight - rect.height - 10;
+    }
+    tt.style.left = Math.round(left) + 'px';
+    tt.style.top = Math.round(top) + 'px';
+  }
+
+  function hideTooltip() {
+    const tt = getTooltipEl();
+    if (tt) tt.hidden = true;
+  }
+
+  // --- ResizeObserver Management ---
+  const resizeMap = new WeakMap();
+
+  function observeResponsive(container, drawFn) {
+    if (resizeMap.has(container)) {
+      resizeMap.get(container).disconnect();
+    }
+    let lastW = Math.round(container.clientWidth || 0);
+    drawFn(lastW);
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          const w = Math.round(entry.contentRect.width);
+          if (w > 40 && Math.abs(w - lastW) >= 4) {
+            lastW = w;
+            drawFn(w);
+          }
+        }
+      });
+      ro.observe(container);
+      resizeMap.set(container, ro);
+    }
+  }
+
+  function renderEmptyState(container, title, subtitle) {
+    container.innerHTML =
+      '<div class="chart-empty">' +
+      '<div class="chart-empty-title">' + escapeHtml(title || '暂无可绘制序列') + '</div>' +
+      (subtitle ? '<div class="chart-empty-sub">' + escapeHtml(subtitle) + '</div>' : '') +
+      '</div>';
+  }
+
+  // =========================================================================
+  // 1. Multi-Series / Dual-Axis Line & Area Chart
+  // =========================================================================
+  function renderLineChart(container, config) {
+    const windowKey = config.windowKey || '3Y';
+    const hiddenSet = config.hiddenKeys || new Set();
+    const rawSeries = (config.series || []).map((s) => ({
+      ...s,
+      axis: s.axis || 'left',
+      points: filterHistoryByWindow(s.data, windowKey)
+    }));
+
+    const activeSeries = rawSeries.filter((s) => !hiddenSet.has(s.key) && s.points.length > 0);
+    if (activeSeries.length === 0) {
+      renderEmptyState(
+        container,
+        config.emptyTitle || '当前序列暂不可用',
+        config.emptySub || '数据源尚未返回历史序列，或全部曲线已隐藏。'
+      );
+      return;
+    }
+
+    const leftSeries = activeSeries.filter((s) => s.axis !== 'right');
+    const rightSeries = activeSeries.filter((s) => s.axis === 'right');
+    const hasRightAxis = rightSeries.length > 0;
+    const thresholds = Array.isArray(config.thresholds) ? config.thresholds : [];
+
+    // Compute X domain
+    let xMin = Infinity;
+    let xMax = -Infinity;
+    for (const s of activeSeries) {
+      if (s.points[0].ms < xMin) xMin = s.points[0].ms;
+      if (s.points[s.points.length - 1].ms > xMax) xMax = s.points[s.points.length - 1].ms;
+    }
+    if (xMin === xMax) {
+      xMin -= 86400000 * 30;
+      xMax += 86400000 * 30;
+    }
+    const spanYears = (xMax - xMin) / (365.25 * 86400000);
+
+    // Compute Y domains
+    function calcAxisDomain(seriesList, axisName) {
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (const s of seriesList) {
+        for (const p of s.points) {
+          if (p.value < lo) lo = p.value;
+          if (p.value > hi) hi = p.value;
+        }
+      }
+      for (const th of thresholds) {
+        if ((th.axis || 'left') === axisName && isNum(th.value)) {
+          const tv = toNum(th.value);
+          if (tv < lo) lo = tv;
+          if (tv > hi) hi = tv;
+        }
+      }
+      if (config.includeZero && axisName === 'left') {
+        if (0 < lo) lo = 0;
+        if (0 > hi) hi = 0;
+      }
+      const pad = (hi - lo) * 0.08 || Math.abs(hi) * 0.1 || 1;
+      return niceTicks(lo - pad * 0.5, hi + pad * 0.5, 5);
+    }
+
+    const leftDomain = calcAxisDomain(leftSeries.length ? leftSeries : activeSeries, 'left');
+    const rightDomain = hasRightAxis ? calcAxisDomain(rightSeries, 'right') : null;
+
+    // Collect union sorted dates for crosshair snap
+    const dateMap = new Map();
+    for (const s of activeSeries) {
+      for (const p of s.points) {
+        if (!dateMap.has(p.ms)) dateMap.set(p.ms, p.date);
+      }
+    }
+    const snapDates = Array.from(dateMap.entries())
+      .map(([ms, date]) => ({ ms, date }))
+      .sort((a, b) => a.ms - b.ms);
+
+    const chartHeight = config.height || 260;
+
+    observeResponsive(container, (measuredW) => {
+      const width = Math.max(300, measuredW || 640);
+      const height = chartHeight;
+      const isNarrow = width < 440;
+      const padLeft = isNarrow ? 42 : 52;
+      const padRight = hasRightAxis ? (isNarrow ? 44 : 56) : 16;
+      const padTop = 16;
+      const padBottom = 28;
+      const plotW = Math.max(80, width - padLeft - padRight);
+      const plotH = Math.max(80, height - padTop - padBottom);
+
+      const xScale = (ms) => padLeft + ((ms - xMin) / (xMax - xMin)) * plotW;
+      const yScaleL = (v) => padTop + plotH - ((v - leftDomain.min) / (leftDomain.max - leftDomain.min)) * plotH;
+      const yScaleR = rightDomain
+        ? (v) => padTop + plotH - ((v - rightDomain.min) / (rightDomain.max - rightDomain.min)) * plotH
+        : yScaleL;
+
+      const svg = svgEl('svg', {
+        class: 'chart-svg',
+        viewBox: `0 0 ${width} ${height}`,
+        width,
+        height,
+        role: 'img',
+        'aria-label': config.ariaLabel || '宏观趋势折线图'
+      });
+
+      // Grid lines & Left Y labels
+      const leftUnit = config.leftUnit != null ? config.leftUnit : (leftSeries[0] ? leftSeries[0].unit : '');
+      const leftDec = config.leftDecimals != null ? config.leftDecimals : (leftSeries[0] ? leftSeries[0].decimals : undefined);
+
+      for (const tick of leftDomain.ticks) {
+        const y = yScaleL(tick);
+        if (y < padTop - 2 || y > padTop + plotH + 2) continue;
+        svg.appendChild(svgEl('line', {
+          x1: padLeft,
+          x2: padLeft + plotW,
+          y1: y,
+          y2: y,
+          stroke: tick === 0 ? COLORS.rule : COLORS.grid,
+          'stroke-width': tick === 0 ? 1.2 : 1
+        }));
+        svg.appendChild(svgEl('text', {
+          x: padLeft - 7,
+          y: y + 3.5,
+          'text-anchor': 'end',
+          fill: COLORS.muted,
+          'font-size': 11,
+          class: 'tabular'
+        }, formatValue(tick, leftUnit === '$T' || leftUnit === '$B' || leftUnit === '%' ? leftUnit : '', leftDec)));
+      }
+
+      // Right Y labels
+      if (hasRightAxis && rightDomain) {
+        const rightUnit = config.rightUnit != null ? config.rightUnit : (rightSeries[0] ? rightSeries[0].unit : '');
+        const rightDec = config.rightDecimals != null ? config.rightDecimals : (rightSeries[0] ? rightSeries[0].decimals : undefined);
+        const rColor = rightSeries[0].color || COLORS.ochre;
+        for (const tick of rightDomain.ticks) {
+          const y = yScaleR(tick);
+          if (y < padTop - 2 || y > padTop + plotH + 2) continue;
+          svg.appendChild(svgEl('text', {
+            x: padLeft + plotW + 7,
+            y: y + 3.5,
+            'text-anchor': 'start',
+            fill: rColor,
+            'font-size': 11,
+            class: 'tabular'
+          }, formatValue(tick, rightUnit === '$T' || rightUnit === '$B' || rightUnit === '%' ? rightUnit : '', rightDec)));
+        }
+      }
+
+      // X axis ticks (5 ticks on desktop, 3 on narrow)
+      const xTickCount = isNarrow ? 3 : 5;
+      for (let i = 0; i < xTickCount; i++) {
+        const frac = xTickCount === 1 ? 0.5 : i / (xTickCount - 1);
+        const ms = xMin + frac * (xMax - xMin);
+        const d = new Date(ms);
+        const iso = d.toISOString().slice(0, 10);
+        const x = padLeft + frac * plotW;
+        svg.appendChild(svgEl('line', {
+          x1: x,
+          x2: x,
+          y1: padTop + plotH,
+          y2: padTop + plotH + 4,
+          stroke: COLORS.rule,
+          'stroke-width': 1
+        }));
+        svg.appendChild(svgEl('text', {
+          x,
+          y: height - 7,
+          'text-anchor': i === 0 ? 'start' : i === xTickCount - 1 ? 'end' : 'middle',
+          fill: COLORS.muted,
+          'font-size': 11,
+          class: 'tabular'
+        }, formatShortDate(iso, spanYears)));
+      }
+
+      // Optional negative shading below zero (yield curve inversion)
+      if (config.shadeBelowZero && leftDomain.min < 0 && leftDomain.max > 0) {
+        const y0 = yScaleL(0);
+        const primary = leftSeries[0];
+        if (primary && primary.points.length >= 2) {
+          const clipId = 'clip-neg-' + Math.random().toString(36).slice(2, 8);
+          const defs = svgEl('defs');
+          const clip = svgEl('clipPath', { id: clipId });
+          clip.appendChild(svgEl('rect', {
+            x: padLeft,
+            y: y0,
+            width: plotW,
+            height: Math.max(0, padTop + plotH - y0)
+          }));
+          defs.appendChild(clip);
+          svg.appendChild(defs);
+
+          let areaD = `M ${xScale(primary.points[0].ms)} ${y0}`;
+          for (const p of primary.points) {
+            areaD += ` L ${xScale(p.ms)} ${yScaleL(p.value)}`;
+          }
+          areaD += ` L ${xScale(primary.points[primary.points.length - 1].ms)} ${y0} Z`;
+          svg.appendChild(svgEl('path', {
+            d: areaD,
+            fill: COLORS.vermilion,
+            'fill-opacity': 0.13,
+            'clip-path': `url(#${clipId})`
+          }));
+        }
+      }
+
+      // Threshold dashed lines
+      for (const th of thresholds) {
+        if (!isNum(th.value)) continue;
+        const axis = th.axis || 'left';
+        const ys = axis === 'right' ? yScaleR : yScaleL;
+        const y = ys(toNum(th.value));
+        if (y < padTop - 2 || y > padTop + plotH + 2) continue;
+        const col = TONE_COLOR[th.tone] || COLORS.vermilion;
+        svg.appendChild(svgEl('line', {
+          x1: padLeft,
+          x2: padLeft + plotW,
+          y1: y,
+          y2: y,
+          stroke: col,
+          'stroke-width': 1.25,
+          'stroke-dasharray': '5 4'
+        }));
+        if (th.label) {
+          const labelY = y - 5 < padTop + 11 ? y + 13 : y - 5;
+          svg.appendChild(svgEl('text', {
+            x: padLeft + plotW - 4,
+            y: labelY,
+            'text-anchor': 'end',
+            fill: col,
+            'font-size': 10.5,
+            'font-weight': 600,
+            'paint-order': 'stroke',
+            stroke: COLORS.surface,
+            'stroke-width': 3,
+            'stroke-linejoin': 'round'
+          }, th.label));
+        }
+      }
+
+      // Draw Series Paths
+      for (const s of activeSeries) {
+        const ys = s.axis === 'right' ? yScaleR : yScaleL;
+        const color = s.color || COLORS.navy;
+        const pts = s.points;
+        const lineD = pts.map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${xScale(p.ms).toFixed(2)} ${ys(p.value).toFixed(2)}`).join(' ');
+
+        if (s.area && pts.length >= 2) {
+          const baseY = padTop + plotH;
+          const areaD = lineD + ` L ${xScale(pts[pts.length - 1].ms).toFixed(2)} ${baseY} L ${xScale(pts[0].ms).toFixed(2)} ${baseY} Z`;
+          svg.appendChild(svgEl('path', {
+            d: areaD,
+            fill: color,
+            'fill-opacity': 0.08
+          }));
+        }
+
+        svg.appendChild(svgEl('path', {
+          d: lineD,
+          fill: 'none',
+          stroke: color,
+          'stroke-width': s.width || 2,
+          'stroke-dasharray': s.dash || null,
+          'stroke-linejoin': 'round',
+          'stroke-linecap': 'round'
+        }));
+
+        // Latest endpoint anchor dot
+        const last = pts[pts.length - 1];
+        svg.appendChild(svgEl('circle', {
+          cx: xScale(last.ms),
+          cy: ys(last.value),
+          r: 3.2,
+          fill: color,
+          stroke: COLORS.surface,
+          'stroke-width': 1.5
+        }));
+      }
+
+      // Crosshair hover layer
+      const hoverLayer = svgEl('g', { style: 'display:none' });
+      const crosshairLine = svgEl('line', {
+        x1: padLeft,
+        x2: padLeft,
+        y1: padTop,
+        y2: padTop + plotH,
+        stroke: COLORS.ink,
+        'stroke-width': 1,
+        'stroke-dasharray': '3 3',
+        opacity: 0.65
+      });
+      hoverLayer.appendChild(crosshairLine);
+
+      const dotNodes = activeSeries.map((s) => {
+        const c = svgEl('circle', {
+          r: 4.5,
+          fill: s.color || COLORS.navy,
+          stroke: COLORS.surface,
+          'stroke-width': 2
+        });
+        hoverLayer.appendChild(c);
+        return c;
+      });
+      svg.appendChild(hoverLayer);
+
+      // Helper: find nearest point at or before targetMs (or closest)
+      function findNearest(pts, targetMs) {
+        let lo = 0;
+        let hi = pts.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (pts[mid].ms < targetMs) lo = mid + 1;
+          else hi = mid;
+        }
+        let idx = lo;
+        if (idx > 0 && Math.abs(pts[idx - 1].ms - targetMs) < Math.abs(pts[idx].ms - targetMs)) {
+          idx = idx - 1;
+        }
+        return { pt: pts[idx], prev: idx > 0 ? pts[idx - 1] : null };
+      }
+
+      const overlay = svgEl('rect', {
+        x: padLeft,
+        y: padTop,
+        width: plotW,
+        height: plotH,
+        fill: 'transparent',
+        style: 'cursor:crosshair'
+      });
+
+      function onMove(ev) {
+        const rect = svg.getBoundingClientRect();
+        const clientX = ev.touches ? ev.touches[0].clientX : ev.clientX;
+        const clientY = ev.touches ? ev.touches[0].clientY : ev.clientY;
+        const relX = ((clientX - rect.left) / rect.width) * width;
+        const clampedX = Math.max(padLeft, Math.min(padLeft + plotW, relX));
+        const targetMs = xMin + ((clampedX - padLeft) / plotW) * (xMax - xMin);
+
+        // Snap to nearest available date
+        let snapIdx = 0;
+        let bestDiff = Infinity;
+        for (let i = 0; i < snapDates.length; i++) {
+          const diff = Math.abs(snapDates[i].ms - targetMs);
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            snapIdx = i;
+          }
+        }
+        const snapped = snapDates[snapIdx];
+        const sx = xScale(snapped.ms);
+
+        hoverLayer.style.display = '';
+        crosshairLine.setAttribute('x1', sx);
+        crosshairLine.setAttribute('x2', sx);
+
+        let rowsHtml = '';
+        let thresholdHtml = '';
+
+        activeSeries.forEach((s, i) => {
+          const { pt, prev } = findNearest(s.points, snapped.ms);
+          const ys = s.axis === 'right' ? yScaleR : yScaleL;
+          const dot = dotNodes[i];
+          dot.setAttribute('cx', xScale(pt.ms));
+          dot.setAttribute('cy', ys(pt.value));
+
+          const delta = prev ? pt.value - prev.value : null;
+          const dStr = delta !== null ? formatSignedDelta(delta, s.deltaUnit || (s.unit === '%' ? 'pp' : s.unit), s.decimals) : '';
+          rowsHtml +=
+            '<div class="tt-row">' +
+            '<span class="tt-label"><span class="tt-dot" style="background:' + (s.color || COLORS.navy) + '"></span>' + escapeHtml(s.name) + '</span>' +
+            '<span class="tt-val tabular">' + escapeHtml(formatValue(pt.value, s.unit, s.decimals)) +
+            (dStr ? '<span class="tt-delta">(' + escapeHtml(dStr) + ')</span>' : '') +
+            '</span>' +
+            '</div>';
+
+          if (i === 0 && thresholds.length > 0 && isNum(thresholds[0].value)) {
+            const diffTh = pt.value - toNum(thresholds[0].value);
+            const thUnit = s.unit === '%' ? 'pp' : s.unit;
+            thresholdHtml =
+              '<div class="tt-threshold tabular">' +
+              escapeHtml(thresholds[0].label || '阈值') + ' 偏离：' +
+              escapeHtml(formatSignedDelta(diffTh, thUnit, s.decimals)) +
+              '</div>';
+          }
+        });
+
+        const html =
+          '<div class="tt-date tabular"><span>' + escapeHtml(snapped.date) + '</span><span>' + escapeHtml(windowKey) + '</span></div>' +
+          rowsHtml +
+          thresholdHtml;
+        showTooltip(clientX, clientY, html);
+      }
+
+      function onLeave() {
+        hoverLayer.style.display = 'none';
+        hideTooltip();
+      }
+
+      overlay.addEventListener('mousemove', onMove);
+      overlay.addEventListener('mouseleave', onLeave);
+      overlay.addEventListener('touchstart', onMove, { passive: true });
+      overlay.addEventListener('touchmove', onMove, { passive: true });
+      overlay.addEventListener('touchend', onLeave);
+      svg.appendChild(overlay);
+
+      container.innerHTML = '';
+      container.appendChild(svg);
+    });
+  }
+
+  // =========================================================================
+  // 2. Bar Chart (Positive/Negative + Optional Real-time Estimate Highlight Bar)
+  // =========================================================================
+  function renderBarChart(container, config) {
+    const windowKey = config.windowKey || '3Y';
+    let pts = filterHistoryByWindow(config.data || [], windowKey);
+    if (config.highlightPoint && config.highlightPoint.date && isNum(config.highlightPoint.value)) {
+      pts = pts.concat([{
+        date: String(config.highlightPoint.date),
+        ms: parseDateMs(config.highlightPoint.date),
+        value: toNum(config.highlightPoint.value),
+        isHighlight: true,
+        label: config.highlightPoint.label || '实时估算'
+      }]);
+    }
+    if (pts.length === 0) {
+      renderEmptyState(container, config.emptyTitle || '暂无柱状序列', config.emptySub);
+      return;
+    }
+
+    const thresholds = Array.isArray(config.thresholds) ? config.thresholds : [];
+    let lo = 0;
+    let hi = 0;
+    for (const p of pts) {
+      if (p.value < lo) lo = p.value;
+      if (p.value > hi) hi = p.value;
+    }
+    for (const th of thresholds) {
+      if (isNum(th.value)) {
+        const v = toNum(th.value);
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+      }
+    }
+    const pad = (hi - lo) * 0.1 || 1;
+    const domain = niceTicks(lo < 0 ? lo - pad * 0.5 : 0, hi > 0 ? hi + pad * 0.5 : 0, 5);
+    const chartHeight = config.height || 240;
+
+    observeResponsive(container, (measuredW) => {
+      const width = Math.max(300, measuredW || 600);
+      const height = chartHeight;
+      const padLeft = width < 440 ? 44 : 52;
+      const padRight = 14;
+      const padTop = 18;
+      const padBottom = 28;
+      const plotW = Math.max(80, width - padLeft - padRight);
+      const plotH = Math.max(80, height - padTop - padBottom);
+
+      const yScale = (v) => padTop + plotH - ((v - domain.min) / (domain.max - domain.min)) * plotH;
+      const y0 = yScale(0);
+      const step = plotW / pts.length;
+      const barW = Math.max(2, Math.min(28, step * 0.72));
+
+      const svg = svgEl('svg', {
+        class: 'chart-svg',
+        viewBox: `0 0 ${width} ${height}`,
+        width,
+        height,
+        role: 'img',
+        'aria-label': config.ariaLabel || '宏观柱状图'
+      });
+
+      for (const tick of domain.ticks) {
+        const y = yScale(tick);
+        if (y < padTop - 2 || y > padTop + plotH + 2) continue;
+        svg.appendChild(svgEl('line', {
+          x1: padLeft,
+          x2: padLeft + plotW,
+          y1: y,
+          y2: y,
+          stroke: tick === 0 ? COLORS.ink2 : COLORS.grid,
+          'stroke-width': tick === 0 ? 1.2 : 1
+        }));
+        svg.appendChild(svgEl('text', {
+          x: padLeft - 7,
+          y: y + 3.5,
+          'text-anchor': 'end',
+          fill: COLORS.muted,
+          'font-size': 11,
+          class: 'tabular'
+        }, formatValue(tick, config.unit === '%' ? '%' : '', config.decimals)));
+      }
+
+      // Thresholds
+      for (const th of thresholds) {
+        if (!isNum(th.value)) continue;
+        const y = yScale(toNum(th.value));
+        const col = TONE_COLOR[th.tone] || COLORS.vermilion;
+        svg.appendChild(svgEl('line', {
+          x1: padLeft,
+          x2: padLeft + plotW,
+          y1: y,
+          y2: y,
+          stroke: col,
+          'stroke-width': 1.25,
+          'stroke-dasharray': '5 4'
+        }));
+        if (th.label) {
+          svg.appendChild(svgEl('text', {
+            x: padLeft + plotW - 4,
+            y: y - 4,
+            'text-anchor': 'end',
+            fill: col,
+            'font-size': 10.5,
+            'font-weight': 600
+          }, th.label));
+        }
+      }
+
+      const barRects = [];
+      pts.forEach((p, idx) => {
+        const cx = padLeft + idx * step + step / 2;
+        const x = cx - barW / 2;
+        const yVal = yScale(p.value);
+        const top = Math.min(y0, yVal);
+        const h = Math.max(1.5, Math.abs(yVal - y0));
+        let fill = p.value >= 0 ? (config.posColor || COLORS.navy) : (config.negColor || COLORS.vermilion);
+        if (p.isHighlight) fill = COLORS.ochre;
+
+        const rect = svgEl('rect', {
+          x: x.toFixed(2),
+          y: top.toFixed(2),
+          width: barW.toFixed(2),
+          height: h.toFixed(2),
+          fill,
+          opacity: p.isHighlight ? 0.95 : 0.85,
+          rx: 1
+        });
+        svg.appendChild(rect);
+        barRects.push(rect);
+
+        if (p.isHighlight) {
+          svg.appendChild(svgEl('text', {
+            x: cx,
+            y: top - 4,
+            'text-anchor': 'middle',
+            fill: COLORS.ochre,
+            'font-size': 10,
+            'font-weight': 700
+          }, p.label || 'GDPNow'));
+        }
+      });
+
+      // X axis labels
+      const labelStep = Math.max(1, Math.ceil(pts.length / (width < 440 ? 4 : 6)));
+      for (let i = 0; i < pts.length; i += labelStep) {
+        const cx = padLeft + i * step + step / 2;
+        svg.appendChild(svgEl('text', {
+          x: cx,
+          y: height - 7,
+          'text-anchor': 'middle',
+          fill: COLORS.muted,
+          'font-size': 10.5,
+          class: 'tabular'
+        }, formatShortDate(pts[i].date, 2)));
+      }
+
+      const hoverBand = svgEl('rect', {
+        x: padLeft,
+        y: padTop,
+        width: step,
+        height: plotH,
+        fill: COLORS.ink,
+        opacity: 0.06,
+        style: 'display:none;pointer-events:none'
+      });
+      svg.appendChild(hoverBand);
+
+      const overlay = svgEl('rect', {
+        x: padLeft,
+        y: padTop,
+        width: plotW,
+        height: plotH,
+        fill: 'transparent',
+        style: 'cursor:crosshair'
+      });
+
+      function onMove(ev) {
+        const rect = svg.getBoundingClientRect();
+        const clientX = ev.touches ? ev.touches[0].clientX : ev.clientX;
+        const clientY = ev.touches ? ev.touches[0].clientY : ev.clientY;
+        const relX = ((clientX - rect.left) / rect.width) * width;
+        const idx = Math.max(0, Math.min(pts.length - 1, Math.floor((relX - padLeft) / step)));
+        const p = pts[idx];
+        const prev = idx > 0 ? pts[idx - 1] : null;
+        hoverBand.style.display = '';
+        hoverBand.setAttribute('x', padLeft + idx * step);
+
+        const dStr = prev ? formatSignedDelta(p.value - prev.value, config.deltaUnit || config.unit, config.decimals) : '';
+        const html =
+          '<div class="tt-date tabular"><span>' + escapeHtml(p.date) + '</span>' +
+          (p.isHighlight ? '<span>实时估算</span>' : '') + '</div>' +
+          '<div class="tt-row">' +
+          '<span class="tt-label">' + escapeHtml(p.isHighlight ? (p.label || 'GDPNow') : (config.seriesName || '读数')) + '</span>' +
+          '<span class="tt-val tabular">' + escapeHtml(formatValue(p.value, config.unit, config.decimals)) +
+          (dStr ? '<span class="tt-delta">(' + escapeHtml(dStr) + ')</span>' : '') +
+          '</span></div>';
+        showTooltip(clientX, clientY, html);
+      }
+
+      function onLeave() {
+        hoverBand.style.display = 'none';
+        hideTooltip();
+      }
+
+      overlay.addEventListener('mousemove', onMove);
+      overlay.addEventListener('mouseleave', onLeave);
+      overlay.addEventListener('touchstart', onMove, { passive: true });
+      overlay.addEventListener('touchend', onLeave);
+      svg.appendChild(overlay);
+
+      container.innerHTML = '';
+      container.appendChild(svg);
+    });
+  }
+
+  // =========================================================================
+  // 3. Stacked Bar + Share Line Chart (Treasury Monthly Issuance Mix)
+  // =========================================================================
+  function renderStackedBarChart(container, config) {
+    const items = Array.isArray(config.data) ? config.data.filter((d) => d && d.month) : [];
+    if (items.length === 0) {
+      renderEmptyState(container, config.emptyTitle || '暂无财政发债结构数据', config.emptySub);
+      return;
+    }
+
+    const normalized = items.map((d) => {
+      const bills = isNum(d.bills_b_usd) ? toNum(d.bills_b_usd) : 0;
+      const coupons = isNum(d.coupons_b_usd) ? toNum(d.coupons_b_usd) : 0;
+      const tips = isNum(d.tips_frn_b_usd) ? toNum(d.tips_frn_b_usd) : 0;
+      const total = isNum(d.total_b_usd) ? toNum(d.total_b_usd) : (bills + coupons + tips);
+      const share = isNum(d.bills_share_pct)
+        ? toNum(d.bills_share_pct)
+        : (total > 0 ? (bills / total) * 100 : null);
+      return { month: String(d.month), bills, coupons, tips, total, share };
+    });
+
+    const maxTotal = Math.max(...normalized.map((d) => d.total), 10);
+    const leftDomain = niceTicks(0, maxTotal * 1.12, 5);
+    const rightDomain = { min: 0, max: 100, ticks: [0, 25, 50, 75, 100] };
+    const chartHeight = config.height || 260;
+
+    observeResponsive(container, (measuredW) => {
+      const width = Math.max(300, measuredW || 620);
+      const height = chartHeight;
+      const isNarrow = width < 440;
+      const padLeft = isNarrow ? 46 : 54;
+      const padRight = isNarrow ? 38 : 44;
+      const padTop = 16;
+      const padBottom = 28;
+      const plotW = Math.max(80, width - padLeft - padRight);
+      const plotH = Math.max(80, height - padTop - padBottom);
+
+      const yScaleL = (v) => padTop + plotH - ((v - leftDomain.min) / (leftDomain.max - leftDomain.min)) * plotH;
+      const yScaleR = (v) => padTop + plotH - ((v - rightDomain.min) / (rightDomain.max - rightDomain.min)) * plotH;
+      const step = plotW / normalized.length;
+      const barW = Math.max(6, Math.min(34, step * 0.64));
+
+      const svg = svgEl('svg', {
+        class: 'chart-svg',
+        viewBox: `0 0 ${width} ${height}`,
+        width,
+        height,
+        role: 'img',
+        'aria-label': config.ariaLabel || '财政部月度发债结构堆叠图'
+      });
+
+      // Left axis grid + ticks ($B)
+      for (const tick of leftDomain.ticks) {
+        const y = yScaleL(tick);
+        if (y < padTop - 2 || y > padTop + plotH + 2) continue;
+        svg.appendChild(svgEl('line', {
+          x1: padLeft,
+          x2: padLeft + plotW,
+          y1: y,
+          y2: y,
+          stroke: tick === 0 ? COLORS.rule : COLORS.grid,
+          'stroke-width': 1
+        }));
+        svg.appendChild(svgEl('text', {
+          x: padLeft - 6,
+          y: y + 3.5,
+          'text-anchor': 'end',
+          fill: COLORS.muted,
+          'font-size': 10.5,
+          class: 'tabular'
+        }, '$' + Math.round(tick) + 'B'));
+      }
+
+      // Right axis ticks (Bills Share %)
+      for (const tick of rightDomain.ticks) {
+        const y = yScaleR(tick);
+        svg.appendChild(svgEl('text', {
+          x: padLeft + plotW + 6,
+          y: y + 3.5,
+          'text-anchor': 'start',
+          fill: COLORS.vermilion,
+          'font-size': 10.5,
+          class: 'tabular'
+        }, tick + '%'));
+      }
+
+      // Stacked bars
+      const sharePts = [];
+      normalized.forEach((d, idx) => {
+        const cx = padLeft + idx * step + step / 2;
+        const x = cx - barW / 2;
+        let acc = 0;
+        const segs = [
+          { val: d.bills, color: COLORS.navy },
+          { val: d.coupons, color: COLORS.ochre },
+          { val: d.tips, color: COLORS.pine }
+        ];
+        for (const seg of segs) {
+          if (seg.val <= 0) continue;
+          const yBot = yScaleL(acc);
+          const yTop = yScaleL(acc + seg.val);
+          svg.appendChild(svgEl('rect', {
+            x: x.toFixed(2),
+            y: yTop.toFixed(2),
+            width: barW.toFixed(2),
+            height: Math.max(1, yBot - yTop).toFixed(2),
+            fill: seg.color,
+            opacity: 0.88
+          }));
+          acc += seg.val;
+        }
+        if (isNum(d.share)) {
+          sharePts.push({ cx, y: yScaleR(d.share), share: d.share });
+        }
+      });
+
+      // Overlay Bills Share % Line
+      if (sharePts.length >= 2) {
+        const dPath = sharePts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.cx.toFixed(2)} ${p.y.toFixed(2)}`).join(' ');
+        svg.appendChild(svgEl('path', {
+          d: dPath,
+          fill: 'none',
+          stroke: COLORS.vermilion,
+          'stroke-width': 2,
+          'stroke-linejoin': 'round'
+        }));
+        for (const p of sharePts) {
+          svg.appendChild(svgEl('circle', {
+            cx: p.cx,
+            cy: p.y,
+            r: 3,
+            fill: COLORS.vermilion,
+            stroke: COLORS.surface,
+            'stroke-width': 1.4
+          }));
+        }
+      }
+
+      // X axis month labels
+      const labelStep = Math.max(1, Math.ceil(normalized.length / (isNarrow ? 4 : 7)));
+      for (let i = 0; i < normalized.length; i += labelStep) {
+        const cx = padLeft + i * step + step / 2;
+        svg.appendChild(svgEl('text', {
+          x: cx,
+          y: height - 7,
+          'text-anchor': 'middle',
+          fill: COLORS.muted,
+          'font-size': 10.5,
+          class: 'tabular'
+        }, normalized[i].month.slice(2)));
+      }
+
+      const hoverBand = svgEl('rect', {
+        x: padLeft,
+        y: padTop,
+        width: step,
+        height: plotH,
+        fill: COLORS.ink,
+        opacity: 0.06,
+        style: 'display:none;pointer-events:none'
+      });
+      svg.appendChild(hoverBand);
+
+      const overlay = svgEl('rect', {
+        x: padLeft,
+        y: padTop,
+        width: plotW,
+        height: plotH,
+        fill: 'transparent',
+        style: 'cursor:crosshair'
+      });
+
+      function onMove(ev) {
+        const rect = svg.getBoundingClientRect();
+        const clientX = ev.touches ? ev.touches[0].clientX : ev.clientX;
+        const clientY = ev.touches ? ev.touches[0].clientY : ev.clientY;
+        const relX = ((clientX - rect.left) / rect.width) * width;
+        const idx = Math.max(0, Math.min(normalized.length - 1, Math.floor((relX - padLeft) / step)));
+        const d = normalized[idx];
+        hoverBand.style.display = '';
+        hoverBand.setAttribute('x', padLeft + idx * step);
+
+        const html =
+          '<div class="tt-date tabular"><span>' + escapeHtml(d.month) + '</span><span>总发行 ' + formatValue(d.total, '$B', 0) + '</span></div>' +
+          '<div class="tt-row"><span class="tt-label"><span class="tt-dot" style="background:' + COLORS.navy + '"></span>短债 Bills</span><span class="tt-val tabular">' + formatValue(d.bills, '$B', 0) + '</span></div>' +
+          '<div class="tt-row"><span class="tt-label"><span class="tt-dot" style="background:' + COLORS.ochre + '"></span>中长债 Notes/Bonds</span><span class="tt-val tabular">' + formatValue(d.coupons, '$B', 0) + '</span></div>' +
+          '<div class="tt-row"><span class="tt-label"><span class="tt-dot" style="background:' + COLORS.pine + '"></span>TIPS / FRN</span><span class="tt-val tabular">' + formatValue(d.tips, '$B', 0) + '</span></div>' +
+          (isNum(d.share)
+            ? '<div class="tt-threshold tabular">短债占比 Bills Share：' + formatValue(d.share, '%', 1) + '</div>'
+            : '');
+        showTooltip(clientX, clientY, html);
+      }
+
+      function onLeave() {
+        hoverBand.style.display = 'none';
+        hideTooltip();
+      }
+
+      overlay.addEventListener('mousemove', onMove);
+      overlay.addEventListener('mouseleave', onLeave);
+      overlay.addEventListener('touchstart', onMove, { passive: true });
+      overlay.addEventListener('touchend', onLeave);
+      svg.appendChild(overlay);
+
+      container.innerHTML = '';
+      container.appendChild(svg);
+    });
+  }
+
+  // =========================================================================
+  // 4. Growth × Inflation 4-Quadrant Regime Trajectory SVG
+  // =========================================================================
+  function renderQuadrantChart(container, config) {
+    const rawTrail = Array.isArray(config.trajectory) ? config.trajectory : [];
+    const trail = rawTrail
+      .filter((p) => p && isNum(p.x) && isNum(p.y))
+      .map((p) => ({
+        date: String(p.date || p.period || ''),
+        x: toNum(p.x),
+        y: toNum(p.y),
+        quadrant: p.quadrant || p.label || ''
+      }));
+
+    if (trail.length === 0) {
+      renderEmptyState(
+        container,
+        '四象限坐标轨迹待数据就绪',
+        '合入 Schema v2 overview.json 后将自动绘制近 6 期增长 × 通胀迁移路径。'
+      );
+      return;
+    }
+
+    // Symmetric domain around 0 so all 4 quadrants are balanced
+    let maxAbsX = 1.5;
+    let maxAbsY = 1.5;
+    for (const p of trail) {
+      if (Math.abs(p.x) > maxAbsX) maxAbsX = Math.abs(p.x);
+      if (Math.abs(p.y) > maxAbsY) maxAbsY = Math.abs(p.y);
+    }
+    const boundX = Math.ceil(maxAbsX * 1.25 * 2) / 2;
+    const boundY = Math.ceil(maxAbsY * 1.25 * 2) / 2;
+
+    observeResponsive(container, (measuredW) => {
+      const width = Math.max(290, measuredW || 520);
+      const height = Math.min(340, Math.max(270, Math.round(width * 0.62)));
+      const padL = 36;
+      const padR = 24;
+      const padT = 24;
+      const padB = 32;
+      const plotW = width - padL - padR;
+      const plotH = height - padT - padB;
+
+      const xScale = (v) => padL + ((v + boundX) / (2 * boundX)) * plotW;
+      const yScale = (v) => padT + plotH - ((v + boundY) / (2 * boundY)) * plotH;
+      const cx0 = xScale(0);
+      const cy0 = yScale(0);
+
+      const svg = svgEl('svg', {
+        class: 'chart-svg',
+        viewBox: `0 0 ${width} ${height}`,
+        width,
+        height,
+        role: 'img',
+        'aria-label': '美国宏观增长与通胀四象限迁移轨迹图'
+      });
+
+      // Subtle quadrant background fills
+      const quads = [
+        // Top-Left: Stagflation
+        { x: padL, y: padT, w: cx0 - padL, h: cy0 - padT, fill: '#B83B28', op: 0.055, title: '滞胀 Stagflation', sub: '增长放缓 · 通胀偏热', tx: padL + 10, ty: padT + 18, anchor: 'start', col: COLORS.vermilion },
+        // Top-Right: Reflation
+        { x: cx0, y: padT, w: padL + plotW - cx0, h: cy0 - padT, fill: '#8C6239', op: 0.055, title: '再通胀 Reflation', sub: '增长扩张 · 通胀上行', tx: padL + plotW - 10, ty: padT + 18, anchor: 'end', col: COLORS.ochre },
+        // Bottom-Right: Goldilocks
+        { x: cx0, y: cy0, w: padL + plotW - cx0, h: padT + plotH - cy0, fill: '#1F6F54', op: 0.055, title: '金发姑娘 Goldilocks', sub: '增长扩张 · 通胀温和', tx: padL + plotW - 10, ty: padT + plotH - 22, anchor: 'end', col: COLORS.pine },
+        // Bottom-Left: Contraction
+        { x: padL, y: cy0, w: cx0 - padL, h: padT + plotH - cy0, fill: '#1B365D', op: 0.05, title: '收缩 Contraction', sub: '增长放缓 · 通胀回落', tx: padL + 10, ty: padT + plotH - 22, anchor: 'start', col: COLORS.navy }
+      ];
+
+      for (const q of quads) {
+        svg.appendChild(svgEl('rect', {
+          x: q.x, y: q.y, width: q.w, height: q.h,
+          fill: q.fill, 'fill-opacity': q.op
+        }));
+        svg.appendChild(svgEl('text', {
+          x: q.tx, y: q.ty, 'text-anchor': q.anchor,
+          fill: q.col, 'font-size': 11.5, 'font-weight': 700
+        }, q.title));
+        svg.appendChild(svgEl('text', {
+          x: q.tx, y: q.ty + 14, 'text-anchor': q.anchor,
+          fill: COLORS.muted, 'font-size': 10
+        }, q.sub));
+      }
+
+      // Outer border & Center crosshairs
+      svg.appendChild(svgEl('rect', {
+        x: padL, y: padT, width: plotW, height: plotH,
+        fill: 'none', stroke: COLORS.rule, 'stroke-width': 1
+      }));
+      svg.appendChild(svgEl('line', {
+        x1: padL, x2: padL + plotW, y1: cy0, y2: cy0,
+        stroke: COLORS.ink2, 'stroke-width': 1, 'stroke-dasharray': '4 3', opacity: 0.65
+      }));
+      svg.appendChild(svgEl('line', {
+        x1: cx0, x2: cx0, y1: padT, y2: padT + plotH,
+        stroke: COLORS.ink2, 'stroke-width': 1, 'stroke-dasharray': '4 3', opacity: 0.65
+      }));
+
+      // Axis direction captions
+      svg.appendChild(svgEl('text', {
+        x: padL + plotW, y: height - 8, 'text-anchor': 'end',
+        fill: COLORS.muted, 'font-size': 10.5
+      }, '增长动量扩张 →'));
+      svg.appendChild(svgEl('text', {
+        x: padL, y: height - 8, 'text-anchor': 'start',
+        fill: COLORS.muted, 'font-size': 10.5
+      }, '← 增长放缓'));
+      svg.appendChild(svgEl('text', {
+        x: padL + 4, y: padT - 7, 'text-anchor': 'start',
+        fill: COLORS.muted, 'font-size': 10.5
+      }, '↑ 通胀压力偏热'));
+
+      // Arrow marker definition
+      const defs = svgEl('defs');
+      const markerId = 'q-arrow-' + Math.random().toString(36).slice(2, 7);
+      const marker = svgEl('marker', {
+        id: markerId, viewBox: '0 0 10 10', refX: 8, refY: 5,
+        markerWidth: 6, markerHeight: 6, orient: 'auto-start-reverse'
+      });
+      marker.appendChild(svgEl('path', { d: 'M 1 2 L 8 5 L 1 8 z', fill: COLORS.navy }));
+      defs.appendChild(marker);
+      svg.appendChild(defs);
+
+      // Trajectory segments with progressive opacity
+      for (let i = 0; i < trail.length - 1; i++) {
+        const a = trail[i];
+        const b = trail[i + 1];
+        const isLast = i === trail.length - 2;
+        const opacity = 0.28 + ((i + 1) / trail.length) * 0.68;
+        svg.appendChild(svgEl('line', {
+          x1: xScale(a.x),
+          y1: yScale(a.y),
+          x2: xScale(b.x),
+          y2: yScale(b.y),
+          stroke: COLORS.navy,
+          'stroke-width': isLast ? 2.4 : 1.8,
+          opacity: opacity.toFixed(2),
+          'marker-end': isLast ? `url(#${markerId})` : null
+        }));
+      }
+
+      // Trajectory nodes
+      trail.forEach((p, idx) => {
+        const isCurrent = idx === trail.length - 1;
+        const px = xScale(p.x);
+        const py = yScale(p.y);
+
+        if (isCurrent) {
+          svg.appendChild(svgEl('circle', {
+            cx: px, cy: py, r: 10,
+            fill: COLORS.navy, 'fill-opacity': 0.14
+          }));
+        }
+
+        const node = svgEl('circle', {
+          cx: px,
+          cy: py,
+          r: isCurrent ? 5.5 : 3.8,
+          fill: isCurrent ? COLORS.navy : COLORS.surface,
+          stroke: COLORS.navy,
+          'stroke-width': isCurrent ? 2 : 1.6,
+          style: 'cursor:pointer'
+        });
+
+        node.addEventListener('mousemove', (ev) => {
+          const html =
+            '<div class="tt-date tabular"><span>' + escapeHtml(p.date || ('期数 ' + (idx + 1))) + '</span>' +
+            (isCurrent ? '<span>当前坐标</span>' : '<span>历史轨迹</span>') + '</div>' +
+            (p.quadrant ? '<div class="tt-row"><span class="tt-label">象限归类</span><span class="tt-val">' + escapeHtml(p.quadrant) + '</span></div>' : '') +
+            '<div class="tt-row"><span class="tt-label">增长坐标 (X)</span><span class="tt-val tabular">' + formatSignedDelta(p.x, '', 2) + '</span></div>' +
+            '<div class="tt-row"><span class="tt-label">通胀坐标 (Y)</span><span class="tt-val tabular">' + formatSignedDelta(p.y, '', 2) + '</span></div>';
+          showTooltip(ev.clientX, ev.clientY, html);
+        });
+        node.addEventListener('mouseleave', hideTooltip);
+        svg.appendChild(node);
+
+        if (isCurrent || idx === 0) {
+          svg.appendChild(svgEl('text', {
+            x: px + (px > cx0 ? -8 : 8),
+            y: py - 8,
+            'text-anchor': px > cx0 ? 'end' : 'start',
+            fill: isCurrent ? COLORS.ink : COLORS.muted,
+            'font-size': isCurrent ? 11 : 10,
+            'font-weight': isCurrent ? 700 : 500,
+            class: 'tabular'
+          }, isCurrent ? (p.date ? '当前 ' + p.date : '当前') : p.date));
+        }
+      });
+
+      container.innerHTML = '';
+      container.appendChild(svg);
+    });
+  }
+
+  // =========================================================================
+  // 5. FOMC Policy Path / SEP Dot Plot SVG
+  // =========================================================================
+  function renderDotPlotChart(container, config) {
+    const pts = Array.isArray(config.points)
+      ? config.points.filter((p) => p && isNum(p.median))
+      : [];
+    if (pts.length === 0) {
+      renderEmptyState(container, 'SEP 利率路径暂缺', '待 FOMC 经济预测摘要数据更新。');
+      return;
+    }
+
+    const vals = [];
+    for (const p of pts) {
+      vals.push(toNum(p.median));
+      if (isNum(p.prior_median)) vals.push(toNum(p.prior_median));
+    }
+    const domain = niceTicks(Math.min(...vals) - 0.35, Math.max(...vals) + 0.35, 4);
+
+    observeResponsive(container, (measuredW) => {
+      const width = Math.max(260, measuredW || 460);
+      const height = 152;
+      const padL = 42;
+      const padR = 20;
+      const padT = 18;
+      const padB = 26;
+      const plotW = width - padL - padR;
+      const plotH = height - padT - padB;
+
+      const yScale = (v) => padT + plotH - ((v - domain.min) / (domain.max - domain.min)) * plotH;
+      const step = pts.length > 1 ? plotW / (pts.length - 1) : 0;
+      const xOf = (i) => (pts.length === 1 ? padL + plotW / 2 : padL + i * step);
+
+      const svg = svgEl('svg', {
+        class: 'chart-svg',
+        viewBox: `0 0 ${width} ${height}`,
+        width,
+        height,
+        role: 'img',
+        'aria-label': 'FOMC 点阵图利率路径中位数'
+      });
+
+      for (const tick of domain.ticks) {
+        const y = yScale(tick);
+        svg.appendChild(svgEl('line', {
+          x1: padL, x2: padL + plotW, y1: y, y2: y,
+          stroke: COLORS.grid, 'stroke-width': 1
+        }));
+        svg.appendChild(svgEl('text', {
+          x: padL - 6, y: y + 3.5, 'text-anchor': 'end',
+          fill: COLORS.muted, 'font-size': 10.5, class: 'tabular'
+        }, formatValue(tick, '%', 1)));
+      }
+
+      // Prior SEP dashed line (if present)
+      const priorPts = pts.map((p, i) => (isNum(p.prior_median) ? { x: xOf(i), y: yScale(toNum(p.prior_median)) } : null)).filter(Boolean);
+      if (priorPts.length >= 2) {
+        svg.appendChild(svgEl('path', {
+          d: priorPts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' '),
+          fill: 'none', stroke: COLORS.slate, 'stroke-width': 1.5, 'stroke-dasharray': '4 3'
+        }));
+      }
+
+      // Current SEP line
+      if (pts.length >= 2) {
+        svg.appendChild(svgEl('path', {
+          d: pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${xOf(i)} ${yScale(toNum(p.median))}`).join(' '),
+          fill: 'none', stroke: COLORS.navy, 'stroke-width': 2.2
+        }));
+      }
+
+      pts.forEach((p, i) => {
+        const x = xOf(i);
+        const y = yScale(toNum(p.median));
+        const dot = svgEl('circle', {
+          cx: x, cy: y, r: p.isCurrent ? 5.5 : 4.5,
+          fill: p.isCurrent ? COLORS.vermilion : COLORS.navy,
+          stroke: COLORS.surface, 'stroke-width': 1.8,
+          style: 'cursor:pointer'
+        });
+        dot.addEventListener('mousemove', (ev) => {
+          const html =
+            '<div class="tt-date"><span>FOMC SEP · ' + escapeHtml(p.horizon) + '</span></div>' +
+            '<div class="tt-row"><span class="tt-label">点阵中位数</span><span class="tt-val tabular">' + formatValue(p.median, '%', 2) + '</span></div>' +
+            (isNum(p.prior_median)
+              ? '<div class="tt-row"><span class="tt-label">上次 SEP</span><span class="tt-val tabular">' + formatValue(p.prior_median, '%', 2) + '</span></div>'
+              : '');
+          showTooltip(ev.clientX, ev.clientY, html);
+        });
+        dot.addEventListener('mouseleave', hideTooltip);
+        svg.appendChild(dot);
+
+        svg.appendChild(svgEl('text', {
+          x, y: y - 9, 'text-anchor': 'middle',
+          fill: p.isCurrent ? COLORS.vermilion : COLORS.ink,
+          'font-size': 11, 'font-weight': 700, class: 'tabular'
+        }, formatValue(p.median, '%', 2)));
+
+        svg.appendChild(svgEl('text', {
+          x, y: height - 6, 'text-anchor': 'middle',
+          fill: COLORS.muted, 'font-size': 10.5
+        }, p.horizon));
+      });
+
+      container.innerHTML = '';
+      container.appendChild(svg);
+    });
+  }
+
+  // =========================================================================
+  // 6. Compact Interactive Sparkline (Financial Conditions 4-Panel)
+  // =========================================================================
+  function renderSparkline(container, config) {
+    const pts = filterHistoryByWindow(config.data || [], config.windowKey || '3Y');
+    if (pts.length < 2) {
+      renderEmptyState(container, '暂无走势', '');
+      return;
+    }
+
+    const thresholds = Array.isArray(config.thresholds) ? config.thresholds : [];
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const p of pts) {
+      if (p.value < lo) lo = p.value;
+      if (p.value > hi) hi = p.value;
+    }
+    for (const th of thresholds) {
+      if (isNum(th.value)) {
+        const v = toNum(th.value);
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+      }
+    }
+    const pad = (hi - lo) * 0.12 || 0.5;
+    lo -= pad;
+    hi += pad;
+    const xMin = pts[0].ms;
+    const xMax = pts[pts.length - 1].ms || xMin + 1;
+
+    observeResponsive(container, (measuredW) => {
+      const width = Math.max(180, measuredW || 260);
+      const height = config.height || 104;
+      const padL = 6;
+      const padR = 8;
+      const padT = 10;
+      const padB = 10;
+      const plotW = width - padL - padR;
+      const plotH = height - padT - padB;
+
+      const xScale = (ms) => padL + ((ms - xMin) / (xMax - xMin || 1)) * plotW;
+      const yScale = (v) => padT + plotH - ((v - lo) / (hi - lo || 1)) * plotH;
+      const color = config.color || COLORS.navy;
+
+      const svg = svgEl('svg', {
+        class: 'chart-svg',
+        viewBox: `0 0 ${width} ${height}`,
+        width,
+        height,
+        role: 'img',
+        'aria-label': config.name || '走势图'
+      });
+
+      for (const th of thresholds) {
+        if (!isNum(th.value)) continue;
+        const y = yScale(toNum(th.value));
+        const col = TONE_COLOR[th.tone] || COLORS.vermilion;
+        svg.appendChild(svgEl('line', {
+          x1: padL, x2: padL + plotW, y1: y, y2: y,
+          stroke: col, 'stroke-width': 1, 'stroke-dasharray': '4 3', opacity: 0.8
+        }));
+      }
+
+      const dLine = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${xScale(p.ms).toFixed(2)} ${yScale(p.value).toFixed(2)}`).join(' ');
+      const dArea = dLine + ` L ${xScale(pts[pts.length - 1].ms).toFixed(2)} ${padT + plotH} L ${xScale(pts[0].ms).toFixed(2)} ${padT + plotH} Z`;
+      svg.appendChild(svgEl('path', { d: dArea, fill: color, 'fill-opacity': 0.08 }));
+      svg.appendChild(svgEl('path', { d: dLine, fill: 'none', stroke: color, 'stroke-width': 1.75 }));
+
+      const last = pts[pts.length - 1];
+      svg.appendChild(svgEl('circle', {
+        cx: xScale(last.ms), cy: yScale(last.value), r: 3,
+        fill: color, stroke: COLORS.surface, 'stroke-width': 1.4
+      }));
+
+      const hLine = svgEl('line', {
+        y1: padT, y2: padT + plotH, stroke: COLORS.ink, 'stroke-width': 1,
+        'stroke-dasharray': '2 2', opacity: 0.6, style: 'display:none'
+      });
+      const hDot = svgEl('circle', {
+        r: 4, fill: color, stroke: COLORS.surface, 'stroke-width': 1.8, style: 'display:none'
+      });
+      svg.appendChild(hLine);
+      svg.appendChild(hDot);
+
+      const overlay = svgEl('rect', {
+        x: padL, y: padT, width: plotW, height: plotH, fill: 'transparent', style: 'cursor:crosshair'
+      });
+
+      overlay.addEventListener('mousemove', (ev) => {
+        const rect = svg.getBoundingClientRect();
+        const relX = ((ev.clientX - rect.left) / rect.width) * width;
+        const targetMs = xMin + ((Math.max(padL, Math.min(padL + plotW, relX)) - padL) / plotW) * (xMax - xMin);
+        let best = 0;
+        let minD = Infinity;
+        for (let i = 0; i < pts.length; i++) {
+          const d = Math.abs(pts[i].ms - targetMs);
+          if (d < minD) { minD = d; best = i; }
+        }
+        const p = pts[best];
+        const prev = best > 0 ? pts[best - 1] : null;
+        const x = xScale(p.ms);
+        const y = yScale(p.value);
+        hLine.style.display = '';
+        hLine.setAttribute('x1', x);
+        hLine.setAttribute('x2', x);
+        hDot.style.display = '';
+        hDot.setAttribute('cx', x);
+        hDot.setAttribute('cy', y);
+
+        const dStr = prev ? formatSignedDelta(p.value - prev.value, config.deltaUnit || config.unit, config.decimals) : '';
+        const html =
+          '<div class="tt-date tabular"><span>' + escapeHtml(p.date) + '</span></div>' +
+          '<div class="tt-row"><span class="tt-label">' + escapeHtml(config.name || '') + '</span>' +
+          '<span class="tt-val tabular">' + formatValue(p.value, config.unit, config.decimals) +
+          (dStr ? '<span class="tt-delta">(' + escapeHtml(dStr) + ')</span>' : '') + '</span></div>';
+        showTooltip(ev.clientX, ev.clientY, html);
+      });
+      overlay.addEventListener('mouseleave', () => {
+        hLine.style.display = 'none';
+        hDot.style.display = 'none';
+        hideTooltip();
+      });
+      svg.appendChild(overlay);
+
+      container.innerHTML = '';
+      container.appendChild(svg);
+    });
+  }
+
+  // =========================================================================
+  // 7. Percentile Scale Bar HTML Helper
+  // =========================================================================
+  function renderPercentileBarHTML(pct5y, pct3y, tone) {
+    const primary = isNum(pct5y) ? toNum(pct5y) : (isNum(pct3y) ? toNum(pct3y) : null);
+    const labelPrimary = isNum(pct5y) ? '近 5 年分位' : (isNum(pct3y) ? '近 3 年分位' : '历史分位');
+    const toneClass = tone ? ' is-' + tone : '';
+
+    if (primary === null) {
+      return (
+        '<div class="pct-block">' +
+        '<div class="pct-labels"><span>历史分位</span><span class="tabular">N/A</span></div>' +
+        '<div class="pct-track"><div class="pct-ticks"></div></div>' +
+        '</div>'
+      );
+    }
+
+    const clamped = Math.max(0, Math.min(100, primary));
+    const secondaryStr = isNum(pct5y) && isNum(pct3y) ? (' · 3Y ' + Math.round(toNum(pct3y)) + '%') : '';
+
+    return (
+      '<div class="pct-block">' +
+      '<div class="pct-labels">' +
+      '<span>' + escapeHtml(labelPrimary) + '</span>' +
+      '<span class="tabular"><strong>' + Math.round(clamped) + '%</strong>' + escapeHtml(secondaryStr) + '</span>' +
+      '</div>' +
+      '<div class="pct-track" title="' + escapeHtml(labelPrimary + ' ' + Math.round(clamped) + '%') + '">' +
+      '<div class="pct-ticks"></div>' +
+      '<div class="pct-fill' + toneClass + '" style="width:' + clamped.toFixed(1) + '%"></div>' +
+      '<div class="pct-pin' + toneClass + '" style="left:' + clamped.toFixed(1) + '%"></div>' +
+      '</div>' +
+      '</div>'
+    );
+  }
+
+  global.MacroCharts = {
+    COLORS,
+    isNum,
+    toNum,
+    escapeHtml,
+    formatValue,
+    formatSignedDelta,
+    filterHistoryByWindow,
+    renderLineChart,
+    renderBarChart,
+    renderStackedBarChart,
+    renderQuadrantChart,
+    renderDotPlotChart,
+    renderSparkline,
+    renderPercentileBarHTML,
+    hideTooltip
+  };
+})(window);

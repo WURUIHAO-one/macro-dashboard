@@ -1,0 +1,2419 @@
+/* ==========================================================================
+   US Macro Desk — Frontend Router, Data Store, Fault Tolerance & 6 Views
+   Pure Vanilla JS · Zero External CDN · Strict Factual Discipline
+   ========================================================================== */
+
+(function () {
+  'use strict';
+
+  const C = window.MacroCharts;
+  const { isNum, toNum, escapeHtml, formatValue, formatSignedDelta } = C;
+
+  const ROUTES = ['pulse', 'markets', 'inflation', 'labor', 'growth', 'calendar'];
+  const DEFAULT_ROUTE = 'pulse';
+
+  const state = {
+    route: DEFAULT_ROUTE,
+    timeWindow: '3Y',
+    tz: 'BJT',
+    // Interactive view states
+    netLiqMode: 'total', // 'total' | 'components' | 'overlay'
+    netLiqHidden: new Set(),
+    ratesMode: 'levels', // 'levels' | 'spreads'
+    showSp500Overlay: true,
+    directiveFilter: 'all', // 'all' | 'policy' | 'regulation' | 'liquidity'
+    inflationMetric: 'yoy', // 'yoy' | 'mom' | 'ann_3m'
+    inflationHidden: new Set(),
+    breakdownTab: 'cpi', // 'cpi' | 'pce' | 'ppi'
+    expandedNodes: new Set(),
+    laborChartTab: 'nfp', // 'nfp' | 'unrate' | 'ahe'
+    calTier: 'all', // 'all' | '1' | '2'
+    calStatus: 'all', // 'all' | 'upcoming' | 'released'
+    // Loaded data store
+    data: {
+      manifest: null,
+      overview: null,
+      markets: null,
+      inflation: null,
+      labor: null,
+      growth: null,
+      schedule: null
+    },
+    loadStatus: {},
+    countdownTimer: null
+  };
+
+  // --- Inline Crisp SVG Icons (1.5px stroke, zero emojis) ---
+  const ICONS = {
+    arrowRight: '<svg class="chain-arrow" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><path d="M3 7h8M7.5 3.5L11 7l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    extLink: '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M4.5 2.5H2.5v7h7v-2M6.5 2.5h3v3M9.5 2.5L5.5 6.5" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    caret: '<svg class="tree-caret" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    chevronDown: '<svg class="depth-chevron" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2.5 4.5L6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+  };
+
+  // =========================================================================
+  // Data Fetching & Defensive Normalizers
+  // =========================================================================
+
+  async function fetchJsonSafe(key, path) {
+    try {
+      const res = await fetch(path, { cache: 'no-cache' });
+      if (!res.ok) {
+        state.loadStatus[key] = { ok: false, code: res.status };
+        return null;
+      }
+      const json = await res.json();
+      state.loadStatus[key] = { ok: true, code: 200 };
+      return json;
+    } catch (err) {
+      state.loadStatus[key] = { ok: false, error: err && err.message ? err.message : 'fetch error' };
+      return null;
+    }
+  }
+
+  async function loadAllData() {
+    const entries = [
+      ['manifest', './data/manifest.json'],
+      ['overview', './data/overview.json'],
+      ['markets', './data/markets-liquidity.json'],
+      ['inflation', './data/inflation.json'],
+      ['labor', './data/labor.json'],
+      ['growth', './data/growth.json'],
+      ['schedule', './data/schedule.json']
+    ];
+    const results = await Promise.all(entries.map(([k, p]) => fetchJsonSafe(k, p)));
+    entries.forEach(([k], idx) => {
+      state.data[k] = results[idx];
+    });
+  }
+
+  function isSeriesAvailable(s) {
+    return Boolean(
+      s &&
+      s.status !== 'unavailable' &&
+      s.latest &&
+      isNum(s.latest.value)
+    );
+  }
+
+  function getSeries(bucket, key) {
+    const obj = state.data[bucket];
+    if (!obj || !obj.series) return null;
+    return obj.series[key] || null;
+  }
+
+  function getUnavailableHint(s) {
+    if (s && s.status_note) return s.status_note;
+    if (s && s.error) return s.error;
+    if (s && s.source && /FRED/i.test(String(s.source))) {
+      return '待配置 FRED_API_KEY 后自动补齐';
+    }
+    return '当前数据源暂未返回有效读数';
+  }
+
+  function renderSeriesValue(s, opts) {
+    const o = opts || {};
+    if (!isSeriesAvailable(s)) {
+      return '<span class="tone-neutral">N/A</span>';
+    }
+    const unit = o.unit !== undefined ? o.unit : (s.unit || '');
+    const dec = o.decimals !== undefined ? o.decimals : inferDecimals(s);
+    return escapeHtml(formatValue(s.latest.value, unit, dec));
+  }
+
+  function inferDecimals(s) {
+    if (!s) return 2;
+    if (isNum(s.decimals)) return toNum(s.decimals);
+    const u = String(s.unit || '');
+    if (u === 'K' || u === '千人' || u === '$B' || u === 'B') return 0;
+    if (u === 'index' || s.id === 'SP500' || s.id === 'ICSA' || s.id === 'NFP_PAYROLLS') return 0;
+    if (u === '$T' || u === 'T') return 2;
+    if (s.id === 'CPI_YOY' || s.id === 'CPI_CORE_YOY' || s.id === 'PCE_YOY' || s.id === 'PCE_CORE_YOY' || s.id === 'PPI_YOY' || s.id === 'UNRATE') return 1;
+    return 2;
+  }
+
+  function formatSeriesDelta(s) {
+    if (!isSeriesAvailable(s) || !isNum(s.latest.delta)) return '';
+    const dUnit = s.latest.delta_unit || (s.unit === '%' ? 'pp' : s.unit || '');
+    return formatSignedDelta(s.latest.delta, dUnit, inferDecimals(s));
+  }
+
+  function inferSeriesTone(s) {
+    if (!isSeriesAvailable(s)) return 'neutral';
+    const val = toNum(s.latest.value);
+    const sem = String(s.direction_semantics || '').toLowerCase();
+    // Check explicit thresholds first
+    if (Array.isArray(s.thresholds)) {
+      for (const th of s.thresholds) {
+        if (!isNum(th.value)) continue;
+        const tv = toNum(th.value);
+        if (sem.includes('higher_is_hot') || sem.includes('higher_is_tight') || sem.includes('higher_is_risk')) {
+          if (val >= tv) return 'hot';
+        } else if (sem.includes('lower_is_risk') || sem.includes('below_zero_inverted')) {
+          if (val < tv) return 'hot';
+        }
+      }
+    }
+    // Fallback by delta semantics
+    if (isNum(s.latest.delta)) {
+      const d = toNum(s.latest.delta);
+      if (sem.includes('higher_is_hot') || sem.includes('higher_is_tight') || sem.includes('higher_is_risk')) {
+        return d > 0 ? 'hot' : d < 0 ? 'cool' : 'neutral';
+      }
+      if (sem.includes('higher_is_ease') || sem.includes('higher_is_expansion')) {
+        return d > 0 ? 'cool' : d < 0 ? 'hot' : 'neutral';
+      }
+    }
+    return 'anchor';
+  }
+
+  function buildObjectiveTag(s) {
+    if (!isSeriesAvailable(s)) {
+      return { text: getUnavailableHint(s), tone: 'neutral' };
+    }
+    const val = toNum(s.latest.value);
+    if (Array.isArray(s.thresholds) && s.thresholds.length > 0 && isNum(s.thresholds[0].value)) {
+      const th = s.thresholds[0];
+      const tv = toNum(th.value);
+      const diff = val - tv;
+      const unit = s.unit === '%' ? 'pp' : (s.unit || '');
+      const cmp = diff > 0 ? '高于' : diff < 0 ? '低于' : '持平';
+      const label = th.label || formatValue(tv, s.unit, inferDecimals(s));
+      const text = `${cmp} ${label} (${formatSignedDelta(diff, unit, inferDecimals(s))})`;
+      return { text, tone: inferSeriesTone(s) };
+    }
+    if (isNum(s.latest.percentile_5y)) {
+      const p = Math.round(toNum(s.latest.percentile_5y));
+      return { text: `近 5 年 ${p}% 分位`, tone: p >= 80 ? 'hot' : p <= 20 ? 'cool' : 'anchor' };
+    }
+    return { text: s.latest.date ? `截至 ${s.latest.date}` : '已更新', tone: 'anchor' };
+  }
+
+  function readingGuideHTML(text) {
+    return (
+      '<p class="reading-guide">' +
+      '<span class="reading-guide-tag">读法</span>' +
+      escapeHtml(text) +
+      '</p>'
+    );
+  }
+
+  // --- Schedule Normalization (Supports both Schema v2 `events` and Legacy `rows`) ---
+  function normalizeScheduleEvents() {
+    const raw = state.data.schedule;
+    if (!raw) return [];
+    if (Array.isArray(raw.events)) {
+      return raw.events.map((ev) => ({
+        id: ev.id || '',
+        title: ev.title || ev.indicator || '宏观事件',
+        indicator: ev.indicator || '',
+        tier: Number(ev.tier) === 1 || String(ev.tier).toUpperCase() === 'TIER1' ? 1 : 2,
+        release_utc: ev.release_utc || null,
+        release_et: ev.release_et || '',
+        release_bjt: ev.release_bjt || '',
+        period: ev.period || '',
+        source: ev.source || '',
+        previous: ev.previous !== undefined ? ev.previous : null,
+        consensus: ev.consensus !== undefined ? ev.consensus : null,
+        actual: ev.actual !== undefined ? ev.actual : null,
+        status: ev.status || inferEventStatus(ev)
+      }));
+    }
+    // Legacy v1 schedule.json graceful fallback
+    if (Array.isArray(raw.rows)) {
+      const tier1Set = new Set(['FOMC', 'CPI', 'NFP', '非农', 'PCE']);
+      return raw.rows.map((r) => {
+        const ind = String(r.indicator || '');
+        const isT1 = tier1Set.has(ind.toUpperCase()) || tier1Set.has(ind);
+        const bjIso = r.scheduledBj && /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(r.scheduledBj)
+          ? r.scheduledBj.replace(' ', 'T') + ':00+08:00'
+          : null;
+        const utc = bjIso && Number.isFinite(Date.parse(bjIso)) ? new Date(Date.parse(bjIso)).toISOString() : null;
+        const code = String(r.statusCode || '');
+        const status = code === '3' || code === '4' ? 'released' : 'upcoming';
+        return {
+          id: r.id || '',
+          title: `${ind} (${r.month || ''})`,
+          indicator: ind,
+          tier: isT1 ? 1 : 2,
+          release_utc: utc,
+          release_et: r.scheduledEt || '',
+          release_bjt: r.scheduledBj ? r.scheduledBj + ' BJT' : '',
+          period: r.month || '',
+          source: r.agency || '',
+          previous: null,
+          consensus: null,
+          actual: status === 'released' ? (r.dataSummary || null) : null,
+          status
+        };
+      });
+    }
+    return [];
+  }
+
+  function inferEventStatus(ev) {
+    if (ev.actual !== null && ev.actual !== undefined && ev.actual !== '') return 'released';
+    if (ev.release_utc) {
+      const ms = Date.parse(ev.release_utc);
+      if (Number.isFinite(ms) && ms < Date.now() - 3600000) return 'released';
+    }
+    return 'upcoming';
+  }
+
+  function getEventTimestampMs(ev) {
+    if (ev.release_utc) {
+      const ms = Date.parse(ev.release_utc);
+      if (Number.isFinite(ms)) return ms;
+    }
+    if (ev.release_bjt) {
+      const m = String(ev.release_bjt).match(/(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})/);
+      if (m) {
+        const ms = Date.parse(`${m[1]}T${m[2]}:00+08:00`);
+        if (Number.isFinite(ms)) return ms;
+      }
+    }
+    return NaN;
+  }
+
+  function formatCountdown(targetMs) {
+    if (!Number.isFinite(targetMs)) return '待排期';
+    const diff = targetMs - Date.now();
+    if (diff <= 0) return '已到发布窗口';
+    const totalMin = Math.floor(diff / 60000);
+    const days = Math.floor(totalMin / 1440);
+    const hours = Math.floor((totalMin % 1440) / 60);
+    const mins = totalMin % 60;
+    if (days > 0) return `${days}天 ${String(hours).padStart(2, '0')}时 ${String(mins).padStart(2, '0')}分`;
+    if (hours > 0) return `${hours}时 ${String(mins).padStart(2, '0')}分`;
+    return `${mins}分`;
+  }
+
+  function routeForIndicator(ind) {
+    const u = String(ind || '').toUpperCase();
+    if (u.includes('FOMC') || u.includes('FED') || u.includes('TGA') || u.includes('TREASURY') || u.includes('RATE')) return 'markets';
+    if (u.includes('CPI') || u.includes('PPI') || u.includes('PCE')) return 'inflation';
+    if (u.includes('NFP') || u.includes('非农') || u.includes('ECI') || u.includes('JOLTS') || u.includes('ICSA') || u.includes('UNRATE')) return 'labor';
+    if (u.includes('GDP') || u.includes('INDPRO') || u.includes('PERMIT')) return 'growth';
+    return 'pulse';
+  }
+
+  function getUpcomingTier1Events() {
+    const ov = state.data.overview;
+    if (ov && Array.isArray(ov.next_tier1_events) && ov.next_tier1_events.length > 0) {
+      return ov.next_tier1_events.map((ev) => ({
+        ...ev,
+        tier: 1,
+        status: ev.status || 'upcoming'
+      }));
+    }
+    const all = normalizeScheduleEvents();
+    const now = Date.now();
+    return all
+      .filter((e) => e.tier === 1 && (e.status === 'upcoming' || getEventTimestampMs(e) > now))
+      .sort((a, b) => (getEventTimestampMs(a) || Infinity) - (getEventTimestampMs(b) || Infinity));
+  }
+
+  // =========================================================================
+  // Persistent Shell Rendering (Masthead, Coverage Drawer, Event Risk Strip)
+  // =========================================================================
+
+  function renderShellMeta() {
+    const manifest = state.data.manifest;
+    const asOfEl = document.getElementById('as-of-date');
+    const covText = document.getElementById('coverage-summary-text');
+    const covDot = document.getElementById('coverage-dot');
+    const covBody = document.getElementById('coverage-drawer-content');
+    const footerMeta = document.getElementById('footer-meta');
+    const noticeBox = document.getElementById('schema-notice');
+    const noticeContent = document.getElementById('schema-notice-content');
+
+    const asOf = (manifest && (manifest.as_of_date || manifest.generated_at)) ||
+      (state.data.schedule && state.data.schedule.updatedAt) || '待同步';
+    if (asOfEl) asOfEl.textContent = String(asOf).slice(0, 10);
+
+    const v2Keys = ['manifest', 'overview', 'markets', 'inflation', 'labor', 'growth'];
+    const loadedV2 = v2Keys.filter((k) => state.loadStatus[k] && state.loadStatus[k].ok);
+
+    if (manifest && manifest.coverage_summary) {
+      const cs = manifest.coverage_summary;
+      const avail = isNum(cs.available) ? toNum(cs.available) : (isNum(cs.ok) ? toNum(cs.ok) : null);
+      const total = isNum(cs.total) ? toNum(cs.total) : null;
+      const unavail = isNum(cs.unavailable) ? toNum(cs.unavailable) : (avail !== null && total !== null ? total - avail : 0);
+      if (covText) {
+        covText.textContent = avail !== null && total !== null
+          ? `序列覆盖 ${avail}/${total}` + (unavail > 0 ? ` (${unavail} 缺省)` : '')
+          : `Schema v${manifest.schema_version || '2'} 已就绪`;
+      }
+      if (covDot) {
+        covDot.className = 'status-dot ' + (unavail === 0 ? 'is-ok' : avail > 0 ? 'is-warn' : 'is-bad');
+      }
+      if (footerMeta) {
+        footerMeta.textContent = `Schema v${manifest.schema_version || '2'} · 生成于 ${String(manifest.generated_at || asOf).slice(0, 16).replace('T', ' ')}`;
+      }
+    } else {
+      if (covText) covText.textContent = loadedV2.length > 0 ? `部分就绪 (${loadedV2.length}/6)` : '待合入 v2 数据包';
+      if (covDot) covDot.className = 'status-dot is-warn';
+    }
+
+    // Populate coverage drawer
+    if (covBody) {
+      const sources = manifest && manifest.sources ? manifest.sources : null;
+      if (sources && Array.isArray(sources) && sources.length > 0) {
+        covBody.innerHTML = sources.map((src) => {
+          const ok = src.status === 'ok' || src.status === 'available' || src.ok === true;
+          return (
+            '<div class="cov-source-item">' +
+            '<span class="cov-source-name">' + escapeHtml(src.name || src.id || 'Source') + '</span>' +
+            '<span class="cov-source-status ' + (ok ? 'tone-cool' : 'tone-warn') + '">' +
+            escapeHtml(src.note || src.status || (ok ? '正常' : '不可用')) +
+            '</span>' +
+            '</div>'
+          );
+        }).join('');
+      } else if (sources && typeof sources === 'object') {
+        covBody.innerHTML = Object.entries(sources).map(([name, info]) => {
+          const st = typeof info === 'string' ? info : (info && (info.note || info.status)) || 'ok';
+          const ok = /ok|available|ready|active/i.test(String(st));
+          return (
+            '<div class="cov-source-item">' +
+            '<span class="cov-source-name">' + escapeHtml(name) + '</span>' +
+            '<span class="cov-source-status ' + (ok ? 'tone-cool' : 'tone-warn') + '">' + escapeHtml(st) + '</span>' +
+            '</div>'
+          );
+        }).join('');
+      } else {
+        covBody.innerHTML = ['manifest', 'overview', 'markets', 'inflation', 'labor', 'growth', 'schedule'].map((k) => {
+          const st = state.loadStatus[k];
+          return (
+            '<div class="cov-source-item">' +
+            '<span class="cov-source-name">data/' + (k === 'markets' ? 'markets-liquidity' : k) + '.json</span>' +
+            '<span class="cov-source-status ' + (st && st.ok ? 'tone-cool' : 'tone-warn') + '">' +
+            (st && st.ok ? '已加载' : '待生成 / 未合入') +
+            '</span>' +
+            '</div>'
+          );
+        }).join('');
+      }
+    }
+
+    // Graceful degradation banner if v2 JSONs aren't merged yet
+    if (noticeBox && noticeContent) {
+      if (loadedV2.length < 6) {
+        const missing = v2Keys.filter((k) => !state.loadStatus[k] || !state.loadStatus[k].ok)
+          .map((k) => (k === 'markets' ? 'markets-liquidity.json' : k + '.json'));
+        noticeBox.hidden = false;
+        noticeContent.innerHTML =
+          '<div class="notice-row">' +
+          '<div><span class="notice-badge">等待 Schema v2 数据管线</span>' +
+          '当前工作区尚未合入完整 v2 数据包（缺失：<code>' + escapeHtml(missing.join(', ')) + '</code>）。页面已优雅降级展示框架与可用排期，合入真实数据包后将自动渲染全部时序图表与分位尺标。</div>' +
+          '</div>';
+      } else if (manifest && manifest.coverage_summary && toNum(manifest.coverage_summary.unavailable) > 0) {
+        noticeBox.hidden = false;
+        noticeContent.innerHTML =
+          '<div class="notice-row">' +
+          '<div><span class="notice-badge">部分序列暂缺</span>' +
+          '共有 <strong>' + escapeHtml(manifest.coverage_summary.unavailable) + '</strong> 条序列当前不可用（常见原因：未配置 <code>FRED_API_KEY</code> 或官方接口限流），相关卡片已优雅标记为 <code>N/A</code>，其余官方直连序列正常运行。</div>' +
+          '</div>';
+      } else {
+        noticeBox.hidden = true;
+      }
+    }
+  }
+
+  function renderEventRiskStrip() {
+    const host = document.getElementById('risk-strip-content');
+    if (!host) return;
+    const upcoming = getUpcomingTier1Events();
+    if (upcoming.length === 0) {
+      host.innerHTML =
+        '<div class="risk-primary"><span class="tier-tag">Tier 1 事件带</span><span class="risk-times">当前窗口暂无待发布 Tier 1 核弹级事件</span></div>' +
+        '<a href="#calendar" class="risk-cal-link">查看完整日历 ' + ICONS.arrowRight + '</a>';
+      return;
+    }
+
+    const next = upcoming[0];
+    const ms = getEventTimestampMs(next);
+    const cd = formatCountdown(ms);
+    const primaryTime = state.tz === 'ET'
+      ? (next.release_et || next.release_bjt || '时间待定')
+      : (next.release_bjt || next.release_et || '时间待定');
+    const secondaryTime = state.tz === 'ET' ? next.release_bjt : next.release_et;
+    const prevStr = next.previous !== null && next.previous !== undefined && next.previous !== ''
+      ? '前值 ' + escapeHtml(next.previous)
+      : '';
+
+    const queueHtml = upcoming.slice(1, 3).map((ev) => {
+      const t = state.tz === 'ET' ? (ev.release_et || ev.release_bjt) : (ev.release_bjt || ev.release_et);
+      const shortDate = String(t || '').slice(5, 16);
+      return (
+        '<a href="#calendar" class="risk-queue-item">' +
+        '<span class="risk-queue-ind">' + escapeHtml(ev.indicator || ev.title) + '</span>' +
+        '<span class="tabular">' + escapeHtml(shortDate) + '</span>' +
+        '</a>'
+      );
+    }).join('');
+
+    host.innerHTML =
+      '<a href="#calendar" class="risk-primary">' +
+      '<span class="tier-tag">Tier 1 核弹级</span>' +
+      '<span class="risk-event-name">' + escapeHtml(next.title || next.indicator) + '</span>' +
+      '<span class="risk-countdown tabular" id="risk-strip-cd">' + escapeHtml(cd) + '</span>' +
+      '<span class="risk-times tabular">' + escapeHtml(primaryTime) +
+      (secondaryTime ? ' · ' + escapeHtml(secondaryTime) : '') + '</span>' +
+      (prevStr ? '<span class="risk-prev tabular">' + prevStr + '</span>' : '') +
+      '</a>' +
+      '<div class="risk-queue">' +
+      queueHtml +
+      '<a href="#calendar" class="risk-cal-link">完整排期 ' + ICONS.arrowRight + '</a>' +
+      '</div>';
+  }
+
+  // =========================================================================
+  // VIEW 1: Macro Pulse (#pulse)
+  // =========================================================================
+
+  function renderPulseView(root) {
+    const ov = state.data.overview || {};
+    const mkt = state.data.markets || {};
+    const tgaDaily = mkt.treasury_plumbing && mkt.treasury_plumbing.tga_daily ? mkt.treasury_plumbing.tga_daily : null;
+
+    // Build 4 Trader Thermometers (prefer overview.thermometers, gracefully enrich/fallback)
+    const thermometers = buildThermometers(ov, mkt, tgaDaily);
+    const regime = normalizeRegime(ov.regime);
+    const chain = normalizeTransmissionChain(ov.transmission_chain);
+    const catalysts = getUpcomingTier1Events().slice(0, 4);
+
+    root.innerHTML =
+      '<div class="view-header">' +
+      '<div>' +
+      '<h2 class="view-title">宏观主线总览</h2>' +
+      '<p class="view-lead">15 秒速览增长 × 通胀象限、美联储政策锚、美元净流动性（含财政 TGA 抽放水）与风险定价水位。</p>' +
+      '</div>' +
+      '</div>' +
+
+      // Section: 4-Column Broadsheet Trader Thermometers
+      '<section class="editorial-section">' +
+      '<div class="section-bar">' +
+      '<h3 class="section-title">交易员四维温度计</h3>' +
+      '<span class="section-meta">客观读数 · 历史分位尺标 · 点击栏目直达支柱深度页</span>' +
+      '</div>' +
+      '<div class="broadsheet-4col">' +
+      thermometers.map(renderThermometerCol).join('') +
+      '</div>' +
+      '</section>' +
+
+      // Section: Growth x Inflation 4-Quadrant Trajectory
+      '<section class="editorial-section">' +
+      '<div class="section-bar">' +
+      '<h3 class="section-title">增长 × 通胀四象限迁移轨迹</h3>' +
+      '<span class="section-meta">客观规则坐标 · 近 6 期路径</span>' +
+      '</div>' +
+      '<div class="split-asymmetric">' +
+      '<div class="data-sheet">' +
+      readingGuideHTML('横轴反映增长动量（扩张 vs 放缓），纵轴反映通胀压力（偏热 vs 回落）；箭头指向最新一期所处象限，用于识别宏观主线拐点而非主观预测。') +
+      '<div class="chart-host is-quadrant" id="chart-pulse-quadrant"></div>' +
+      '</div>' +
+      renderRegimeBriefHTML(regime) +
+      '</div>' +
+      '</section>' +
+
+      // Section: 4-Stage Causal Transmission Chain
+      '<section class="editorial-section">' +
+      '<div class="section-bar">' +
+      '<h3 class="section-title">四阶段宏观因果传导链</h3>' +
+      '<span class="section-meta">点击任意阶段跳转对应支柱页</span>' +
+      '</div>' +
+      '<div class="transmission-chain">' +
+      chain.map(renderChainStage).join('') +
+      '</div>' +
+      '</section>' +
+
+      // Section: Upcoming Tier 1 Catalysts
+      '<section class="editorial-section">' +
+      '<div class="section-bar">' +
+      '<h3 class="section-title">近期 Tier 1 高波动催化事件</h3>' +
+      '<a href="#calendar" class="col-link">查看全部排期 →</a>' +
+      '</div>' +
+      (catalysts.length > 0
+        ? '<div class="catalyst-grid">' + catalysts.map(renderCatalystCard).join('') + '</div>'
+        : '<div class="chart-empty"><div class="chart-empty-title">暂无待发布 Tier 1 催化事件</div></div>') +
+      '</section>';
+
+    const qEl = document.getElementById('chart-pulse-quadrant');
+    if (qEl) {
+      C.renderQuadrantChart(qEl, { trajectory: regime.trajectory });
+    }
+  }
+
+  function buildThermometers(ov, mkt, tgaDaily) {
+    if (Array.isArray(ov.thermometers) && ov.thermometers.length >= 4) {
+      return ov.thermometers.slice(0, 4).map((t, idx) => {
+        const subs = Array.isArray(t.sub_metrics || t.secondary || t.items)
+          ? (t.sub_metrics || t.secondary || t.items).slice()
+          : [];
+        // Enrich USD Liquidity thermometer (index 1 or matching id/title) with TGA daily balance if not already included
+        const isLiq = idx === 1 || /流动|liquid/i.test(String(t.id || t.title || t.name || ''));
+        if (isLiq && tgaDaily && isNum(tgaDaily.balance_b_usd)) {
+          const hasTga = subs.some((m) => /TGA/i.test(String(m.label || m.name || '')));
+          if (!hasTga) {
+            const d4 = isNum(tgaDaily.delta_4w_b_usd) ? ' (' + formatSignedDelta(tgaDaily.delta_4w_b_usd, '$B', 0) + ' 4W)' : '';
+            subs.push({
+              label: '财政 TGA 余额',
+              value: formatValue(tgaDaily.balance_b_usd, '$B', 0) + d4
+            });
+          }
+        }
+        return {
+          title: t.title || t.name || '维度',
+          metricLabel: t.primary_label || t.metric_name || '',
+          valueText: t.value_display || (isNum(t.value) ? formatValue(t.value, t.unit, t.decimals) : 'N/A'),
+          deltaText: t.delta_display || (isNum(t.delta) ? formatSignedDelta(t.delta, t.delta_unit || t.unit, t.decimals) : ''),
+          statusText: t.status_label || t.tag || t.status || '',
+          tone: normalizeTone(t.tone),
+          pct5y: t.percentile_5y,
+          pct3y: t.percentile_3y,
+          subs: subs.slice(0, 3),
+          targetRoute: String(t.target_view || t.route || defaultRouteForThermo(idx)).replace(/^#/, '')
+        };
+      });
+    }
+
+    // Fallback synthesis from pillar series if overview.thermometers absent
+    const dgs2 = getSeries('markets', 'DGS2');
+    const netLiq = getSeries('markets', 'NET_LIQUIDITY');
+    const vix = getSeries('markets', 'VIXCLS');
+    const hy = getSeries('markets', 'BAMLH0A0HYM2');
+    const nfci = getSeries('markets', 'NFCI');
+    const corePce = getSeries('inflation', 'PCE_CORE_YOY');
+    const gdpNow = getSeries('growth', 'GDPNOW');
+    const sahm = getSeries('labor', 'SAHMREALTIME');
+
+    const tgaSubVal = tgaDaily && isNum(tgaDaily.balance_b_usd)
+      ? formatValue(tgaDaily.balance_b_usd, '$B', 0) + (isNum(tgaDaily.delta_4w_b_usd) ? ` (${formatSignedDelta(tgaDaily.delta_4w_b_usd, '$B', 0)} 4W)` : '')
+      : 'N/A';
+
+    return [
+      {
+        title: '政策与利率锚',
+        metricLabel: '联邦基金目标区间 / 2Y 美债',
+        valueText: (mkt.fomc && (mkt.fomc.target_range || mkt.fomc.current_range)) || (isSeriesAvailable(dgs2) ? formatValue(dgs2.latest.value, '%', 2) : 'N/A'),
+        deltaText: formatSeriesDelta(dgs2),
+        statusText: mkt.fomc && mkt.fomc.next_meeting ? '下次 FOMC ' + mkt.fomc.next_meeting : '政策利率锚',
+        tone: 'anchor',
+        pct5y: dgs2 && dgs2.latest ? dgs2.latest.percentile_5y : null,
+        pct3y: dgs2 && dgs2.latest ? dgs2.latest.percentile_3y : null,
+        subs: [
+          { label: '2Y 美债收益率', value: isSeriesAvailable(dgs2) ? formatValue(dgs2.latest.value, '%', 2) : 'N/A' },
+          { label: '10Y TIPS 实际利率', value: isSeriesAvailable(getSeries('markets', 'DFII10')) ? formatValue(getSeries('markets', 'DFII10').latest.value, '%', 2) : 'N/A' }
+        ],
+        targetRoute: 'markets'
+      },
+      {
+        title: '美元净流动性水位',
+        metricLabel: 'WALCL − TGA − ON RRP',
+        valueText: isSeriesAvailable(netLiq) ? formatValue(netLiq.latest.value, netLiq.unit || '$T', 2) : 'N/A',
+        deltaText: formatSeriesDelta(netLiq),
+        statusText: isSeriesAvailable(netLiq) ? buildObjectiveTag(netLiq).text : '待同步流动性序列',
+        tone: inferSeriesTone(netLiq),
+        pct5y: netLiq && netLiq.latest ? netLiq.latest.percentile_5y : null,
+        pct3y: netLiq && netLiq.latest ? netLiq.latest.percentile_3y : null,
+        subs: [
+          { label: '财政 TGA 余额', value: tgaSubVal },
+          { label: '隔夜逆回购 ON RRP', value: isSeriesAvailable(getSeries('markets', 'RRPONTSYD')) ? formatValue(getSeries('markets', 'RRPONTSYD').latest.value, getSeries('markets', 'RRPONTSYD').unit || '$B', 0) : 'N/A' }
+        ],
+        targetRoute: 'markets'
+      },
+      {
+        title: '波动率与信用风险',
+        metricLabel: 'VIX 恐慌指数',
+        valueText: isSeriesAvailable(vix) ? formatValue(vix.latest.value, '', 2) : 'N/A',
+        deltaText: formatSeriesDelta(vix),
+        statusText: isSeriesAvailable(vix) ? buildObjectiveTag(vix).text : '待同步风险指标',
+        tone: inferSeriesTone(vix),
+        pct5y: vix && vix.latest ? vix.latest.percentile_5y : null,
+        pct3y: vix && vix.latest ? vix.latest.percentile_3y : null,
+        subs: [
+          { label: '高收益信用利差 HY OAS', value: isSeriesAvailable(hy) ? formatValue(hy.latest.value, '%', 2) : 'N/A' },
+          { label: '芝加哥联储 NFCI', value: isSeriesAvailable(nfci) ? formatValue(nfci.latest.value, '', 2) : 'N/A' }
+        ],
+        targetRoute: 'markets'
+      },
+      {
+        title: '增长与通胀主线',
+        metricLabel: '核心 PCE 同比',
+        valueText: isSeriesAvailable(corePce) ? formatValue(corePce.latest.value, '%', 1) : 'N/A',
+        deltaText: formatSeriesDelta(corePce),
+        statusText: isSeriesAvailable(corePce) ? buildObjectiveTag(corePce).text : '待同步增长通胀',
+        tone: inferSeriesTone(corePce),
+        pct5y: corePce && corePce.latest ? corePce.latest.percentile_5y : null,
+        pct3y: corePce && corePce.latest ? corePce.latest.percentile_3y : null,
+        subs: [
+          { label: 'GDPNow 实时估算', value: isSeriesAvailable(gdpNow) ? formatValue(gdpNow.latest.value, '%', 1) : 'N/A' },
+          { label: '萨姆规则指标', value: isSeriesAvailable(sahm) ? formatValue(sahm.latest.value, '%', 2) : 'N/A' }
+        ],
+        targetRoute: 'inflation'
+      }
+    ];
+  }
+
+  function defaultRouteForThermo(idx) {
+    return ['markets', 'markets', 'markets', 'inflation'][idx] || 'pulse';
+  }
+
+  function normalizeTone(t) {
+    const s = String(t || '').toLowerCase();
+    if (['hot', 'red', 'danger', 'alert', 'tight', 'bad'].includes(s)) return 'hot';
+    if (['cool', 'green', 'ok', 'ease', 'positive', 'good'].includes(s)) return 'cool';
+    if (['warn', 'amber', 'ochre'].includes(s)) return 'warn';
+    if (['anchor', 'navy', 'info'].includes(s)) return 'anchor';
+    return 'neutral';
+  }
+
+  function renderThermometerCol(t) {
+    const subsHtml = (t.subs || []).map((s) =>
+      '<div class="sub-metric-row">' +
+      '<span class="sub-metric-k">' + escapeHtml(s.label || s.name || '') + '</span>' +
+      '<span class="sub-metric-v tabular">' + escapeHtml(s.value_display || (s.value !== undefined && s.value !== null ? s.value : 'N/A')) + '</span>' +
+      '</div>'
+    ).join('');
+
+    return (
+      '<article class="broadsheet-col">' +
+      '<div class="broadsheet-col-head">' +
+      '<h4 class="broadsheet-col-title">' + escapeHtml(t.title) + '</h4>' +
+      '<a href="#' + escapeHtml(t.targetRoute) + '" class="col-link">深潜 →</a>' +
+      '</div>' +
+      (t.metricLabel ? '<div class="metric-label-sub">' + escapeHtml(t.metricLabel) + '</div>' : '') +
+      '<div class="metric-primary-row">' +
+      '<div class="metric-value-lg tabular">' + escapeHtml(t.valueText) + '</div>' +
+      (t.deltaText ? '<div class="metric-delta tabular tone-' + t.tone + '">' + escapeHtml(t.deltaText) + '</div>' : '') +
+      '</div>' +
+      (t.statusText ? '<span class="status-stamp is-' + t.tone + '">' + escapeHtml(t.statusText) + '</span>' : '') +
+      C.renderPercentileBarHTML(t.pct5y, t.pct3y, t.tone) +
+      '<div class="sub-metrics">' + subsHtml + '</div>' +
+      '</article>'
+    );
+  }
+
+  function normalizeRegime(reg) {
+    if (!reg) {
+      return {
+        label: '待数据就绪',
+        growthScore: null,
+        inflationScore: null,
+        basisNote: '待合入 Schema v2 overview.json，系统将基于官方增长与通胀序列自动计算四象限坐标与迁移轨迹。',
+        trajectory: []
+      };
+    }
+    const rawTrail = reg.trajectory || reg.path || reg.history || [];
+    const trajectory = Array.isArray(rawTrail)
+      ? rawTrail.map((p) => ({
+          date: p.date || p.period || '',
+          x: isNum(p.x) ? toNum(p.x) : (isNum(p.growth) ? toNum(p.growth) : (isNum(p.growth_score) ? toNum(p.growth_score) : null)),
+          y: isNum(p.y) ? toNum(p.y) : (isNum(p.inflation) ? toNum(p.inflation) : (isNum(p.inflation_score) ? toNum(p.inflation_score) : null)),
+          quadrant: p.quadrant || p.label || ''
+        })).filter((p) => isNum(p.x) && isNum(p.y))
+      : [];
+
+    const last = trajectory.length ? trajectory[trajectory.length - 1] : null;
+    return {
+      label: reg.current_quadrant || reg.label || reg.name || (last && last.quadrant) || '待定',
+      growthScore: isNum(reg.growth_score) ? toNum(reg.growth_score) : (isNum(reg.x) ? toNum(reg.x) : (last ? last.x : null)),
+      inflationScore: isNum(reg.inflation_score) ? toNum(reg.inflation_score) : (isNum(reg.y) ? toNum(reg.y) : (last ? last.y : null)),
+      basisNote: reg.basis_note || reg.methodology || reg.summary || '基于官方实体增长动量与核心通胀相对 2% 目标偏离度合成。',
+      trajectory
+    };
+  }
+
+  function renderRegimeBriefHTML(regime) {
+    const trailRows = regime.trajectory.slice(-6).reverse().map((p, idx) =>
+      '<div class="regime-trail-row' + (idx === 0 ? ' is-current' : '') + '">' +
+      '<span class="tabular">' + escapeHtml(p.date || '—') + '</span>' +
+      '<span>' + escapeHtml(p.quadrant || '—') + '</span>' +
+      '<span class="tabular">G ' + formatSignedDelta(p.x, '', 2) + ' · I ' + formatSignedDelta(p.y, '', 2) + '</span>' +
+      '</div>'
+    ).join('');
+
+    return (
+      '<div class="regime-brief">' +
+      '<div class="regime-headline">' +
+      '<h4 class="regime-name">' + escapeHtml(regime.label) + '</h4>' +
+      '<span class="status-stamp is-anchor">客观象限归类</span>' +
+      '</div>' +
+      '<div class="regime-coords">' +
+      '<div class="regime-axis-item">' +
+      '<span class="kpi-ribbon-label">增长动量轴 (X)</span>' +
+      '<span class="metric-value-md tabular">' + (isNum(regime.growthScore) ? formatSignedDelta(regime.growthScore, '', 2) : 'N/A') + '</span>' +
+      '</div>' +
+      '<div class="regime-axis-item">' +
+      '<span class="kpi-ribbon-label">通胀压力轴 (Y)</span>' +
+      '<span class="metric-value-md tabular">' + (isNum(regime.inflationScore) ? formatSignedDelta(regime.inflationScore, '', 2) : 'N/A') + '</span>' +
+      '</div>' +
+      '</div>' +
+      '<p class="regime-basis"><strong>口径说明：</strong>' + escapeHtml(regime.basisNote) + '</p>' +
+      (trailRows
+        ? '<div><div class="kpi-ribbon-label" style="margin-bottom:6px">近 6 期迁移记录</div><div class="regime-trail-list">' + trailRows + '</div></div>'
+        : '') +
+      '</div>'
+    );
+  }
+
+  function normalizeTransmissionChain(raw) {
+    const defaults = [
+      { step: 'I', title: '领先与市场定价', summary: '周度初请、营建许可、5Y5Y 远期通胀预期与美债期限利差先行反映预期变化。', targetRoute: 'growth', metrics: [] },
+      { step: 'II', title: '实体同步数据', summary: '非农就业、核心 CPI / PCE 与工业产出确认经济与通胀的实体运行斜率。', targetRoute: 'inflation', metrics: [] },
+      { step: 'III', title: '联储与财政管道', summary: 'FOMC 利率锚、QT 缩表节奏与财政部 TGA / 发债久期结构共同决定美元净流动性。', targetRoute: 'markets', metrics: [] },
+      { step: 'IV', title: '风险资产定价', summary: '10Y TIPS 实际利率、信用利差 HY OAS、VIX 与美元强弱直接映射权益估值分母。', targetRoute: 'markets', metrics: [] }
+    ];
+    if (!Array.isArray(raw) || raw.length === 0) return defaults;
+    const numerals = ['I', 'II', 'III', 'IV'];
+    return raw.slice(0, 4).map((item, i) => ({
+      step: item.step || numerals[i] || String(i + 1),
+      title: item.title || item.stage || defaults[i].title,
+      summary: item.summary || item.reading || item.description || defaults[i].summary,
+      targetRoute: String(item.target_view || item.route || defaults[i].targetRoute).replace(/^#/, ''),
+      metrics: Array.isArray(item.key_metrics || item.metrics) ? (item.key_metrics || item.metrics) : []
+    }));
+  }
+
+  function renderChainStage(st) {
+    const metricsHtml = (st.metrics || []).map((m) =>
+      '<span>' + escapeHtml(m.label || m.name || '') + ' <strong class="tabular">' + escapeHtml(m.value_display || m.value || 'N/A') + '</strong></span>'
+    ).join('');
+    return (
+      '<a href="#' + escapeHtml(st.targetRoute) + '" class="chain-stage">' +
+      '<div class="chain-stage-head">' +
+      '<span class="chain-stage-step">STAGE ' + escapeHtml(st.step) + '</span>' +
+      ICONS.arrowRight +
+      '</div>' +
+      '<h4 class="chain-stage-title">' + escapeHtml(st.title) + '</h4>' +
+      '<p class="chain-stage-summary">' + escapeHtml(st.summary) + '</p>' +
+      (metricsHtml ? '<div class="chain-stage-metrics">' + metricsHtml + '</div>' : '') +
+      '</a>'
+    );
+  }
+
+  function renderCatalystCard(ev) {
+    const ms = getEventTimestampMs(ev);
+    const primaryTime = state.tz === 'ET' ? (ev.release_et || ev.release_bjt) : (ev.release_bjt || ev.release_et);
+    return (
+      '<a href="#calendar" class="catalyst-item">' +
+      '<div class="catalyst-head">' +
+      '<span class="tier-tag">Tier 1</span>' +
+      '<span class="metric-delta tabular tone-hot">' + escapeHtml(formatCountdown(ms)) + '</span>' +
+      '</div>' +
+      '<div class="catalyst-title">' + escapeHtml(ev.title || ev.indicator) + '</div>' +
+      '<div class="catalyst-meta tabular">' + escapeHtml(primaryTime || '时间待定') + '</div>' +
+      (ev.previous !== null && ev.previous !== undefined && ev.previous !== ''
+        ? '<div class="metric-label-sub tabular">前值：' + escapeHtml(ev.previous) + '</div>'
+        : '') +
+      '</a>'
+    );
+  }
+
+  // =========================================================================
+  // VIEW 2: Fed, Treasury, Rates & Liquidity (#markets) — Core Trader View
+  // =========================================================================
+
+  function renderMarketsView(root) {
+    const mkt = state.data.markets || {};
+    const fomc = mkt.fomc || {};
+    const directives = mkt.fed_policy_directives || {};
+    const tools = directives.policy_tools || {};
+    const plumbing = mkt.treasury_plumbing || {};
+    const tgaDaily = plumbing.tga_daily || null;
+    const issuanceMix = Array.isArray(plumbing.issuance_mix_monthly) ? plumbing.issuance_mix_monthly : [];
+    const auctions = Array.isArray(plumbing.recent_key_auctions) ? plumbing.recent_key_auctions : [];
+
+    const netLiq = getSeries('markets', 'NET_LIQUIDITY');
+    const walcl = getSeries('markets', 'WALCL');
+    const tgaSer = getSeries('markets', 'WTREGEN');
+    const rrp = getSeries('markets', 'RRPONTSYD');
+
+    const dgs2 = getSeries('markets', 'DGS2');
+    const dgs10 = getSeries('markets', 'DGS10');
+    const t10y2y = getSeries('markets', 'T10Y2Y');
+    const t10y3m = getSeries('markets', 'T10Y3M');
+    const dfii10 = getSeries('markets', 'DFII10');
+    const sp500 = getSeries('markets', 'SP500');
+
+    const condKeys = [
+      { key: 'VIXCLS', title: 'VIX 波动率指数', color: C.COLORS.vermilion },
+      { key: 'BAMLH0A0HYM2', title: '高收益信用利差 HY OAS', color: C.COLORS.ochre },
+      { key: 'NFCI', title: '芝加哥联储金融条件 NFCI', color: C.COLORS.navy },
+      { key: 'DTWEXBGS', title: '广义贸易加权美元指数', color: C.COLORS.pine }
+    ];
+
+    // FOMC target range
+    const targetRange = tools.fed_funds_target || fomc.target_range || fomc.current_range || 'N/A';
+    const nextFomcEv = getUpcomingTier1Events().find((e) => /FOMC/i.test(String(e.indicator || e.title)));
+    const nextFomcCountdown = nextFomcEv ? formatCountdown(getEventTimestampMs(nextFomcEv)) : (fomc.next_meeting || '待排期');
+
+    // TGA facts
+    const tgaValStr = tgaDaily && isNum(tgaDaily.balance_b_usd) ? formatValue(tgaDaily.balance_b_usd, '$B', 1) : 'N/A';
+    const tgaD1w = tgaDaily && isNum(tgaDaily.delta_1w_b_usd) ? toNum(tgaDaily.delta_1w_b_usd) : null;
+    const tgaD4w = tgaDaily && isNum(tgaDaily.delta_4w_b_usd) ? toNum(tgaDaily.delta_4w_b_usd) : null;
+    const tgaDirectionBadge = tgaD4w !== null
+      ? (tgaD4w > 0
+          ? `<span class="status-stamp is-hot">近 4 周财政抽水 ${escapeHtml(formatSignedDelta(tgaD4w, '$B', 1))}</span>`
+          : tgaD4w < 0
+            ? `<span class="status-stamp is-cool">近 4 周财政放水 ${escapeHtml(formatSignedDelta(tgaD4w, '$B', 1))}</span>`
+            : '<span class="status-stamp">近 4 周基本持平</span>')
+      : '<span class="status-stamp">待同步 TGA 日频数据</span>';
+
+    // Latest issuance bills share
+    const latestIss = issuanceMix.length > 0 ? issuanceMix[issuanceMix.length - 1] : null;
+    const billsShareStr = latestIss && isNum(latestIss.bills_share_pct)
+      ? formatValue(latestIss.bills_share_pct, '%', 1)
+      : 'N/A';
+
+    root.innerHTML =
+      '<div class="view-header">' +
+      '<div>' +
+      '<h2 class="view-title">联储・财政与流动性</h2>' +
+      '<p class="view-lead">美股与期权交易的核心分母面板：FOMC 政策工具箱、美联储净流动性、财政部 TGA / 发债久期结构、收益率曲线与金融条件。</p>' +
+      '</div>' +
+      '</div>' +
+
+      // 1. FOMC Anchor Bar + Policy Tools + Dot Plot
+      '<section class="editorial-section">' +
+      '<div class="section-bar">' +
+      '<h3 class="section-title">FOMC 政策锚与工具箱</h3>' +
+      '<span class="section-meta">' + escapeHtml(directives.source || fomc.source || 'Federal Reserve Official') + '</span>' +
+      '</div>' +
+      '<div class="fomc-anchor-band">' +
+      '<div class="fomc-policy-facts">' +
+      '<div class="fomc-rate-line">' +
+      '<span class="fomc-rate-big tabular">' + escapeHtml(targetRange) + '</span>' +
+      '<span class="status-stamp is-anchor">联邦基金目标区间</span>' +
+      '</div>' +
+      '<div class="fomc-facts-grid">' +
+      '<span><span class="fomc-fact-k">最新决议</span><span class="fomc-fact-v tabular">' + escapeHtml(fomc.latest_decision_date || fomc.decision_date || 'N/A') + '</span></span>' +
+      (fomc.latest_action ? '<span><span class="fomc-fact-k">决议动作</span><span class="fomc-fact-v">' + escapeHtml(fomc.latest_action) + '</span></span>' : '') +
+      '<span><span class="fomc-fact-k">下次 FOMC</span><span class="fomc-fact-v tabular tone-hot">' + escapeHtml(nextFomcCountdown) + '</span></span>' +
+      '</div>' +
+      readingGuideHTML('IORB（准备金余额利率）与 ON RRP 利率构成联邦基金利率走廊上下沿；QT 月度减持上限决定联储资产负债表被动收缩速度。') +
+      '</div>' +
+      '<div>' +
+      '<div class="kpi-ribbon-label" style="margin-bottom:4px">SEP 点阵图利率路径中位数</div>' +
+      '<div class="chart-host is-dotplot" id="chart-fomc-dotplot"></div>' +
+      '</div>' +
+      renderPolicyToolsStripHTML(tools, targetRange) +
+      '</div>' +
+      '</section>' +
+
+      // 2. Fed Net Liquidity Core Chart
+      '<section class="editorial-section">' +
+      '<div class="section-bar">' +
+      '<h3 class="section-title">美联储净流动性（美元水龙头）</h3>' +
+      '<div class="section-controls">' +
+      '<div class="segmented-control" id="netliq-mode-ctrl">' +
+      '<button type="button" class="seg-btn' + (state.netLiqMode === 'total' ? ' is-active' : '') + '" data-netliq="total">净流动性</button>' +
+      '<button type="button" class="seg-btn' + (state.netLiqMode === 'components' ? ' is-active' : '') + '" data-netliq="components">三项拆解</button>' +
+      '<button type="button" class="seg-btn' + (state.netLiqMode === 'overlay' ? ' is-active' : '') + '" data-netliq="overlay">叠加对比</button>' +
+      '</div>' +
+      '</div>' +
+      '</div>' +
+      '<div class="data-sheet">' +
+      readingGuideHTML('净流动性 = 联储总资产（WALCL）− 财政部一般账户（TGA）− 隔夜逆回购（ON RRP）。资产端扩表或 TGA / ON RRP 下降均客观转化为银行体系准备金扩张。') +
+      '<div class="kpi-ribbon">' +
+      kpiRibbonItem('净流动性 NET_LIQUIDITY', renderSeriesValue(netLiq), formatSeriesDelta(netLiq), inferSeriesTone(netLiq)) +
+      kpiRibbonItem('联储总资产 WALCL', renderSeriesValue(walcl), formatSeriesDelta(walcl), 'anchor') +
+      kpiRibbonItem('财政部账户 TGA', renderSeriesValue(tgaSer), formatSeriesDelta(tgaSer), 'warn') +
+      kpiRibbonItem('隔夜逆回购 ON RRP', renderSeriesValue(rrp), formatSeriesDelta(rrp), 'neutral') +
+      '</div>' +
+      '<div class="chart-legend" id="legend-netliq"></div>' +
+      '<div class="chart-host" id="chart-netliq"></div>' +
+      '<p class="sheet-footnote tabular">公式：' + escapeHtml(mkt.net_liquidity_formula || 'NET_LIQUIDITY = WALCL - WTREGEN (TGA) - RRPONTSYD (ON RRP)') + '</p>' +
+      '</div>' +
+      '</section>' +
+
+      // 3. Treasury Plumbing: TGA Daily + Issuance Mix + Key Auctions (NEW!)
+      '<section class="editorial-section">' +
+      '<div class="section-bar">' +
+      '<h3 class="section-title">财政部流动性管道与发债节奏</h3>' +
+      '<span class="section-meta">' + escapeHtml(plumbing.source || 'U.S. Treasury Fiscal Data') + '</span>' +
+      '</div>' +
+      '<div class="split-equal">' +
+      // Left: TGA Daily Balance
+      '<div class="data-sheet">' +
+      '<div class="sheet-header">' +
+      '<div class="sheet-title-group">' +
+      '<h4 class="sheet-title">财政部 TGA 账户每日水位</h4>' +
+      '<p class="sheet-subtitle tabular">最新交易日：' + escapeHtml((tgaDaily && tgaDaily.latest_date) || 'N/A') + '</p>' +
+      '</div>' +
+      tgaDirectionBadge +
+      '</div>' +
+      readingGuideHTML('TGA 账户上升 = 财政发债/收税从市场抽水；TGA 下降 = 财政支出向银行体系放水，日频变化领先周频联储资产表。') +
+      '<div class="kpi-ribbon">' +
+      kpiRibbonItem('TGA 最新余额', escapeHtml(tgaValStr), '', 'anchor') +
+      kpiRibbonItem('近 1 周净变动', tgaD1w !== null ? escapeHtml(formatSignedDelta(tgaD1w, '$B', 1)) : 'N/A', tgaD1w !== null ? (tgaD1w > 0 ? '抽水' : tgaD1w < 0 ? '放水' : '持平') : '', tgaD1w > 0 ? 'hot' : tgaD1w < 0 ? 'cool' : 'neutral') +
+      kpiRibbonItem('近 4 周净变动', tgaD4w !== null ? escapeHtml(formatSignedDelta(tgaD4w, '$B', 1)) : 'N/A', tgaD4w !== null ? (tgaD4w > 0 ? '抽水' : tgaD4w < 0 ? '放水' : '持平') : '', tgaD4w > 0 ? 'hot' : tgaD4w < 0 ? 'cool' : 'neutral') +
+      '</div>' +
+      '<div class="chart-host" id="chart-tga-daily"></div>' +
+      '</div>' +
+      // Right: Monthly Issuance Mix Stacked Bar
+      '<div class="data-sheet">' +
+      '<div class="sheet-header">' +
+      '<div class="sheet-title-group">' +
+      '<h4 class="sheet-title">月度发债久期结构与短债占比</h4>' +
+      '<p class="sheet-subtitle tabular">最新月份：' + escapeHtml((latestIss && latestIss.month) || 'N/A') + '</p>' +
+      '</div>' +
+      '<span class="status-stamp is-anchor tabular">短债占比 ' + escapeHtml(billsShareStr) + '</span>' +
+      '</div>' +
+      readingGuideHTML('短债（Bills）占比高 = 财政更多靠短期货币市场融资，客观上减轻中长端附息债（Notes/Bonds）供给与期限溢价压力。') +
+      '<div class="chart-legend">' +
+      '<span class="legend-toggle" style="cursor:default"><span class="legend-swatch" style="background:#1B365D"></span>短债 Bills ($B)</span>' +
+      '<span class="legend-toggle" style="cursor:default"><span class="legend-swatch" style="background:#8C6239"></span>中长债 Notes/Bonds ($B)</span>' +
+      '<span class="legend-toggle" style="cursor:default"><span class="legend-swatch" style="background:#1F6F54"></span>TIPS / FRN ($B)</span>' +
+      '<span class="legend-toggle" style="cursor:default"><span class="legend-swatch" style="background:#B83B28"></span>短债占比 Bills Share (右轴 %)</span>' +
+      '</div>' +
+      '<div class="chart-host" id="chart-issuance-mix"></div>' +
+      '</div>' +
+      '</div>' +
+
+      // Recent Key Coupon Auctions Compact Table
+      '<div class="data-sheet" style="margin-top:20px">' +
+      '<div class="sheet-header">' +
+      '<div class="sheet-title-group">' +
+      '<h4 class="sheet-title">近期关键中长债拍卖结果（2Y / 5Y / 10Y / 30Y）</h4>' +
+      '<p class="sheet-subtitle">投标倍数（Bid-to-Cover）越高表明一级市场买盘承接越充分；中标利率（High Yield）反映长端真实清算成本。</p>' +
+      '</div>' +
+      '</div>' +
+      renderAuctionsTableHTML(auctions) +
+      '</div>' +
+      '</section>' +
+
+      // 4. Treasury Yield Curve & Real Yield vs SP500
+      '<section class="editorial-section">' +
+      '<div class="section-bar">' +
+      '<h3 class="section-title">美债收益率曲线与实际利率定价</h3>' +
+      '<span class="section-meta">估值分母核心曲线</span>' +
+      '</div>' +
+      '<div class="split-equal">' +
+      // Left: Yield Curve Levels / Spreads
+      '<div class="data-sheet">' +
+      '<div class="sheet-header">' +
+      '<div class="sheet-title-group">' +
+      '<h4 class="sheet-title">' + (state.ratesMode === 'levels' ? '2Y vs 10Y 美债名义收益率' : '美债期限利差（10Y-2Y & 10Y-3M）') + '</h4>' +
+      '</div>' +
+      '<div class="segmented-control" id="rates-mode-ctrl">' +
+      '<button type="button" class="seg-btn' + (state.ratesMode === 'levels' ? ' is-active' : '') + '" data-rates="levels">利率水平</button>' +
+      '<button type="button" class="seg-btn' + (state.ratesMode === 'spreads' ? ' is-active' : '') + '" data-rates="spreads">期限利差</button>' +
+      '</div>' +
+      '</div>' +
+      readingGuideHTML('2Y 美债锚定市场对未来政策路径定价，10Y 锚定长期名义折现率；利差跌破 0.00% 虚线即进入倒挂区间。') +
+      '<div class="kpi-ribbon">' +
+      kpiRibbonItem('2Y 美债 DGS2', renderSeriesValue(dgs2), formatSeriesDelta(dgs2), 'anchor') +
+      kpiRibbonItem('10Y 美债 DGS10', renderSeriesValue(dgs10), formatSeriesDelta(dgs10), 'anchor') +
+      kpiRibbonItem('10Y-2Y 利差', renderSeriesValue(t10y2y), formatSeriesDelta(t10y2y), inferSeriesTone(t10y2y)) +
+      kpiRibbonItem('10Y-3M 利差', renderSeriesValue(t10y3m), formatSeriesDelta(t10y3m), inferSeriesTone(t10y3m)) +
+      '</div>' +
+      '<div class="chart-host" id="chart-rates"></div>' +
+      '</div>' +
+
+      // Right: 10Y TIPS Real Yield vs SP500 Dual Axis
+      '<div class="data-sheet">' +
+      '<div class="sheet-header">' +
+      '<div class="sheet-title-group">' +
+      '<h4 class="sheet-title">10Y TIPS 实际利率 vs 标普 500</h4>' +
+      '</div>' +
+      '<button type="button" class="btn-outline" id="btn-toggle-sp500">' +
+      (state.showSp500Overlay ? '隐藏 SP500 叠加' : '叠加 SP500 对比') +
+      '</button>' +
+      '</div>' +
+      readingGuideHTML('10Y TIPS 实际利率剔除了通胀预期，是长久期成长股估值的无风险真实贴现率；右轴叠加 SP500 便于观察估值分母与指数的背离。') +
+      '<div class="kpi-ribbon">' +
+      kpiRibbonItem('10Y TIPS 实际利率', renderSeriesValue(dfii10), formatSeriesDelta(dfii10), inferSeriesTone(dfii10)) +
+      kpiRibbonItem('S&P 500 指数', renderSeriesValue(sp500), formatSeriesDelta(sp500), 'anchor') +
+      '</div>' +
+      '<div class="chart-host" id="chart-real-sp500"></div>' +
+      '</div>' +
+      '</div>' +
+      '</section>' +
+
+      // 5. Financial Conditions & Risk Thermometer 4-Panel
+      '<section class="editorial-section">' +
+      '<div class="section-bar">' +
+      '<h3 class="section-title">金融条件与风险温度计</h3>' +
+      '<span class="section-meta">3Y / 5Y 历史分位尺标 · 悬停读取明细</span>' +
+      '</div>' +
+      '<div class="conditions-grid">' +
+      condKeys.map((cfg) => renderConditionCellHTML(cfg, getSeries('markets', cfg.key))).join('') +
+      '</div>' +
+      '</section>' +
+
+      // 6. Fed Official Directives / Regulatory & Legislation Feed (NEW!)
+      '<section class="editorial-section">' +
+      '<div class="section-bar">' +
+      '<h3 class="section-title">联储官方指令与监管 / 法案动态</h3>' +
+      '<div class="section-controls">' +
+      '<div class="segmented-control" id="directive-filter-ctrl">' +
+      renderDirectiveFilterButtons() +
+      '</div>' +
+      '</div>' +
+      '</div>' +
+      '<div class="data-sheet">' +
+      readingGuideHTML('汇总美联储货币政策声明、银行资本与监管规则调整（如 SLR / 巴塞尔协议）及流动性便利工具公告，直达官方原文。') +
+      '<div id="directives-feed-host">' +
+      renderDirectivesFeedHTML(directives.recent_releases) +
+      '</div>' +
+      '</div>' +
+      '</section>';
+
+    // Bind events & Draw Charts
+    bindMarketsInteractions(mkt, directives);
+    drawMarketsCharts(mkt, fomc, tgaDaily, issuanceMix, condKeys);
+  }
+
+  function renderPolicyToolsStripHTML(tools, targetRange) {
+    const items = [
+      { label: '联邦基金目标区间', val: tools.fed_funds_target || targetRange || 'N/A' },
+      { label: '准备金利率 IORB', val: isNum(tools.iorb_pct) ? formatValue(tools.iorb_pct, '%', 2) : 'N/A' },
+      { label: '隔夜逆回购利率 ON RRP', val: isNum(tools.on_rrp_rate_pct) ? formatValue(tools.on_rrp_rate_pct, '%', 2) : 'N/A' },
+      { label: 'QT 国债月减持上限', val: isNum(tools.qt_treasury_cap_b_usd) ? formatValue(tools.qt_treasury_cap_b_usd, '$B', 0) + '/月' : 'N/A' },
+      { label: 'QT MBS 月减持上限', val: isNum(tools.qt_mbs_cap_b_usd) ? formatValue(tools.qt_mbs_cap_b_usd, '$B', 0) + '/月' : 'N/A' }
+    ];
+    return (
+      '<div class="policy-tools-strip">' +
+      items.map((it) =>
+        '<div class="policy-tool-cell">' +
+        '<span class="policy-tool-label">' + escapeHtml(it.label) + '</span>' +
+        '<span class="policy-tool-val tabular' + (it.val === 'N/A' ? ' tone-neutral' : '') + '">' + escapeHtml(it.val) + '</span>' +
+        '</div>'
+      ).join('') +
+      (tools.note ? '<p class="policy-tool-note">' + escapeHtml(tools.note) + '</p>' : '') +
+      '</div>'
+    );
+  }
+
+  function renderAuctionsTableHTML(auctions) {
+    if (!Array.isArray(auctions) || auctions.length === 0) {
+      return '<div class="chart-empty"><div class="chart-empty-title">暂无近期中长债拍卖记录</div><div class="chart-empty-sub">合入财政部 Fiscal Data 拍卖序列后将自动展示 2Y / 5Y / 10Y / 30Y 投标倍数与中标利率。</div></div>';
+    }
+    const rows = auctions.map((a) => {
+      const btc = isNum(a.bid_to_cover) ? toNum(a.bid_to_cover) : null;
+      const btcTone = btc === null ? 'is-na' : (btc >= 2.5 ? 'is-cool' : btc < 2.25 ? 'is-hot' : 'is-neutral');
+      const term = a.security_term || a.security_type || '—';
+      const dateStr = a.issue_date || a.record_date || '—';
+      const offer = isNum(a.offering_b_usd) ? formatValue(a.offering_b_usd, '$B', 1) : (isNum(a.accepted_b_usd) ? formatValue(a.accepted_b_usd, '$B', 1) : 'N/A');
+      const hy = isNum(a.high_yield) ? formatValue(a.high_yield, '%', 3) : 'N/A';
+      return (
+        '<tr>' +
+        '<td class="tabular">' + escapeHtml(dateStr) + '</td>' +
+        '<td><strong>' + escapeHtml(term) + '</strong>' + (a.security_type ? ' <span class="metric-label-sub">' + escapeHtml(a.security_type) + '</span>' : '') + '</td>' +
+        '<td class="is-num tabular">' + escapeHtml(offer) + '</td>' +
+        '<td class="is-num tabular"><span class="heat-cell ' + btcTone + '">' + (btc !== null ? btc.toFixed(2) + 'x' : 'N/A') + '</span></td>' +
+        '<td class="is-num tabular"><strong>' + escapeHtml(hy) + '</strong></td>' +
+        '</tr>'
+      );
+    }).join('');
+
+    return (
+      '<div class="table-scroll">' +
+      '<table class="ledger-table">' +
+      '<thead><tr>' +
+      '<th>拍卖 / 发行日</th>' +
+      '<th>期限与券种</th>' +
+      '<th class="is-num">发行规模</th>' +
+      '<th class="is-num">投标倍数 Bid-to-Cover</th>' +
+      '<th class="is-num">中标利率 High Yield</th>' +
+      '</tr></thead>' +
+      '<tbody>' + rows + '</tbody>' +
+      '</table>' +
+      '</div>'
+    );
+  }
+
+  function renderConditionCellHTML(cfg, s) {
+    const tag = buildObjectiveTag(s);
+    const valStr = isSeriesAvailable(s) ? formatValue(s.latest.value, s.unit || '', inferDecimals(s)) : 'N/A';
+    const dStr = formatSeriesDelta(s);
+    return (
+      '<article class="condition-cell">' +
+      '<div class="broadsheet-col-head">' +
+      '<h4 class="broadsheet-col-title">' + escapeHtml(cfg.title) + '</h4>' +
+      '<span class="series-code">' + escapeHtml(cfg.key) + '</span>' +
+      '</div>' +
+      '<div class="metric-primary-row">' +
+      '<span class="metric-value-md tabular">' + escapeHtml(valStr) + '</span>' +
+      (dStr ? '<span class="metric-delta tabular tone-' + tag.tone + '">' + escapeHtml(dStr) + '</span>' : '') +
+      '</div>' +
+      '<span class="status-stamp is-' + tag.tone + '">' + escapeHtml(tag.text) + '</span>' +
+      '<div class="chart-host is-compact" id="spark-' + escapeHtml(cfg.key) + '"></div>' +
+      C.renderPercentileBarHTML(s && s.latest ? s.latest.percentile_5y : null, s && s.latest ? s.latest.percentile_3y : null, tag.tone) +
+      '</article>'
+    );
+  }
+
+  function renderDirectiveFilterButtons() {
+    const opts = [
+      { id: 'all', label: '全部' },
+      { id: 'policy', label: '货币政策' },
+      { id: 'regulation', label: '监管与法案' },
+      { id: 'liquidity', label: '流动性' }
+    ];
+    return opts.map((o) =>
+      '<button type="button" class="seg-btn' + (state.directiveFilter === o.id ? ' is-active' : '') + '" data-dir-filter="' + o.id + '">' + o.label + '</button>'
+    ).join('');
+  }
+
+  function mapDirectiveCategory(cat) {
+    const s = String(cat || '').toLowerCase();
+    if (s.includes('监管') || s.includes('法案') || s.includes('reg') || s.includes('supervis') || s.includes('rule') || s.includes('law')) {
+      return { key: 'regulation', label: '监管与法案', tone: 'warn' };
+    }
+    if (s.includes('流动') || s.includes('liquid') || s.includes('repo') || s.includes('btfp') || s.includes('facility') || s.includes('balance')) {
+      return { key: 'liquidity', label: '流动性', tone: 'cool' };
+    }
+    return { key: 'policy', label: cat || '货币政策', tone: 'anchor' };
+  }
+
+  function renderDirectivesFeedHTML(releases) {
+    if (!Array.isArray(releases) || releases.length === 0) {
+      return '<div class="chart-empty"><div class="chart-empty-title">暂无联储官方指令动态</div><div class="chart-empty-sub">合入 Federal Reserve 官方 RSS / 指令管线后将自动按分类呈现最新政策与监管原文。</div></div>';
+    }
+    const filtered = releases.filter((r) => {
+      if (state.directiveFilter === 'all') return true;
+      return mapDirectiveCategory(r.category).key === state.directiveFilter;
+    });
+    if (filtered.length === 0) {
+      return '<div class="chart-empty"><div class="chart-empty-title">当前分类下暂无条目</div><div class="chart-empty-sub">请切换至「全部」查看其它分类动态。</div></div>';
+    }
+    return (
+      '<div class="directives-list">' +
+      filtered.map((item) => {
+        const cat = mapDirectiveCategory(item.category);
+        const safeUrl = item.url && /^https?:\/\//i.test(item.url) ? item.url : null;
+        return (
+          '<article class="directive-item">' +
+          '<span class="directive-date tabular">' + escapeHtml(item.date || '—') + '</span>' +
+          '<span class="status-stamp is-' + cat.tone + '">' + escapeHtml(cat.label) + '</span>' +
+          '<div class="directive-body">' +
+          '<h5 class="directive-title">' +
+          (safeUrl
+            ? '<a href="' + escapeHtml(safeUrl) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(item.title || '官方公告') + '</a>'
+            : escapeHtml(item.title || '官方公告')) +
+          '</h5>' +
+          (item.summary ? '<p class="directive-summary">' + escapeHtml(item.summary) + '</p>' : '') +
+          '</div>' +
+          (safeUrl
+            ? '<a class="directive-ext" href="' + escapeHtml(safeUrl) + '" target="_blank" rel="noopener noreferrer">原文 ' + ICONS.extLink + '</a>'
+            : '<span class="metric-label-sub">—</span>') +
+          '</article>'
+        );
+      }).join('') +
+      '</div>'
+    );
+  }
+
+  function bindMarketsInteractions(mkt, directives) {
+    const netLiqCtrl = document.getElementById('netliq-mode-ctrl');
+    if (netLiqCtrl) {
+      netLiqCtrl.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-netliq]');
+        if (!btn) return;
+        state.netLiqMode = btn.dataset.netliq;
+        state.netLiqHidden.clear();
+        netLiqCtrl.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('is-active', b === btn));
+        drawNetLiquidityChart();
+      });
+    }
+
+    const ratesCtrl = document.getElementById('rates-mode-ctrl');
+    if (ratesCtrl) {
+      ratesCtrl.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-rates]');
+        if (!btn) return;
+        state.ratesMode = btn.dataset.rates;
+        renderCurrentRoute();
+      });
+    }
+
+    const spBtn = document.getElementById('btn-toggle-sp500');
+    if (spBtn) {
+      spBtn.addEventListener('click', () => {
+        state.showSp500Overlay = !state.showSp500Overlay;
+        spBtn.textContent = state.showSp500Overlay ? '隐藏 SP500 叠加' : '叠加 SP500 对比';
+        drawRealVsSp500Chart();
+      });
+    }
+
+    const dirCtrl = document.getElementById('directive-filter-ctrl');
+    if (dirCtrl) {
+      dirCtrl.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-dir-filter]');
+        if (!btn) return;
+        state.directiveFilter = btn.dataset.dirFilter;
+        dirCtrl.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('is-active', b === btn));
+        const host = document.getElementById('directives-feed-host');
+        if (host) host.innerHTML = renderDirectivesFeedHTML(directives.recent_releases);
+      });
+    }
+  }
+
+  function drawMarketsCharts(mkt, fomc, tgaDaily, issuanceMix, condKeys) {
+    // FOMC Dot Plot
+    const dotHost = document.getElementById('chart-fomc-dotplot');
+    if (dotHost) {
+      const sepPts = normalizeSepPoints(fomc);
+      C.renderDotPlotChart(dotHost, { points: sepPts });
+    }
+
+    drawNetLiquidityChart();
+
+    // TGA Daily Chart
+    const tgaHost = document.getElementById('chart-tga-daily');
+    if (tgaHost) {
+      const tgaHist = tgaDaily && Array.isArray(tgaDaily.history) ? tgaDaily.history : [];
+      C.renderLineChart(tgaHost, {
+        windowKey: state.timeWindow,
+        height: 235,
+        leftUnit: '$B',
+        leftDecimals: 0,
+        series: [{
+          key: 'TGA_DAILY',
+          name: '财政部 TGA 日频余额',
+          data: tgaHist,
+          color: C.COLORS.ochre,
+          area: true,
+          unit: '$B',
+          decimals: 1
+        }],
+        emptyTitle: 'TGA 日频序列暂不可用',
+        emptySub: '待 Treasury Fiscal Data 管线写入 treasury_plumbing.tga_daily.history。'
+      });
+    }
+
+    // Monthly Issuance Stacked Bar Chart
+    const issHost = document.getElementById('chart-issuance-mix');
+    if (issHost) {
+      C.renderStackedBarChart(issHost, {
+        data: issuanceMix,
+        height: 235,
+        emptyTitle: '月度发债结构暂不可用',
+        emptySub: '待 Treasury Fiscal Data 管线写入 issuance_mix_monthly。'
+      });
+    }
+
+    // Rates Chart
+    const ratesHost = document.getElementById('chart-rates');
+    if (ratesHost) {
+      if (state.ratesMode === 'levels') {
+        const d2 = getSeries('markets', 'DGS2');
+        const d10 = getSeries('markets', 'DGS10');
+        C.renderLineChart(ratesHost, {
+          windowKey: state.timeWindow,
+          height: 245,
+          leftUnit: '%',
+          leftDecimals: 2,
+          series: [
+            { key: 'DGS10', name: '10Y 美债 (DGS10)', data: d10 ? d10.history : [], color: C.COLORS.navy, unit: '%', decimals: 2 },
+            { key: 'DGS2', name: '2Y 美债 (DGS2)', data: d2 ? d2.history : [], color: C.COLORS.ochre, unit: '%', decimals: 2 }
+          ]
+        });
+      } else {
+        const s2 = getSeries('markets', 'T10Y2Y');
+        const s3m = getSeries('markets', 'T10Y3M');
+        C.renderLineChart(ratesHost, {
+          windowKey: state.timeWindow,
+          height: 245,
+          leftUnit: '%',
+          leftDecimals: 2,
+          shadeBelowZero: true,
+          thresholds: [{ value: 0, label: '0.00% 倒挂线', tone: 'hot' }],
+          series: [
+            { key: 'T10Y2Y', name: '10Y − 2Y 利差', data: s2 ? s2.history : [], color: C.COLORS.navy, unit: '%', decimals: 2 },
+            { key: 'T10Y3M', name: '10Y − 3M 利差', data: s3m ? s3m.history : [], color: C.COLORS.vermilion, dash: '4 3', unit: '%', decimals: 2 }
+          ]
+        });
+      }
+    }
+
+    drawRealVsSp500Chart();
+
+    // 4 Financial Condition Sparklines
+    condKeys.forEach((cfg) => {
+      const host = document.getElementById('spark-' + cfg.key);
+      const s = getSeries('markets', cfg.key);
+      if (host) {
+        C.renderSparkline(host, {
+          data: s ? s.history : [],
+          windowKey: state.timeWindow,
+          color: cfg.color,
+          name: cfg.title,
+          unit: s ? s.unit : '',
+          decimals: inferDecimals(s),
+          thresholds: s ? s.thresholds : []
+        });
+      }
+    });
+  }
+
+  function drawNetLiquidityChart() {
+    const host = document.getElementById('chart-netliq');
+    const legHost = document.getElementById('legend-netliq');
+    if (!host) return;
+
+    const netLiq = getSeries('markets', 'NET_LIQUIDITY');
+    const walcl = getSeries('markets', 'WALCL');
+    const tga = getSeries('markets', 'WTREGEN');
+    const rrp = getSeries('markets', 'RRPONTSYD');
+
+    let series = [];
+    if (state.netLiqMode === 'total') {
+      series = [
+        { key: 'NET_LIQUIDITY', name: '净流动性 NET_LIQUIDITY', data: netLiq ? netLiq.history : [], color: C.COLORS.navy, area: true, unit: (netLiq && netLiq.unit) || '$T', decimals: 2 }
+      ];
+    } else if (state.netLiqMode === 'components') {
+      series = [
+        { key: 'WALCL', name: '联储总资产 WALCL (左轴)', data: walcl ? walcl.history : [], color: C.COLORS.navy, axis: 'left', unit: (walcl && walcl.unit) || '$T', decimals: 2 },
+        { key: 'WTREGEN', name: '财政部账户 TGA (右轴)', data: tga ? tga.history : [], color: C.COLORS.ochre, axis: 'right', unit: (tga && tga.unit) || '$B', decimals: 0 },
+        { key: 'RRPONTSYD', name: '隔夜逆回购 ON RRP (右轴)', data: rrp ? rrp.history : [], color: C.COLORS.pine, axis: 'right', dash: '4 3', unit: (rrp && rrp.unit) || '$B', decimals: 0 }
+      ];
+    } else {
+      series = [
+        { key: 'NET_LIQUIDITY', name: '净流动性 (左轴)', data: netLiq ? netLiq.history : [], color: C.COLORS.navy, width: 2.3, axis: 'left', unit: (netLiq && netLiq.unit) || '$T', decimals: 2 },
+        { key: 'WALCL', name: '联储总资产 WALCL (左轴)', data: walcl ? walcl.history : [], color: C.COLORS.slate, dash: '5 3', axis: 'left', unit: (walcl && walcl.unit) || '$T', decimals: 2 },
+        { key: 'WTREGEN', name: 'TGA 余额 (右轴)', data: tga ? tga.history : [], color: C.COLORS.ochre, axis: 'right', unit: (tga && tga.unit) || '$B', decimals: 0 },
+        { key: 'RRPONTSYD', name: 'ON RRP (右轴)', data: rrp ? rrp.history : [], color: C.COLORS.pine, axis: 'right', unit: (rrp && rrp.unit) || '$B', decimals: 0 }
+      ];
+    }
+
+    if (legHost) {
+      legHost.innerHTML = series.map((s) =>
+        '<button type="button" class="legend-toggle' + (state.netLiqHidden.has(s.key) ? ' is-hidden' : '') + '" data-toggle-key="' + s.key + '">' +
+        '<span class="legend-swatch' + (s.dash ? ' is-dashed' : '') + '" style="background:' + s.color + ';color:' + s.color + '"></span>' +
+        escapeHtml(s.name) +
+        '</button>'
+      ).join('');
+      legHost.onclick = (e) => {
+        const btn = e.target.closest('[data-toggle-key]');
+        if (!btn) return;
+        const k = btn.dataset.toggleKey;
+        if (state.netLiqHidden.has(k)) state.netLiqHidden.delete(k);
+        else state.netLiqHidden.add(k);
+        drawNetLiquidityChart();
+      };
+    }
+
+    C.renderLineChart(host, {
+      windowKey: state.timeWindow,
+      height: 270,
+      hiddenKeys: state.netLiqHidden,
+      series
+    });
+  }
+
+  function drawRealVsSp500Chart() {
+    const host = document.getElementById('chart-real-sp500');
+    if (!host) return;
+    const dfii10 = getSeries('markets', 'DFII10');
+    const sp500 = getSeries('markets', 'SP500');
+    const series = [
+      { key: 'DFII10', name: '10Y TIPS 实际利率 (左轴)', data: dfii10 ? dfii10.history : [], color: C.COLORS.vermilion, axis: 'left', unit: '%', decimals: 2 }
+    ];
+    if (state.showSp500Overlay) {
+      series.push({
+        key: 'SP500',
+        name: 'S&P 500 (右轴)',
+        data: sp500 ? sp500.history : [],
+        color: C.COLORS.navy,
+        axis: 'right',
+        unit: '',
+        decimals: 0
+      });
+    }
+    C.renderLineChart(host, {
+      windowKey: state.timeWindow,
+      height: 245,
+      leftUnit: '%',
+      leftDecimals: 2,
+      rightUnit: '',
+      rightDecimals: 0,
+      series
+    });
+  }
+
+  function normalizeSepPoints(fomc) {
+    const raw = fomc.sep || fomc.dot_plot || fomc.projections || [];
+    if (Array.isArray(raw) && raw.length > 0) {
+      return raw.map((p, idx) => ({
+        horizon: String(p.horizon || p.year || p.label || ('Y' + (idx + 1))),
+        median: isNum(p.median) ? toNum(p.median) : (isNum(p.value) ? toNum(p.value) : null),
+        prior_median: isNum(p.prior_median) ? toNum(p.prior_median) : (isNum(p.previous) ? toNum(p.previous) : null),
+        isCurrent: Boolean(p.is_current || idx === 0)
+      })).filter((p) => isNum(p.median));
+    }
+    return [];
+  }
+
+  function kpiRibbonItem(label, valHtml, subText, tone) {
+    return (
+      '<div class="kpi-ribbon-item">' +
+      '<span class="kpi-ribbon-label">' + escapeHtml(label) + '</span>' +
+      '<span class="kpi-ribbon-val tabular">' + valHtml + '</span>' +
+      (subText ? '<span class="kpi-ribbon-sub tabular tone-' + (tone || 'neutral') + '">' + escapeHtml(subText) + '</span>' : '') +
+      '</div>'
+    );
+  }
+
+  // =========================================================================
+  // VIEW 3: Inflation Transmission Chain (#inflation)
+  // =========================================================================
+
+  function renderInflationView(root) {
+    const inf = state.data.inflation || {};
+    const ppi = getSeries('inflation', 'PPI_YOY');
+    const cpi = getSeries('inflation', 'CPI_YOY');
+    const coreCpi = getSeries('inflation', 'CPI_CORE_YOY');
+    const corePce = getSeries('inflation', 'PCE_CORE_YOY');
+    const t5y = getSeries('inflation', 'T5YIFR');
+    const medCpi = getSeries('inflation', 'MEDIAN_CPI');
+    const trimPce = getSeries('inflation', 'TRIMMED_PCE');
+
+    const metricLabels = { yoy: 'YoY 同比', mom: 'MoM 环比', ann_3m: '3M 年化动量' };
+
+    root.innerHTML =
+      '<div class="view-header">' +
+      '<div>' +
+      '<h2 class="view-title">通胀传导链</h2>' +
+      '<p class="view-lead">追踪上游生产端（PPI）→ 居民端（CPI）→ 联储目标锚（核心 PCE）→ 市场远期预期（5Y5Y）的完整传导斜率与粘性结构。</p>' +
+      '</div>' +
+      '<div class="view-header-actions">' +
+      '<span class="nav-controls-label">动量口径</span>' +
+      '<div class="segmented-control" id="inf-metric-ctrl">' +
+      Object.entries(metricLabels).map(([k, lbl]) =>
+        '<button type="button" class="seg-btn' + (state.inflationMetric === k ? ' is-active' : '') + '" data-inf-metric="' + k + '">' + lbl + '</button>'
+      ).join('') +
+      '</div>' +
+      '</div>' +
+      '</div>' +
+
+      // Main Multi-Series Transmission Chart
+      '<section class="editorial-section">' +
+      '<div class="section-bar">' +
+      '<h3 class="section-title">上游 → 居民 → 联储锚 → 市场预期联动总图</h3>' +
+      '<span class="section-meta">2.0% 联储长期目标基准线 · 点击图例独立开关序列</span>' +
+      '</div>' +
+      '<div class="data-sheet">' +
+      readingGuideHTML('PPI 领先反映上游成本压力，核心 PCE 是美联储 2.0% 目标官方锚；切换「3M 年化动量」可比同比更早捕捉近期通胀加速或二次回落拐点。') +
+      '<div class="kpi-ribbon">' +
+      kpiRibbonItem('上游 PPI 同比', renderSeriesValue(ppi), formatSeriesDelta(ppi), inferSeriesTone(ppi)) +
+      kpiRibbonItem('总体 CPI 同比', renderSeriesValue(cpi), formatSeriesDelta(cpi), inferSeriesTone(cpi)) +
+      kpiRibbonItem('核心 CPI 同比', renderSeriesValue(coreCpi), formatSeriesDelta(coreCpi), inferSeriesTone(coreCpi)) +
+      kpiRibbonItem('核心 PCE 同比', renderSeriesValue(corePce), formatSeriesDelta(corePce), inferSeriesTone(corePce)) +
+      kpiRibbonItem('5Y5Y 远期预期', renderSeriesValue(t5y), formatSeriesDelta(t5y), inferSeriesTone(t5y)) +
+      '</div>' +
+      '<div class="chart-legend" id="legend-inflation"></div>' +
+      '<div class="chart-host" id="chart-inflation-main"></div>' +
+      '</div>' +
+      '</section>' +
+
+      // Sticky Inflation Panel (Median CPI & Trimmed Mean PCE)
+      '<section class="editorial-section">' +
+      '<div class="section-bar">' +
+      '<h3 class="section-title">粘性通胀监测面板</h3>' +
+      '<span class="section-meta">剔除极端波动项后的底层趋势</span>' +
+      '</div>' +
+      '<div class="split-equal">' +
+      renderStickyCardHTML('中位数 CPI（克利夫兰联储）', 'MEDIAN_CPI', medCpi, '剔除单月极端涨跌项后的中位数分布，对服务业粘性通胀尤为敏感。') +
+      renderStickyCardHTML('截尾均值 PCE（达拉斯联储）', 'TRIMMED_PCE', trimPce, '截去上下尾部极端分项后的 PCE 读数，反映广谱通胀中枢位置。') +
+      '</div>' +
+      '</section>' +
+
+      // Hierarchical Breakdown Table (CPI / PCE / PPI)
+      '<section class="editorial-section">' +
+      '<div class="section-bar">' +
+      '<h3 class="section-title">分项层级拆解表</h3>' +
+      '<div class="section-controls">' +
+      '<div class="segmented-control" id="bd-tab-ctrl">' +
+      '<button type="button" class="seg-btn' + (state.breakdownTab === 'cpi' ? ' is-active' : '') + '" data-bd="cpi">CPI 分项</button>' +
+      '<button type="button" class="seg-btn' + (state.breakdownTab === 'pce' ? ' is-active' : '') + '" data-bd="pce">PCE 分项</button>' +
+      '<button type="button" class="seg-btn' + (state.breakdownTab === 'ppi' ? ' is-active' : '') + '" data-bd="ppi">PPI 分项</button>' +
+      '</div>' +
+      '<button type="button" class="btn-outline" id="btn-expand-all-bd">展开全部层级</button>' +
+      '</div>' +
+      '</div>' +
+      '<div class="data-sheet">' +
+      readingGuideHTML('点击带箭头的父级分项展开下属子项（如住房、核心商品与核心服务），数值严格按正负与热度规则自动着色，不预设任何硬编码缺值标记。') +
+      '<div id="inflation-breakdown-host">' +
+      renderBreakdownTreeHTML(inf[state.breakdownTab + '_breakdown'], state.breakdownTab) +
+      '</div>' +
+      '</div>' +
+      '</section>';
+
+    bindInflationInteractions(inf);
+    drawInflationCharts(medCpi, trimPce);
+  }
+
+  function renderStickyCardHTML(title, key, s, guide) {
+    const avail = isSeriesAvailable(s);
+    const tag = buildObjectiveTag(s);
+    return (
+      '<div class="data-sheet">' +
+      '<div class="sheet-header">' +
+      '<div class="sheet-title-group">' +
+      '<h4 class="sheet-title">' + escapeHtml(title) + '</h4>' +
+      '<p class="sheet-subtitle">' + escapeHtml(guide) + '</p>' +
+      '</div>' +
+      '<span class="status-stamp is-' + tag.tone + '">' + escapeHtml(tag.text) + '</span>' +
+      '</div>' +
+      '<div class="metric-primary-row">' +
+      '<span class="metric-value-lg tabular">' + (avail ? escapeHtml(formatValue(s.latest.value, s.unit || '%', 2)) : '<span class="tone-neutral">N/A</span>') + '</span>' +
+      (avail && formatSeriesDelta(s) ? '<span class="metric-delta tabular tone-' + tag.tone + '">' + escapeHtml(formatSeriesDelta(s)) + '</span>' : '') +
+      '</div>' +
+      '<div class="chart-host is-compact" id="spark-sticky-' + key + '"></div>' +
+      C.renderPercentileBarHTML(s && s.latest ? s.latest.percentile_5y : null, s && s.latest ? s.latest.percentile_3y : null, tag.tone) +
+      '</div>'
+    );
+  }
+
+  function pickInflationHistory(s, mode) {
+    if (!s) return [];
+    if (mode === 'mom') return Array.isArray(s.history_mom) ? s.history_mom : [];
+    if (mode === 'ann_3m') return Array.isArray(s.history_3m_ann) ? s.history_3m_ann : [];
+    return Array.isArray(s.history) ? s.history : [];
+  }
+
+  function drawInflationCharts(medCpi, trimPce) {
+    const mainHost = document.getElementById('chart-inflation-main');
+    const legHost = document.getElementById('legend-inflation');
+    const mode = state.inflationMetric;
+
+    const defs = [
+      { key: 'PPI_YOY', name: 'PPI 生产端', color: C.COLORS.slate, dash: '4 3' },
+      { key: 'CPI_YOY', name: '总体 CPI', color: C.COLORS.ochre },
+      { key: 'CPI_CORE_YOY', name: '核心 CPI', color: C.COLORS.vermilion, width: 2.2 },
+      { key: 'PCE_CORE_YOY', name: '核心 PCE (联储锚)', color: C.COLORS.navy, width: 2.4 },
+      { key: 'T5YIFR', name: '5Y5Y 远期预期', color: C.COLORS.pine, dash: '2 2' }
+    ];
+
+    const series = defs.map((d) => {
+      const s = getSeries('inflation', d.key);
+      // T5YIFR is always an annualized market expectation level, show on YoY & 3M Ann views
+      const data = d.key === 'T5YIFR'
+        ? (mode === 'mom' ? [] : (s && Array.isArray(s.history) ? s.history : []))
+        : pickInflationHistory(s, mode);
+      return {
+        ...d,
+        data,
+        unit: '%',
+        decimals: mode === 'mom' ? 2 : 1
+      };
+    });
+
+    if (legHost) {
+      legHost.innerHTML = series.map((s) => {
+        const noData = s.data.length === 0;
+        const hidden = state.inflationHidden.has(s.key) || noData;
+        return (
+          '<button type="button" class="legend-toggle' + (hidden ? ' is-hidden' : '') + '" data-inf-toggle="' + s.key + '"' + (noData ? ' disabled title="该口径暂无历史序列"' : '') + '>' +
+          '<span class="legend-swatch' + (s.dash ? ' is-dashed' : '') + '" style="background:' + s.color + ';color:' + s.color + '"></span>' +
+          escapeHtml(s.name) + (noData ? ' (N/A)' : '') +
+          '</button>'
+        );
+      }).join('');
+
+      legHost.onclick = (e) => {
+        const btn = e.target.closest('[data-inf-toggle]');
+        if (!btn || btn.disabled) return;
+        const k = btn.dataset.infToggle;
+        if (state.inflationHidden.has(k)) state.inflationHidden.delete(k);
+        else state.inflationHidden.add(k);
+        drawInflationCharts(medCpi, trimPce);
+      };
+    }
+
+    if (mainHost) {
+      const thresholds = mode === 'mom'
+        ? [{ value: 0.17, label: '0.17% (对应 2% 年化)', tone: 'anchor' }]
+        : [{ value: 2.0, label: '2.0% 联储通胀目标', tone: 'hot' }];
+      C.renderLineChart(mainHost, {
+        windowKey: state.timeWindow,
+        height: 280,
+        leftUnit: '%',
+        leftDecimals: mode === 'mom' ? 2 : 1,
+        thresholds,
+        hiddenKeys: state.inflationHidden,
+        series,
+        emptyTitle: '当前口径暂无历史序列',
+        emptySub: '部分序列在环比 / 3M 年化口径下暂未提供历史点位，可切回「YoY 同比」查看完整曲线。'
+      });
+    }
+
+    // Sticky sparklines
+    [['MEDIAN_CPI', medCpi, C.COLORS.vermilion], ['TRIMMED_PCE', trimPce, C.COLORS.navy]].forEach(([k, s, col]) => {
+      const el = document.getElementById('spark-sticky-' + k);
+      if (el) {
+        C.renderSparkline(el, {
+          data: s ? s.history : [],
+          windowKey: state.timeWindow,
+          color: col,
+          name: (s && s.name) || k,
+          unit: '%',
+          decimals: 2,
+          thresholds: [{ value: 2.0, tone: 'hot' }]
+        });
+      }
+    });
+  }
+
+  function normalizeBreakdownTree(raw) {
+    if (!raw) return [];
+    const list = Array.isArray(raw) ? raw : (raw.items || raw.rows || raw.components || []);
+    if (!Array.isArray(list)) return [];
+    return list.map((item, idx) => normalizeTreeNode(item, 'n-' + idx));
+  }
+
+  function normalizeTreeNode(item, fallbackId) {
+    const id = String(item.id || item.series_id || item.seriesId || fallbackId);
+    const mom = isNum(item.mom) ? toNum(item.mom) : (isNum(item.value) ? toNum(item.value) : null);
+    const yoy = isNum(item.yoy) ? toNum(item.yoy) : null;
+    const weight = isNum(item.weight) ? toNum(item.weight) : (isNum(item.weight_pct) ? toNum(item.weight_pct) : null);
+    const children = Array.isArray(item.children)
+      ? item.children.map((ch, i) => normalizeTreeNode(ch, id + '-' + i))
+      : [];
+    return {
+      id,
+      label: item.label || item.name || id,
+      code: item.series_id || item.seriesId || '',
+      weight,
+      mom,
+      yoy,
+      note: item.note || '',
+      children
+    };
+  }
+
+  function renderBreakdownTreeHTML(raw, tabKey) {
+    const nodes = normalizeBreakdownTree(raw);
+    if (nodes.length === 0) {
+      return '<div class="chart-empty"><div class="chart-empty-title">暂无 ' + escapeHtml(tabKey.toUpperCase()) + ' 分项拆解数据</div><div class="chart-empty-sub">合入 Schema v2 inflation.json 后自动渲染父子分项权重与涨跌热度。</div></div>';
+    }
+
+    const hasWeight = nodes.some((n) => n.weight !== null || n.children.some((c) => c.weight !== null));
+    const rows = [];
+
+    function pushNode(node, depth) {
+      const hasKids = node.children.length > 0;
+      const expanded = state.expandedNodes.has(tabKey + ':' + node.id);
+      const rowCls = hasKids ? 'tree-row-parent' : (depth === 1 ? 'tree-row-child' : depth >= 2 ? 'tree-row-depth-2' : '');
+
+      const momCell = renderHeatCell(node.mom, '%', 0.3, 0.0);
+      const yoyCell = renderHeatCell(node.yoy, '%', 3.0, 2.0);
+
+      rows.push(
+        '<tr class="' + rowCls + '">' +
+        '<td>' +
+        (hasKids
+          ? '<button type="button" class="tree-toggle-btn" data-tree-id="' + escapeHtml(tabKey + ':' + node.id) + '" aria-expanded="' + (expanded ? 'true' : 'false') + '">' +
+            ICONS.caret + '<span>' + escapeHtml(node.label) + '</span></button>'
+          : '<span class="tree-leaf-dot"></span><span>' + escapeHtml(node.label) + '</span>') +
+        (node.code ? '<span class="series-code">' + escapeHtml(node.code) + '</span>' : '') +
+        '</td>' +
+        (hasWeight ? '<td class="is-num tabular">' + (node.weight !== null ? node.weight.toFixed(1) + '%' : '—') + '</td>' : '') +
+        '<td class="is-num tabular">' + momCell + '</td>' +
+        '<td class="is-num tabular">' + yoyCell + '</td>' +
+        '<td class="metric-label-sub">' + escapeHtml(node.note || '—') + '</td>' +
+        '</tr>'
+      );
+
+      if (hasKids && expanded) {
+        node.children.forEach((ch) => pushNode(ch, depth + 1));
+      }
+    }
+
+    nodes.forEach((n) => pushNode(n, 0));
+
+    return (
+      '<div class="table-scroll">' +
+      '<table class="ledger-table">' +
+      '<thead><tr>' +
+      '<th>分项名称</th>' +
+      (hasWeight ? '<th class="is-num">权重</th>' : '') +
+      '<th class="is-num">环比 MoM</th>' +
+      '<th class="is-num">同比 YoY</th>' +
+      '<th>结构说明</th>' +
+      '</tr></thead>' +
+      '<tbody>' + rows.join('') + '</tbody>' +
+      '</table>' +
+      '</div>'
+    );
+  }
+
+  function renderHeatCell(val, unit, hotTh, coolTh) {
+    if (!isNum(val)) return '<span class="heat-cell is-na">N/A</span>';
+    const n = toNum(val);
+    const cls = n >= hotTh ? 'is-hot' : n <= coolTh ? 'is-cool' : 'is-neutral';
+    const sign = n > 0 ? '+' : '';
+    return '<span class="heat-cell ' + cls + '">' + sign + n.toFixed(1) + (unit || '') + '</span>';
+  }
+
+  function bindInflationInteractions(inf) {
+    const metricCtrl = document.getElementById('inf-metric-ctrl');
+    if (metricCtrl) {
+      metricCtrl.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-inf-metric]');
+        if (!btn) return;
+        state.inflationMetric = btn.dataset.infMetric;
+        metricCtrl.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('is-active', b === btn));
+        drawInflationCharts(getSeries('inflation', 'MEDIAN_CPI'), getSeries('inflation', 'TRIMMED_PCE'));
+      });
+    }
+
+    const bdCtrl = document.getElementById('bd-tab-ctrl');
+    const bdHost = document.getElementById('inflation-breakdown-host');
+    if (bdCtrl && bdHost) {
+      bdCtrl.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-bd]');
+        if (!btn) return;
+        state.breakdownTab = btn.dataset.bd;
+        bdCtrl.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('is-active', b === btn));
+        bdHost.innerHTML = renderBreakdownTreeHTML(inf[state.breakdownTab + '_breakdown'], state.breakdownTab);
+      });
+
+      bdHost.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-tree-id]');
+        if (!btn) return;
+        const tid = btn.dataset.treeId;
+        if (state.expandedNodes.has(tid)) state.expandedNodes.delete(tid);
+        else state.expandedNodes.add(tid);
+        bdHost.innerHTML = renderBreakdownTreeHTML(inf[state.breakdownTab + '_breakdown'], state.breakdownTab);
+      });
+    }
+
+    const expandAllBtn = document.getElementById('btn-expand-all-bd');
+    if (expandAllBtn && bdHost) {
+      expandAllBtn.addEventListener('click', () => {
+        const nodes = normalizeBreakdownTree(inf[state.breakdownTab + '_breakdown']);
+        const parentIds = [];
+        const walk = (n) => {
+          if (n.children.length > 0) {
+            parentIds.push(state.breakdownTab + ':' + n.id);
+            n.children.forEach(walk);
+          }
+        };
+        nodes.forEach(walk);
+        const allOpen = parentIds.length > 0 && parentIds.every((id) => state.expandedNodes.has(id));
+        if (allOpen) {
+          parentIds.forEach((id) => state.expandedNodes.delete(id));
+          expandAllBtn.textContent = '展开全部层级';
+        } else {
+          parentIds.forEach((id) => state.expandedNodes.add(id));
+          expandAllBtn.textContent = '收起全部层级';
+        }
+        bdHost.innerHTML = renderBreakdownTreeHTML(inf[state.breakdownTab + '_breakdown'], state.breakdownTab);
+      });
+    }
+  }
+
+  // =========================================================================
+  // VIEW 4: Labor & Wages (#labor)
+  // =========================================================================
+
+  function renderLaborView(root) {
+    const lab = state.data.labor || {};
+    const icsa = getSeries('labor', 'ICSA');
+    const jolts = getSeries('labor', 'JTSJOL');
+    const nfp = getSeries('labor', 'NFP_PAYROLLS');
+    const unrate = getSeries('labor', 'UNRATE');
+    const ahe = getSeries('labor', 'AHE_YOY');
+    const sahm = getSeries('labor', 'SAHMREALTIME');
+    const eci = getSeries('labor', 'ECI_YOY');
+
+    const sahmVal = isSeriesAvailable(sahm) ? toNum(sahm.latest.value) : null;
+    const sahmBadge = sahmVal === null
+      ? '<span class="status-stamp">待同步萨姆规则序列</span>'
+      : sahmVal >= 0.5
+        ? '<span class="status-stamp is-hot">触及 0.50% 历史衰退预警线</span>'
+        : `<span class="status-stamp is-cool">低于 0.50% 预警线 (${formatSignedDelta(sahmVal - 0.5, 'pp', 2)})</span>`;
+
+    root.innerHTML =
+      '<div class="view-header">' +
+      '<div>' +
+      '<h2 class="view-title">就业与工资</h2>' +
+      '<p class="view-lead">遵循「周度高频领先（初请）→ 月度同步（非农/失业率/时薪）→ 萨姆规则衰退红线」监测顺序；滞后季度 ECI 默认收于次级深度区。</p>' +
+      '</div>' +
+      '</div>' +
+
+      // Top 4-Col Broadsheet Strip
+      '<section class="editorial-section">' +
+      '<div class="broadsheet-4col">' +
+      renderLaborKpiCol('周度初请失业金 ICSA', '高频领先拐点', icsa) +
+      renderLaborKpiCol('JOLTS 职位空缺', '劳动力需求热度', jolts) +
+      renderLaborKpiCol('非农新增就业 NFP', '月度同步核心', nfp) +
+      renderLaborKpiCol('失业率 & 时薪同比', 'UNRATE / AHE YoY', unrate, ahe) +
+      '</div>' +
+      '</section>' +
+
+      // Leading Signals Pair (ICSA + JOLTS)
+      '<section class="editorial-section">' +
+      '<div class="section-bar">' +
+      '<h3 class="section-title">领先指标：高频裁员与企业招聘需求</h3>' +
+      '<span class="section-meta">领先非农与失业率拐点</span>' +
+      '</div>' +
+      '<div class="split-equal">' +
+      '<div class="data-sheet">' +
+      '<h4 class="sheet-title">周度初请失业金人数（ICSA）</h4>' +
+      readingGuideHTML('每周四发布，是劳动力市场边际恶化最快的高频信号；持续抬升往往先于月度失业率跳升。') +
+      '<div class="chart-host" id="chart-labor-icsa"></div>' +
+      '</div>' +
+      '<div class="data-sheet">' +
+      '<h4 class="sheet-title">JOLTS 职位空缺数（JTSJOL）</h4>' +
+      readingGuideHTML('衡量企业用工需求松紧；空缺回落先压缩岗位冗余，随后才向实际裁员与工资增速传导。') +
+      '<div class="chart-host" id="chart-labor-jolts"></div>' +
+      '</div>' +
+      '</div>' +
+      '</section>' +
+
+      // Coincident NFP/UNRATE/AHE + Sahm Rule Dedicated Chart
+      '<section class="editorial-section">' +
+      '<div class="section-bar">' +
+      '<h3 class="section-title">同步读数与萨姆规则预警线</h3>' +
+      '<span class="section-meta">核心月度就业与衰退阈值对照</span>' +
+      '</div>' +
+      '<div class="split-equal">' +
+      '<div class="data-sheet">' +
+      '<div class="sheet-header">' +
+      '<h4 class="sheet-title">月度就业与工资主序列</h4>' +
+      '<div class="segmented-control" id="labor-tab-ctrl">' +
+      '<button type="button" class="seg-btn' + (state.laborChartTab === 'nfp' ? ' is-active' : '') + '" data-lab-tab="nfp">非农新增</button>' +
+      '<button type="button" class="seg-btn' + (state.laborChartTab === 'unrate' ? ' is-active' : '') + '" data-lab-tab="unrate">失业率</button>' +
+      '<button type="button" class="seg-btn' + (state.laborChartTab === 'ahe' ? ' is-active' : '') + '" data-lab-tab="ahe">时薪同比</button>' +
+      '</div>' +
+      '</div>' +
+      readingGuideHTML('非农新增与失业率共同决定就业端是否软着陆，平均时薪同比（AHE）直接牵动核心服务通胀粘性。') +
+      '<div class="chart-host" id="chart-labor-main"></div>' +
+      '</div>' +
+      '<div class="data-sheet">' +
+      '<div class="sheet-header">' +
+      '<h4 class="sheet-title">萨姆规则实时衰退指标（SAHMREALTIME）</h4>' +
+      sahmBadge +
+      '</div>' +
+      readingGuideHTML('当失业率 3 个月移动均值较过去 12 个月低点抬升 ≥ 0.50 个百分点时，历史上均对应美国经济衰退起点。') +
+      '<div class="chart-host" id="chart-labor-sahm"></div>' +
+      '</div>' +
+      '</div>' +
+      '</section>' +
+
+      // Secondary Collapsible Depth Zone: Quarterly ECI (Collapsed by default!)
+      '<details class="secondary-depth">' +
+      '<summary>' +
+      '<div class="depth-summary-left">' +
+      '<span class="depth-title">季度雇佣成本指数（ECI）深度明细</span>' +
+      '<span class="depth-tag">季度滞后项 · 默认折叠降权</span>' +
+      '<span class="metric-label-sub tabular">最新同比：' + (isSeriesAvailable(eci) ? formatValue(eci.latest.value, '%', 1) : 'N/A') + '</span>' +
+      '</div>' +
+      '<span class="depth-summary-right">展开查看 ' + ICONS.chevronDown + '</span>' +
+      '</summary>' +
+      '<div class="secondary-depth-body">' +
+      readingGuideHTML('ECI 按季度发布且覆盖福利与固定岗位结构，较月度时薪更能排除行业结构变动噪音，是联储评估工资—通胀螺旋的滞后确认指标。') +
+      '<div class="chart-host" id="chart-labor-eci"></div>' +
+      renderEciDetailTableHTML(lab.eci_detail) +
+      '</div>' +
+      '</details>';
+
+    // Bind & Draw
+    const labCtrl = document.getElementById('labor-tab-ctrl');
+    if (labCtrl) {
+      labCtrl.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-lab-tab]');
+        if (!btn) return;
+        state.laborChartTab = btn.dataset.labTab;
+        labCtrl.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('is-active', b === btn));
+        drawLaborMainChart(nfp, unrate, ahe);
+      });
+    }
+
+    C.renderLineChart(document.getElementById('chart-labor-icsa'), {
+      windowKey: state.timeWindow,
+      height: 235,
+      series: [{ key: 'ICSA', name: '初请失业金 ICSA', data: icsa ? icsa.history : [], color: C.COLORS.navy, area: true, unit: (icsa && icsa.unit) || 'K', decimals: 0 }],
+      thresholds: icsa && Array.isArray(icsa.thresholds) ? icsa.thresholds : []
+    });
+
+    C.renderLineChart(document.getElementById('chart-labor-jolts'), {
+      windowKey: state.timeWindow,
+      height: 235,
+      series: [{ key: 'JTSJOL', name: 'JOLTS 职位空缺', data: jolts ? jolts.history : [], color: C.COLORS.ochre, area: true, unit: (jolts && jolts.unit) || 'K', decimals: 0 }]
+    });
+
+    drawLaborMainChart(nfp, unrate, ahe);
+
+    C.renderLineChart(document.getElementById('chart-labor-sahm'), {
+      windowKey: state.timeWindow,
+      height: 235,
+      leftUnit: '%',
+      leftDecimals: 2,
+      includeZero: true,
+      thresholds: [{ value: 0.50, label: '0.50% 萨姆衰退预警红线', tone: 'hot' }],
+      series: [{ key: 'SAHMREALTIME', name: '萨姆规则指标', data: sahm ? sahm.history : [], color: C.COLORS.vermilion, area: true, unit: '%', decimals: 2 }]
+    });
+
+    // Draw ECI chart when details opened (and once initially)
+    const eciDetails = root.querySelector('.secondary-depth');
+    const drawEci = () => {
+      const eciHost = document.getElementById('chart-labor-eci');
+      if (eciHost) {
+        C.renderLineChart(eciHost, {
+          windowKey: state.timeWindow,
+          height: 210,
+          leftUnit: '%',
+          leftDecimals: 1,
+          series: [{ key: 'ECI_YOY', name: 'ECI 雇佣成本同比', data: eci ? eci.history : [], color: C.COLORS.navy, unit: '%', decimals: 1 }]
+        });
+      }
+    };
+    if (eciDetails) {
+      eciDetails.addEventListener('toggle', () => {
+        if (eciDetails.open) drawEci();
+      });
+    }
+  }
+
+  function renderLaborKpiCol(title, sub, s, extraS) {
+    const tag = buildObjectiveTag(s);
+    const valStr = isSeriesAvailable(s) ? formatValue(s.latest.value, s.unit || '', inferDecimals(s)) : 'N/A';
+    const dStr = formatSeriesDelta(s);
+    const extraHtml = extraS
+      ? '<div class="sub-metrics"><div class="sub-metric-row"><span class="sub-metric-k">平均时薪同比 AHE</span><span class="sub-metric-v tabular">' + renderSeriesValue(extraS) + '</span></div></div>'
+      : '<div class="sub-metrics"><div class="sub-metric-row"><span class="sub-metric-k">最新观测期</span><span class="sub-metric-v tabular">' + escapeHtml((s && s.latest && s.latest.date) || '—') + '</span></div></div>';
+
+    return (
+      '<article class="broadsheet-col">' +
+      '<h4 class="broadsheet-col-title">' + escapeHtml(title) + '</h4>' +
+      '<div class="metric-label-sub">' + escapeHtml(sub) + '</div>' +
+      '<div class="metric-primary-row">' +
+      '<span class="metric-value-lg tabular">' + escapeHtml(valStr) + '</span>' +
+      (dStr ? '<span class="metric-delta tabular tone-' + tag.tone + '">' + escapeHtml(dStr) + '</span>' : '') +
+      '</div>' +
+      '<span class="status-stamp is-' + tag.tone + '">' + escapeHtml(tag.text) + '</span>' +
+      C.renderPercentileBarHTML(s && s.latest ? s.latest.percentile_5y : null, s && s.latest ? s.latest.percentile_3y : null, tag.tone) +
+      extraHtml +
+      '</article>'
+    );
+  }
+
+  function drawLaborMainChart(nfp, unrate, ahe) {
+    const host = document.getElementById('chart-labor-main');
+    if (!host) return;
+    if (state.laborChartTab === 'nfp') {
+      C.renderBarChart(host, {
+        data: nfp ? nfp.history : [],
+        windowKey: state.timeWindow,
+        height: 235,
+        seriesName: '非农新增就业',
+        unit: (nfp && nfp.unit) || 'K',
+        decimals: 0
+      });
+    } else if (state.laborChartTab === 'unrate') {
+      C.renderLineChart(host, {
+        windowKey: state.timeWindow,
+        height: 235,
+        leftUnit: '%',
+        leftDecimals: 1,
+        series: [{ key: 'UNRATE', name: '美国失业率', data: unrate ? unrate.history : [], color: C.COLORS.navy, unit: '%', decimals: 1 }]
+      });
+    } else {
+      C.renderLineChart(host, {
+        windowKey: state.timeWindow,
+        height: 235,
+        leftUnit: '%',
+        leftDecimals: 1,
+        series: [{ key: 'AHE_YOY', name: '平均时薪同比', data: ahe ? ahe.history : [], color: C.COLORS.ochre, unit: '%', decimals: 1 }]
+      });
+    }
+  }
+
+  function renderEciDetailTableHTML(eciDetail) {
+    const rows = Array.isArray(eciDetail)
+      ? eciDetail
+      : (eciDetail && (eciDetail.breakdown || eciDetail.rows || eciDetail.items)) || [];
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return '<div class="metric-label-sub">当前暂无季度 ECI 分项表数据。</div>';
+    }
+    return (
+      '<div class="table-scroll"><table class="ledger-table">' +
+      '<thead><tr><th>分项</th><th class="is-num">季调环比 QoQ</th><th class="is-num">同比 YoY</th><th>说明</th></tr></thead>' +
+      '<tbody>' +
+      rows.map((r) =>
+        '<tr>' +
+        '<td><strong>' + escapeHtml(r.label || r.name || '—') + '</strong></td>' +
+        '<td class="is-num tabular">' + (isNum(r.qoq || r.value) ? formatValue(r.qoq ?? r.value, '%', 1) : 'N/A') + '</td>' +
+        '<td class="is-num tabular">' + (isNum(r.yoy) ? formatValue(r.yoy, '%', 1) : 'N/A') + '</td>' +
+        '<td class="metric-label-sub">' + escapeHtml(r.note || '—') + '</td>' +
+        '</tr>'
+      ).join('') +
+      '</tbody></table></div>'
+    );
+  }
+
+  // =========================================================================
+  // VIEW 5: Economic Growth (#growth)
+  // =========================================================================
+
+  function renderGrowthView(root) {
+    const gr = state.data.growth || {};
+    const gdpNow = getSeries('growth', 'GDPNOW');
+    const gdpReal = getSeries('growth', 'GDP_REAL_QOQ_SAAR');
+    const indpro = getSeries('growth', 'INDPRO');
+    const permit = getSeries('growth', 'PERMIT');
+
+    root.innerHTML =
+      '<div class="view-header">' +
+      '<div>' +
+      '<h2 class="view-title">经济增长</h2>' +
+      '<p class="view-lead">以亚特兰大联储 GDPNow 填补季度官方 GDP 发布空窗，并采用稳定免费的官方实体序列（工业产出 + 新屋营建许可）追踪周期领先信号。</p>' +
+      '</div>' +
+      '</div>' +
+
+      // Real-time GDPNow vs Official Quarterly GDP
+      '<section class="editorial-section">' +
+      '<div class="section-bar">' +
+      '<h3 class="section-title">实时估算（GDPNow）vs 官方季度实际 GDP</h3>' +
+      '<span class="section-meta">折年率 QoQ SAAR (%)</span>' +
+      '</div>' +
+      '<div class="data-sheet">' +
+      readingGuideHTML('官方季度实际 GDP 滞后发布且经历三次估值；亚特兰大联储 GDPNow 随月度消费、库存与贸易数据实时滚动更新当季增速，消除宏观监测盲区。') +
+      '<div class="kpi-ribbon">' +
+      kpiRibbonItem('亚特兰大联储 GDPNow', renderSeriesValue(gdpNow), (gdpNow && gdpNow.latest && gdpNow.latest.date) ? '更新于 ' + gdpNow.latest.date : '', 'warn') +
+      kpiRibbonItem('官方实际 GDP 折年率', renderSeriesValue(gdpReal), (gdpReal && gdpReal.latest && gdpReal.latest.date) ? '最新季度 ' + gdpReal.latest.date : '', 'anchor') +
+      '</div>' +
+      '<div class="chart-host" id="chart-growth-gdp"></div>' +
+      '</div>' +
+      '</section>' +
+
+      // Physical Leading Signals (INDPRO & PERMIT)
+      '<section class="editorial-section">' +
+      '<div class="section-bar">' +
+      '<h3 class="section-title">实体领先信号（替代下架的 ISM PMI）</h3>' +
+      '<span class="section-meta">稳定免费官方高频实体序列 · Federal Reserve / Census Bureau</span>' +
+      '</div>' +
+      '<div class="split-equal">' +
+      renderGrowthSignalSheet('工业产出指数（INDPRO）', 'chart-growth-indpro', indpro, '衡量美国制造业、采矿与公用事业实际产出，客观替代商业版权受限的 ISM 制造业调查指数。') +
+      renderGrowthSignalSheet('新屋营建许可（PERMIT）', 'chart-growth-permit', permit, '地产是对利率最敏感的周期先行部门，营建许可领先新屋开工与居民耐用品消费。') +
+      '</div>' +
+      '</section>' +
+
+      // Secondary Collapsible Depth Zone: Quarterly GDP Components (Collapsed by default!)
+      '<details class="secondary-depth">' +
+      '<summary>' +
+      '<div class="depth-summary-left">' +
+      '<span class="depth-title">季度 GDP 分项贡献详表（消费 / 投资 / 政府 / 净出口）</span>' +
+      '<span class="depth-tag">季度滞后分项 · 默认折叠降权</span>' +
+      '</div>' +
+      '<span class="depth-summary-right">展开查看 ' + ICONS.chevronDown + '</span>' +
+      '</summary>' +
+      '<div class="secondary-depth-body">' +
+      readingGuideHTML('拆解个人消费（PCE）、私人国内投资（含库存）、政府支出与净出口对实际 GDP 折年率的百分点拉动，识别增长质量。') +
+      renderGdpComponentsTableHTML(gr.gdp_components) +
+      '</div>' +
+      '</details>';
+
+    // Render charts
+    const highlight = isSeriesAvailable(gdpNow)
+      ? { date: gdpNow.latest.date || 'Nowcast', value: toNum(gdpNow.latest.value), label: 'GDPNow' }
+      : null;
+
+    C.renderBarChart(document.getElementById('chart-growth-gdp'), {
+      data: gdpReal ? gdpReal.history : [],
+      highlightPoint: highlight,
+      windowKey: state.timeWindow,
+      height: 260,
+      seriesName: '实际 GDP 季调折年率',
+      unit: '%',
+      decimals: 1,
+      thresholds: [{ value: 0, label: '0.0% 荣枯线', tone: 'hot' }]
+    });
+
+    C.renderLineChart(document.getElementById('chart-growth-indpro'), {
+      windowKey: state.timeWindow,
+      height: 230,
+      series: [{ key: 'INDPRO', name: '工业产出 INDPRO', data: indpro ? indpro.history : [], color: C.COLORS.navy, area: true, unit: (indpro && indpro.unit) || '', decimals: 1 }]
+    });
+
+    C.renderLineChart(document.getElementById('chart-growth-permit'), {
+      windowKey: state.timeWindow,
+      height: 230,
+      series: [{ key: 'PERMIT', name: '新屋营建许可 PERMIT', data: permit ? permit.history : [], color: C.COLORS.pine, area: true, unit: (permit && permit.unit) || 'K', decimals: 0 }]
+    });
+  }
+
+  function renderGrowthSignalSheet(title, chartId, s, guide) {
+    const tag = buildObjectiveTag(s);
+    return (
+      '<div class="data-sheet">' +
+      '<div class="sheet-header">' +
+      '<h4 class="sheet-title">' + escapeHtml(title) + '</h4>' +
+      '<span class="status-stamp is-' + tag.tone + '">' + escapeHtml(tag.text) + '</span>' +
+      '</div>' +
+      readingGuideHTML(guide) +
+      '<div class="metric-primary-row">' +
+      '<span class="metric-value-lg tabular">' + renderSeriesValue(s) + '</span>' +
+      (formatSeriesDelta(s) ? '<span class="metric-delta tabular tone-' + tag.tone + '">' + escapeHtml(formatSeriesDelta(s)) + '</span>' : '') +
+      '</div>' +
+      '<div class="chart-host" id="' + chartId + '"></div>' +
+      C.renderPercentileBarHTML(s && s.latest ? s.latest.percentile_5y : null, s && s.latest ? s.latest.percentile_3y : null, tag.tone) +
+      '</div>'
+    );
+  }
+
+  function renderGdpComponentsTableHTML(comps) {
+    const rows = Array.isArray(comps) ? comps : (comps && (comps.items || comps.rows || comps.components)) || [];
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return '<div class="metric-label-sub">当前暂无季度 GDP 分项贡献明细。</div>';
+    }
+    return (
+      '<div class="table-scroll"><table class="ledger-table">' +
+      '<thead><tr><th>分项</th><th class="is-num">增长贡献 (pp)</th><th class="is-num">增速 (%)</th><th>说明</th></tr></thead>' +
+      '<tbody>' +
+      rows.map((r) => {
+        const contrib = isNum(r.contribution) ? toNum(r.contribution) : (isNum(r.value) ? toNum(r.value) : null);
+        const rate = isNum(r.rate) ? toNum(r.rate) : (isNum(r.qoq_saar) ? toNum(r.qoq_saar) : null);
+        return (
+          '<tr>' +
+          '<td><strong>' + escapeHtml(r.label || r.name || '—') + '</strong></td>' +
+          '<td class="is-num tabular">' + (contrib !== null ? renderHeatCell(contrib, 'pp', 999, -0.01) : 'N/A') + '</td>' +
+          '<td class="is-num tabular">' + (rate !== null ? formatValue(rate, '%', 1) : '—') + '</td>' +
+          '<td class="metric-label-sub">' + escapeHtml(r.note || '—') + '</td>' +
+          '</tr>'
+        );
+      }).join('') +
+      '</tbody></table></div>'
+    );
+  }
+
+  // =========================================================================
+  // VIEW 6: Catalyst Calendar (#calendar)
+  // =========================================================================
+
+  function renderCalendarView(root) {
+    const allEvents = normalizeScheduleEvents();
+
+    const filtered = allEvents.filter((ev) => {
+      if (state.calTier === '1' && ev.tier !== 1) return false;
+      if (state.calTier === '2' && ev.tier !== 2) return false;
+      if (state.calStatus === 'upcoming' && ev.status !== 'upcoming') return false;
+      if (state.calStatus === 'released' && ev.status !== 'released') return false;
+      return true;
+    }).sort((a, b) => {
+      const ma = getEventTimestampMs(a);
+      const mb = getEventTimestampMs(b);
+      if (Number.isFinite(ma) && Number.isFinite(mb)) return ma - mb;
+      return String(a.release_et || a.period).localeCompare(String(b.release_et || b.period));
+    });
+
+    // Readability rule: ONLY display consensus/surprise column when at least one visible event has non-null consensus!
+    const hasConsensus = filtered.some((ev) => ev.consensus !== null && ev.consensus !== undefined && ev.consensus !== '');
+
+    root.innerHTML =
+      '<div class="view-header">' +
+      '<div>' +
+      '<h2 class="view-title">宏观催化事件日历</h2>' +
+      '<p class="view-lead">按波动等级筛选 Tier 1 核弹级（FOMC · CPI · NFP · PCE）与常规发布排期，支持美东（ET）/ 北京（BJT）双时区切换。</p>' +
+      '</div>' +
+      '</div>' +
+
+      '<div class="filter-bar">' +
+      '<div class="filter-groups">' +
+      '<div class="segmented-control" id="cal-tier-ctrl">' +
+      '<button type="button" class="seg-btn' + (state.calTier === 'all' ? ' is-active' : '') + '" data-tier="all">全部级别</button>' +
+      '<button type="button" class="seg-btn' + (state.calTier === '1' ? ' is-active' : '') + '" data-tier="1">Tier 1 核弹级</button>' +
+      '<button type="button" class="seg-btn' + (state.calTier === '2' ? ' is-active' : '') + '" data-tier="2">Tier 2 常规级</button>' +
+      '</div>' +
+      '<div class="segmented-control" id="cal-status-ctrl">' +
+      '<button type="button" class="seg-btn' + (state.calStatus === 'all' ? ' is-active' : '') + '" data-st="all">全部状态</button>' +
+      '<button type="button" class="seg-btn' + (state.calStatus === 'upcoming' ? ' is-active' : '') + '" data-st="upcoming">即将发布</button>' +
+      '<button type="button" class="seg-btn' + (state.calStatus === 'released' ? ' is-active' : '') + '" data-st="released">已发布</button>' +
+      '</div>' +
+      '</div>' +
+      '<span class="filter-count tabular">共显示 <strong>' + filtered.length + '</strong> 条排期 · 主显时区：' + (state.tz === 'ET' ? '美东 ET' : '北京 BJT') + '</span>' +
+      '</div>' +
+
+      (filtered.length === 0
+        ? '<div class="chart-empty"><div class="chart-empty-title">当前筛选条件下暂无事件</div><div class="chart-empty-sub">请放宽级别或状态筛选条件。</div></div>'
+        : '<div class="table-scroll"><table class="ledger-table">' +
+          '<thead><tr>' +
+          '<th>级别</th>' +
+          '<th>发布时间 (' + (state.tz === 'ET' ? 'ET 主显' : 'BJT 主显') + ')</th>' +
+          '<th>指标与数据期</th>' +
+          '<th>发布机构</th>' +
+          '<th class="is-num">前值</th>' +
+          (hasConsensus ? '<th class="is-num">一致预期</th>' : '') +
+          '<th class="is-num">公布值 / 倒计时</th>' +
+          '</tr></thead>' +
+          '<tbody>' +
+          filtered.map((ev) => renderCalendarRow(ev, hasConsensus)).join('') +
+          '</tbody></table></div>');
+
+    const tierCtrl = document.getElementById('cal-tier-ctrl');
+    if (tierCtrl) {
+      tierCtrl.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-tier]');
+        if (!btn) return;
+        state.calTier = btn.dataset.tier;
+        renderCalendarView(root);
+      });
+    }
+
+    const stCtrl = document.getElementById('cal-status-ctrl');
+    if (stCtrl) {
+      stCtrl.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-st]');
+        if (!btn) return;
+        state.calStatus = btn.dataset.st;
+        renderCalendarView(root);
+      });
+    }
+  }
+
+  function renderCalendarRow(ev, hasConsensus) {
+    const primaryT = state.tz === 'ET' ? (ev.release_et || ev.release_bjt || '待定') : (ev.release_bjt || ev.release_et || '待定');
+    const secondaryT = state.tz === 'ET' ? ev.release_bjt : ev.release_et;
+    const targetRoute = routeForIndicator(ev.indicator || ev.title);
+    const ms = getEventTimestampMs(ev);
+    const isUpcoming = ev.status === 'upcoming';
+
+    const actualCell = isUpcoming
+      ? '<span class="status-stamp is-' + (ev.tier === 1 ? 'hot' : 'anchor') + ' tabular">' + escapeHtml(formatCountdown(ms)) + '</span>'
+      : '<span class="tabular">' + escapeHtml(ev.actual !== null && ev.actual !== undefined && ev.actual !== '' ? ev.actual : '已发布') + '</span>';
+
+    return (
+      '<tr class="' + (isUpcoming ? 'cal-row-upcoming ' : '') + (ev.tier === 1 ? 'cal-row-tier1' : '') + '">' +
+      '<td><span class="tier-tag' + (ev.tier === 2 ? ' is-tier2' : '') + '">Tier ' + ev.tier + '</span></td>' +
+      '<td class="tabular"><strong>' + escapeHtml(primaryT) + '</strong>' + (secondaryT ? '<span class="cal-sub-time">' + escapeHtml(secondaryT) + '</span>' : '') + '</td>' +
+      '<td><a class="cal-ind-link" href="#' + targetRoute + '">' + escapeHtml(ev.title || ev.indicator) + '</a>' +
+      (ev.period ? '<span class="cal-sub-time">统计期：' + escapeHtml(ev.period) + '</span>' : '') + '</td>' +
+      '<td class="metric-label-sub">' + escapeHtml(ev.source || '—') + '</td>' +
+      '<td class="is-num tabular">' + escapeHtml(ev.previous !== null && ev.previous !== undefined && ev.previous !== '' ? ev.previous : '—') + '</td>' +
+      (hasConsensus ? '<td class="is-num tabular">' + escapeHtml(ev.consensus !== null && ev.consensus !== undefined && ev.consensus !== '' ? ev.consensus : '—') + '</td>' : '') +
+      '<td class="is-num">' + actualCell + '</td>' +
+      '</tr>'
+    );
+  }
+
+  // =========================================================================
+  // Router & Global Controls
+  // =========================================================================
+
+  function parseRouteFromHash() {
+    const h = (window.location.hash || '').replace(/^#\/?/, '').trim().toLowerCase();
+    return ROUTES.includes(h) ? h : DEFAULT_ROUTE;
+  }
+
+  function syncNavTabs() {
+    document.querySelectorAll('.nav-tab[data-route]').forEach((el) => {
+      const active = el.dataset.route === state.route;
+      el.classList.toggle('is-active', active);
+      el.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+  }
+
+  function renderCurrentRoute() {
+    C.hideTooltip();
+    syncNavTabs();
+    const root = document.getElementById('view-root');
+    if (!root) return;
+
+    try {
+      switch (state.route) {
+        case 'markets':
+          renderMarketsView(root);
+          break;
+        case 'inflation':
+          renderInflationView(root);
+          break;
+        case 'labor':
+          renderLaborView(root);
+          break;
+        case 'growth':
+          renderGrowthView(root);
+          break;
+        case 'calendar':
+          renderCalendarView(root);
+          break;
+        case 'pulse':
+        default:
+          renderPulseView(root);
+          break;
+      }
+    } catch (err) {
+      root.innerHTML =
+        '<div class="chart-empty">' +
+        '<div class="chart-empty-title">视图渲染遇到异常</div>' +
+        '<div class="chart-empty-sub">' + escapeHtml(err && err.message ? err.message : String(err)) + '</div>' +
+        '</div>';
+    }
+  }
+
+  function bindGlobalControls() {
+    // Hash routing
+    window.addEventListener('hashchange', () => {
+      const next = parseRouteFromHash();
+      if (next !== state.route) {
+        state.route = next;
+        renderCurrentRoute();
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      }
+    });
+
+    // Global time window
+    const winCtrl = document.getElementById('global-window-control');
+    if (winCtrl) {
+      winCtrl.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-window]');
+        if (!btn) return;
+        state.timeWindow = btn.dataset.window;
+        winCtrl.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('is-active', b === btn));
+        renderCurrentRoute();
+      });
+    }
+
+    // Timezone switch
+    document.querySelectorAll('.tz-btn[data-tz]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.tz = btn.dataset.tz;
+        document.querySelectorAll('.tz-btn[data-tz]').forEach((b) => {
+          const active = b === btn;
+          b.classList.toggle('is-active', active);
+          b.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+        renderEventRiskStrip();
+        if (state.route === 'calendar' || state.route === 'pulse') {
+          renderCurrentRoute();
+        }
+      });
+    });
+
+    // Inline Coverage Drawer toggle
+    const covBtn = document.getElementById('btn-toggle-coverage');
+    const covDrawer = document.getElementById('coverage-drawer');
+    if (covBtn && covDrawer) {
+      covBtn.addEventListener('click', () => {
+        const nextOpen = covDrawer.hidden;
+        covDrawer.hidden = !nextOpen;
+        covBtn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+      });
+    }
+  }
+
+  async function init() {
+    state.route = parseRouteFromHash();
+    bindGlobalControls();
+    await loadAllData();
+    renderShellMeta();
+    renderEventRiskStrip();
+    renderCurrentRoute();
+
+    // Update Tier 1 countdown every 60s
+    if (state.countdownTimer) clearInterval(state.countdownTimer);
+    state.countdownTimer = setInterval(renderEventRiskStrip, 60000);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
