@@ -87,21 +87,42 @@
 
   function formatValue(val, unit, decimals) {
     if (!isNum(val)) return 'N/A';
-    const n = toNum(val);
+    let n = toNum(val);
+    let u = unit || '';
+    if (u === 'M USD' || u === '$M') {
+      if (Math.abs(n) >= 1000000) {
+        n = n / 1000000;
+        u = '$T';
+      } else if (Math.abs(n) >= 1000) {
+        n = n / 1000;
+        u = '$B';
+      } else {
+        u = '$M';
+      }
+    } else if (u === 'T USD') {
+      u = '$T';
+    } else if (u === 'B USD') {
+      u = '$B';
+    } else if (u === 'bps') {
+      u = 'bp';
+    } else if (u === 'pts' || u === 'index') {
+      u = '';
+    }
     const neg = n < 0;
     const absN = Math.abs(n);
-    const d = decimals != null ? decimals : (absN >= 1000 ? 0 : absN >= 100 ? 1 : 2);
+    const d = decimals != null ? decimals : (u === '$T' ? 2 : u === '$B' ? (absN >= 100 ? 1 : 2) : (u === 'bp' || u === 'K' || u === '千人') ? 0 : (absN >= 1000 ? 0 : absN >= 100 ? 1 : 2));
     const formatted = absN.toLocaleString('en-US', {
       minimumFractionDigits: d,
       maximumFractionDigits: d
     });
     const signPrefix = neg ? '-' : '';
-    if (!unit) return signPrefix + formatted;
-    if (unit === '%' || unit === 'pp' || unit === 'bp') return signPrefix + formatted + unit;
-    if (unit === '$T' || unit === 'T') return signPrefix + '$' + formatted + 'T';
-    if (unit === '$B' || unit === 'B') return signPrefix + '$' + formatted + 'B';
-    if (unit === 'K' || unit === '千人') return signPrefix + formatted + unit;
-    return signPrefix + formatted + ' ' + unit;
+    if (!u) return signPrefix + formatted;
+    if (u === '%' || u === 'pp' || u === 'bp') return signPrefix + formatted + u;
+    if (u === '$T' || u === 'T') return signPrefix + '$' + formatted + 'T';
+    if (u === '$B' || u === 'B') return signPrefix + '$' + formatted + 'B';
+    if (u === '$M') return signPrefix + '$' + formatted + 'M';
+    if (u === 'K' || u === '千人') return signPrefix + formatted + u;
+    return signPrefix + formatted + ' ' + u;
   }
 
   function formatSignedDelta(delta, unit, decimals) {
@@ -388,14 +409,18 @@
         }
       }
 
-      // X axis ticks (5 ticks on desktop, 3 on narrow)
-      const xTickCount = isNarrow ? 3 : 5;
-      for (let i = 0; i < xTickCount; i++) {
-        const frac = xTickCount === 1 ? 0.5 : i / (xTickCount - 1);
-        const ms = xMin + frac * (xMax - xMin);
-        const d = new Date(ms);
-        const iso = d.toISOString().slice(0, 10);
-        const x = padLeft + frac * plotW;
+      // X axis ticks (exact sample dates when sparse <= 4 points, else 5 desktop / 3 narrow)
+      const tickCnt = isNarrow ? 3 : 5;
+      const xTicks = snapDates.length <= 4
+        ? snapDates.map((sd) => ({ ms: sd.ms, iso: sd.date }))
+        : Array.from({ length: tickCnt }, (_, i) => {
+            const frac = tickCnt === 1 ? 0.5 : i / (tickCnt - 1);
+            const ms = xMin + frac * (xMax - xMin);
+            return { ms, iso: new Date(ms).toISOString().slice(0, 10) };
+          });
+
+      xTicks.forEach((tk, i) => {
+        const x = xScale(tk.ms);
         svg.appendChild(svgEl('line', {
           x1: x,
           x2: x,
@@ -407,12 +432,12 @@
         svg.appendChild(svgEl('text', {
           x,
           y: height - 7,
-          'text-anchor': i === 0 ? 'start' : i === xTickCount - 1 ? 'end' : 'middle',
+          'text-anchor': i === 0 ? 'start' : i === xTicks.length - 1 ? 'end' : 'middle',
           fill: COLORS.muted,
           'font-size': 11,
           class: 'tabular'
-        }, formatShortDate(iso, spanYears)));
-      }
+        }, formatShortDate(tk.iso, spanYears)));
+      });
 
       // Optional negative shading below zero (yield curve inversion)
       if (config.shadeBelowZero && leftDomain.min < 0 && leftDomain.max > 0) {
@@ -506,16 +531,29 @@
           'stroke-linecap': 'round'
         }));
 
-        // Latest endpoint anchor dot
-        const last = pts[pts.length - 1];
-        svg.appendChild(svgEl('circle', {
-          cx: xScale(last.ms),
-          cy: ys(last.value),
-          r: 3.2,
-          fill: color,
-          stroke: COLORS.surface,
-          'stroke-width': 1.5
-        }));
+        // Draw all point dots when sparse (e.g. 2-point partial H.4.1 series), else latest endpoint dot
+        if (pts.length <= 10) {
+          for (const p of pts) {
+            svg.appendChild(svgEl('circle', {
+              cx: xScale(p.ms),
+              cy: ys(p.value),
+              r: 4,
+              fill: color,
+              stroke: COLORS.surface,
+              'stroke-width': 1.8
+            }));
+          }
+        } else {
+          const last = pts[pts.length - 1];
+          svg.appendChild(svgEl('circle', {
+            cx: xScale(last.ms),
+            cy: ys(last.value),
+            r: 3.2,
+            fill: color,
+            stroke: COLORS.surface,
+            'stroke-width': 1.5
+          }));
+        }
       }
 
       // Crosshair hover layer
@@ -1104,8 +1142,8 @@
       if (Math.abs(p.x) > maxAbsX) maxAbsX = Math.abs(p.x);
       if (Math.abs(p.y) > maxAbsY) maxAbsY = Math.abs(p.y);
     }
-    const boundX = Math.ceil(maxAbsX * 1.25 * 2) / 2;
-    const boundY = Math.ceil(maxAbsY * 1.25 * 2) / 2;
+    const boundX = Math.ceil(maxAbsX * 1.35 * 2) / 2;
+    const boundY = Math.ceil(maxAbsY * 1.55 * 2) / 2;
 
     observeResponsive(container, (measuredW) => {
       const width = Math.max(290, measuredW || 520);
@@ -1383,7 +1421,7 @@
   function renderSparkline(container, config) {
     const pts = filterHistoryByWindow(config.data || [], config.windowKey || '3Y');
     if (pts.length < 2) {
-      renderEmptyState(container, '暂无走势', '');
+      renderEmptyState(container, config.emptyTitle || '暂无走势', config.emptySub || '');
       return;
     }
 

@@ -125,9 +125,11 @@
     if (!s) return 2;
     if (isNum(s.decimals)) return toNum(s.decimals);
     const u = String(s.unit || '');
+    if (u === 'M USD' || u === '$M') return undefined;
     if (u === 'K' || u === '千人' || u === '$B' || u === 'B') return 0;
+    if (u === 'B USD') return 1;
     if (u === 'index' || s.id === 'SP500' || s.id === 'ICSA' || s.id === 'NFP_PAYROLLS') return 0;
-    if (u === '$T' || u === 'T') return 2;
+    if (u === '$T' || u === 'T' || u === 'T USD') return 2;
     if (s.id === 'CPI_YOY' || s.id === 'CPI_CORE_YOY' || s.id === 'PCE_YOY' || s.id === 'PCE_CORE_YOY' || s.id === 'PPI_YOY' || s.id === 'UNRATE') return 1;
     return 2;
   }
@@ -135,7 +137,8 @@
   function formatSeriesDelta(s) {
     if (!isSeriesAvailable(s) || !isNum(s.latest.delta)) return '';
     const dUnit = s.latest.delta_unit || (s.unit === '%' ? 'pp' : s.unit || '');
-    return formatSignedDelta(s.latest.delta, dUnit, inferDecimals(s));
+    const dec = (dUnit === 'bps' || dUnit === 'bp') ? 0 : (dUnit === 'M USD' ? undefined : inferDecimals(s));
+    return formatSignedDelta(s.latest.delta, dUnit, dec);
   }
 
   function inferSeriesTone(s) {
@@ -147,7 +150,7 @@
       for (const th of s.thresholds) {
         if (!isNum(th.value)) continue;
         const tv = toNum(th.value);
-        if (sem.includes('higher_is_hot') || sem.includes('higher_is_tight') || sem.includes('higher_is_risk')) {
+        if (sem.includes('higher_is_hot') || sem.includes('higher_is_tight') || sem.includes('higher_is_risk') || sem.includes('higher_is_stress')) {
           if (val >= tv) return 'hot';
         } else if (sem.includes('lower_is_risk') || sem.includes('below_zero_inverted')) {
           if (val < tv) return 'hot';
@@ -157,10 +160,10 @@
     // Fallback by delta semantics
     if (isNum(s.latest.delta)) {
       const d = toNum(s.latest.delta);
-      if (sem.includes('higher_is_hot') || sem.includes('higher_is_tight') || sem.includes('higher_is_risk')) {
+      if (sem.includes('higher_is_hot') || sem.includes('higher_is_tight') || sem.includes('higher_is_risk') || sem.includes('higher_is_stress')) {
         return d > 0 ? 'hot' : d < 0 ? 'cool' : 'neutral';
       }
-      if (sem.includes('higher_is_ease') || sem.includes('higher_is_expansion')) {
+      if (sem.includes('higher_is_ease') || sem.includes('higher_is_expansion') || sem.includes('higher_is_stronger') || sem.includes('higher_is_more_liquid')) {
         return d > 0 ? 'cool' : d < 0 ? 'hot' : 'neutral';
       }
     }
@@ -203,21 +206,27 @@
     const raw = state.data.schedule;
     if (!raw) return [];
     if (Array.isArray(raw.events)) {
-      return raw.events.map((ev) => ({
-        id: ev.id || '',
-        title: ev.title || ev.indicator || '宏观事件',
-        indicator: ev.indicator || '',
-        tier: Number(ev.tier) === 1 || String(ev.tier).toUpperCase() === 'TIER1' ? 1 : 2,
-        release_utc: ev.release_utc || null,
-        release_et: ev.release_et || '',
-        release_bjt: ev.release_bjt || '',
-        period: ev.period || '',
-        source: ev.source || '',
-        previous: ev.previous !== undefined ? ev.previous : null,
-        consensus: ev.consensus !== undefined ? ev.consensus : null,
-        actual: ev.actual !== undefined ? ev.actual : null,
-        status: ev.status || inferEventStatus(ev)
-      }));
+      return raw.events.map((ev) => {
+        const rawSt = String(ev.status || '').toLowerCase();
+        const normStatus = (rawSt === 'scheduled' || rawSt === 'upcoming')
+          ? 'upcoming'
+          : (rawSt === 'released' ? 'released' : inferEventStatus(ev));
+        return {
+          id: ev.id || '',
+          title: ev.title || ev.indicator || '宏观事件',
+          indicator: ev.indicator || '',
+          tier: (Number(ev.tier) === 1 || String(ev.tier).toLowerCase() === 'tier1') ? 1 : 2,
+          release_utc: ev.release_utc || null,
+          release_et: ev.release_et || '',
+          release_bjt: ev.release_bjt || '',
+          period: ev.period || '',
+          source: ev.source || '',
+          previous: ev.previous !== undefined ? ev.previous : null,
+          consensus: ev.consensus !== undefined ? ev.consensus : null,
+          actual: ev.actual !== undefined ? ev.actual : null,
+          status: normStatus
+        };
+      });
     }
     // Legacy v1 schedule.json graceful fallback
     if (Array.isArray(raw.rows)) {
@@ -336,12 +345,14 @@
 
     if (manifest && manifest.coverage_summary) {
       const cs = manifest.coverage_summary;
-      const avail = isNum(cs.available) ? toNum(cs.available) : (isNum(cs.ok) ? toNum(cs.ok) : null);
-      const total = isNum(cs.total) ? toNum(cs.total) : null;
+      const okCnt = isNum(cs.ok) ? toNum(cs.ok) : 0;
+      const partialCnt = isNum(cs.partial) ? toNum(cs.partial) : 0;
+      const avail = isNum(cs.available) ? toNum(cs.available) : (isNum(cs.ok) ? okCnt + partialCnt : null);
+      const total = isNum(cs.total_series) ? toNum(cs.total_series) : (isNum(cs.total) ? toNum(cs.total) : null);
       const unavail = isNum(cs.unavailable) ? toNum(cs.unavailable) : (avail !== null && total !== null ? total - avail : 0);
       if (covText) {
         covText.textContent = avail !== null && total !== null
-          ? `序列覆盖 ${avail}/${total}` + (unavail > 0 ? ` (${unavail} 缺省)` : '')
+          ? `序列覆盖 ${avail}/${total}` + (partialCnt > 0 ? ` (${partialCnt} 部分` + (unavail > 0 ? ` · ${unavail} 缺省)` : ')') : (unavail > 0 ? ` (${unavail} 缺省)` : ''))
           : `Schema v${manifest.schema_version || '2'} 已就绪`;
       }
       if (covDot) {
@@ -548,31 +559,46 @@
   function buildThermometers(ov, mkt, tgaDaily) {
     if (Array.isArray(ov.thermometers) && ov.thermometers.length >= 4) {
       return ov.thermometers.slice(0, 4).map((t, idx) => {
-        const subs = Array.isArray(t.sub_metrics || t.secondary || t.items)
-          ? (t.sub_metrics || t.secondary || t.items).slice()
-          : [];
-        // Enrich USD Liquidity thermometer (index 1 or matching id/title) with TGA daily balance if not already included
+        const pm = t.primary_metric || null;
+        const rawSubs = Array.isArray(t.secondary_metrics)
+          ? t.secondary_metrics
+          : (Array.isArray(t.sub_metrics || t.secondary || t.items) ? (t.sub_metrics || t.secondary || t.items) : []);
+        const subs = rawSubs.map((m) => ({
+          label: m.label || m.name || '',
+          value_display: m.value_display || (isNum(m.value) ? formatValue(m.value, m.unit, undefined) : 'N/A')
+        }));
+
+        // Enrich USD Liquidity thermometer with TGA daily balance if not already included
         const isLiq = idx === 1 || /流动|liquid/i.test(String(t.id || t.title || t.name || ''));
         if (isLiq && tgaDaily && isNum(tgaDaily.balance_b_usd)) {
-          const hasTga = subs.some((m) => /TGA/i.test(String(m.label || m.name || '')));
+          const hasTga = subs.some((m) => /TGA/i.test(String(m.label || '')));
           if (!hasTga) {
-            const d4 = isNum(tgaDaily.delta_4w_b_usd) ? ' (' + formatSignedDelta(tgaDaily.delta_4w_b_usd, '$B', 0) + ' 4W)' : '';
+            const d4 = isNum(tgaDaily.delta_4w_b_usd) ? ' (' + formatSignedDelta(tgaDaily.delta_4w_b_usd, '$B', 1) + ' 4W)' : '';
             subs.push({
               label: '财政 TGA 余额',
-              value: formatValue(tgaDaily.balance_b_usd, '$B', 0) + d4
+              value_display: formatValue(tgaDaily.balance_b_usd, '$B', 1) + d4
             });
           }
         }
+
+        const primaryVal = pm ? pm.value : t.value;
+        const primaryUnit = pm ? pm.unit : t.unit;
+        const primaryDelta = pm ? pm.delta : t.delta;
+        const primaryDeltaUnit = pm ? (pm.delta_unit || pm.unit) : (t.delta_unit || t.unit);
+        const primaryPct = pm && isNum(pm.percentile) ? pm.percentile : t.percentile_5y;
+        const tone = normalizeTone(t.status_tone || t.tone);
+        const defaultStatus = tone === 'hot' ? '偏热 / 偏紧' : tone === 'cool' ? '温和 / 宽松' : (pm && pm.date ? `最新 ${pm.date}` : '');
+
         return {
           title: t.title || t.name || '维度',
-          metricLabel: t.primary_label || t.metric_name || '',
-          valueText: t.value_display || (isNum(t.value) ? formatValue(t.value, t.unit, t.decimals) : 'N/A'),
-          deltaText: t.delta_display || (isNum(t.delta) ? formatSignedDelta(t.delta, t.delta_unit || t.unit, t.decimals) : ''),
-          statusText: t.status_label || t.tag || t.status || '',
-          tone: normalizeTone(t.tone),
-          pct5y: t.percentile_5y,
+          metricLabel: (pm && pm.label) || t.primary_label || t.metric_name || t.subtitle || '',
+          valueText: t.value_display || (isNum(primaryVal) ? formatValue(primaryVal, primaryUnit, undefined) : 'N/A'),
+          deltaText: t.delta_display || (isNum(primaryDelta) ? formatSignedDelta(primaryDelta, primaryDeltaUnit, primaryDeltaUnit === 'bps' ? 0 : undefined) : ''),
+          statusText: t.status_label || t.tag || t.status || defaultStatus,
+          tone,
+          pct5y: primaryPct,
           pct3y: t.percentile_3y,
-          subs: subs.slice(0, 3),
+          subs: subs.slice(0, 4),
           targetRoute: String(t.target_view || t.route || defaultRouteForThermo(idx)).replace(/^#/, '')
         };
       });
@@ -662,8 +688,8 @@
 
   function normalizeTone(t) {
     const s = String(t || '').toLowerCase();
-    if (['hot', 'red', 'danger', 'alert', 'tight', 'bad'].includes(s)) return 'hot';
-    if (['cool', 'green', 'ok', 'ease', 'positive', 'good'].includes(s)) return 'cool';
+    if (['hot', 'red', 'danger', 'alert', 'tight', 'tightening', 'bad', 'stress'].includes(s)) return 'hot';
+    if (['cool', 'green', 'ok', 'ease', 'easing', 'positive', 'good'].includes(s)) return 'cool';
     if (['warn', 'amber', 'ochre'].includes(s)) return 'warn';
     if (['anchor', 'navy', 'info'].includes(s)) return 'anchor';
     return 'neutral';
@@ -695,6 +721,14 @@
     );
   }
 
+  function inferQuadrantName(x, y) {
+    if (!isNum(x) || !isNum(y)) return '—';
+    if (x >= 0 && y >= 0) return '再通胀 Reflation';
+    if (x < 0 && y >= 0) return '滞胀 Stagflation';
+    if (x >= 0 && y < 0) return '金发姑娘 Goldilocks';
+    return '收缩 Contraction';
+  }
+
   function normalizeRegime(reg) {
     if (!reg) {
       return {
@@ -707,17 +741,21 @@
     }
     const rawTrail = reg.trajectory || reg.path || reg.history || [];
     const trajectory = Array.isArray(rawTrail)
-      ? rawTrail.map((p) => ({
-          date: p.date || p.period || '',
-          x: isNum(p.x) ? toNum(p.x) : (isNum(p.growth) ? toNum(p.growth) : (isNum(p.growth_score) ? toNum(p.growth_score) : null)),
-          y: isNum(p.y) ? toNum(p.y) : (isNum(p.inflation) ? toNum(p.inflation) : (isNum(p.inflation_score) ? toNum(p.inflation_score) : null)),
-          quadrant: p.quadrant || p.label || ''
-        })).filter((p) => isNum(p.x) && isNum(p.y))
+      ? rawTrail.map((p) => {
+          const x = isNum(p.x) ? toNum(p.x) : (isNum(p.growth) ? toNum(p.growth) : (isNum(p.growth_score) ? toNum(p.growth_score) : null));
+          const y = isNum(p.y) ? toNum(p.y) : (isNum(p.inflation) ? toNum(p.inflation) : (isNum(p.inflation_score) ? toNum(p.inflation_score) : null));
+          return {
+            date: p.date || p.period || '',
+            x,
+            y,
+            quadrant: p.quadrant_label || p.quadrant || p.label || inferQuadrantName(x, y)
+          };
+        }).filter((p) => isNum(p.x) && isNum(p.y))
       : [];
 
     const last = trajectory.length ? trajectory[trajectory.length - 1] : null;
     return {
-      label: reg.current_quadrant || reg.label || reg.name || (last && last.quadrant) || '待定',
+      label: reg.quadrant_label || reg.current_quadrant || reg.label || reg.name || (last && last.quadrant) || '待定',
       growthScore: isNum(reg.growth_score) ? toNum(reg.growth_score) : (isNum(reg.x) ? toNum(reg.x) : (last ? last.x : null)),
       inflationScore: isNum(reg.inflation_score) ? toNum(reg.inflation_score) : (isNum(reg.y) ? toNum(reg.y) : (last ? last.y : null)),
       basisNote: reg.basis_note || reg.methodology || reg.summary || '基于官方实体增长动量与核心通胀相对 2% 目标偏离度合成。',
@@ -726,11 +764,12 @@
   }
 
   function renderRegimeBriefHTML(regime) {
+    const scoreDec = (isNum(regime.growthScore) && Math.abs(regime.growthScore) >= 5) ? 1 : 2;
     const trailRows = regime.trajectory.slice(-6).reverse().map((p, idx) =>
       '<div class="regime-trail-row' + (idx === 0 ? ' is-current' : '') + '">' +
       '<span class="tabular">' + escapeHtml(p.date || '—') + '</span>' +
       '<span>' + escapeHtml(p.quadrant || '—') + '</span>' +
-      '<span class="tabular">G ' + formatSignedDelta(p.x, '', 2) + ' · I ' + formatSignedDelta(p.y, '', 2) + '</span>' +
+      '<span class="tabular">G ' + formatSignedDelta(p.x, '', scoreDec) + ' · I ' + formatSignedDelta(p.y, '', scoreDec) + '</span>' +
       '</div>'
     ).join('');
 
@@ -743,11 +782,11 @@
       '<div class="regime-coords">' +
       '<div class="regime-axis-item">' +
       '<span class="kpi-ribbon-label">增长动量轴 (X)</span>' +
-      '<span class="metric-value-md tabular">' + (isNum(regime.growthScore) ? formatSignedDelta(regime.growthScore, '', 2) : 'N/A') + '</span>' +
+      '<span class="metric-value-md tabular">' + (isNum(regime.growthScore) ? formatSignedDelta(regime.growthScore, '', scoreDec) : 'N/A') + '</span>' +
       '</div>' +
       '<div class="regime-axis-item">' +
       '<span class="kpi-ribbon-label">通胀压力轴 (Y)</span>' +
-      '<span class="metric-value-md tabular">' + (isNum(regime.inflationScore) ? formatSignedDelta(regime.inflationScore, '', 2) : 'N/A') + '</span>' +
+      '<span class="metric-value-md tabular">' + (isNum(regime.inflationScore) ? formatSignedDelta(regime.inflationScore, '', scoreDec) : 'N/A') + '</span>' +
       '</div>' +
       '</div>' +
       '<p class="regime-basis"><strong>口径说明：</strong>' + escapeHtml(regime.basisNote) + '</p>' +
@@ -760,26 +799,33 @@
 
   function normalizeTransmissionChain(raw) {
     const defaults = [
-      { step: 'I', title: '领先与市场定价', summary: '周度初请、营建许可、5Y5Y 远期通胀预期与美债期限利差先行反映预期变化。', targetRoute: 'growth', metrics: [] },
+      { step: 'I', title: '领先与市场定价', summary: '周度初请、营建许可、5Y5Y 远期通胀预期与美债期限利差先行反映预期变化。', targetRoute: 'markets', metrics: [] },
       { step: 'II', title: '实体同步数据', summary: '非农就业、核心 CPI / PCE 与工业产出确认经济与通胀的实体运行斜率。', targetRoute: 'inflation', metrics: [] },
       { step: 'III', title: '联储与财政管道', summary: 'FOMC 利率锚、QT 缩表节奏与财政部 TGA / 发债久期结构共同决定美元净流动性。', targetRoute: 'markets', metrics: [] },
       { step: 'IV', title: '风险资产定价', summary: '10Y TIPS 实际利率、信用利差 HY OAS、VIX 与美元强弱直接映射权益估值分母。', targetRoute: 'markets', metrics: [] }
     ];
     if (!Array.isArray(raw) || raw.length === 0) return defaults;
     const numerals = ['I', 'II', 'III', 'IV'];
+    const idRouteMap = {
+      leading_market: 'markets',
+      real_activity: 'inflation',
+      fed_policy: 'markets',
+      risk_assets: 'markets'
+    };
     return raw.slice(0, 4).map((item, i) => ({
-      step: item.step || numerals[i] || String(i + 1),
-      title: item.title || item.stage || defaults[i].title,
-      summary: item.summary || item.reading || item.description || defaults[i].summary,
-      targetRoute: String(item.target_view || item.route || defaults[i].targetRoute).replace(/^#/, ''),
+      step: item.step || numerals[i] || String(item.stage || i + 1),
+      title: item.title || defaults[i].title,
+      summary: item.summary || item.subtitle || item.reading || item.description || defaults[i].summary,
+      targetRoute: String(item.target_view || item.route || idRouteMap[item.id] || defaults[i].targetRoute).replace(/^#/, ''),
       metrics: Array.isArray(item.key_metrics || item.metrics) ? (item.key_metrics || item.metrics) : []
     }));
   }
 
   function renderChainStage(st) {
-    const metricsHtml = (st.metrics || []).map((m) =>
-      '<span>' + escapeHtml(m.label || m.name || '') + ' <strong class="tabular">' + escapeHtml(m.value_display || m.value || 'N/A') + '</strong></span>'
-    ).join('');
+    const metricsHtml = (st.metrics || []).map((m) => {
+      const valStr = m.value_display || (isNum(m.value) ? formatValue(m.value, m.unit, undefined) : 'N/A');
+      return '<span>' + escapeHtml(m.label || m.name || '') + ' <strong class="tabular">' + escapeHtml(valStr) + '</strong></span>';
+    }).join('');
     return (
       '<a href="#' + escapeHtml(st.targetRoute) + '" class="chain-stage">' +
       '<div class="chain-stage-head">' +
@@ -845,9 +891,14 @@
     ];
 
     // FOMC target range
-    const targetRange = tools.fed_funds_target || fomc.target_range || fomc.current_range || 'N/A';
+    const targetRange = tools.fed_funds_target || fomc.range_text || fomc.target_range || fomc.current_range || 'N/A';
     const nextFomcEv = getUpcomingTier1Events().find((e) => /FOMC/i.test(String(e.indicator || e.title)));
-    const nextFomcCountdown = nextFomcEv ? formatCountdown(getEventTimestampMs(nextFomcEv)) : (fomc.next_meeting || '待排期');
+    const nextFomcCountdown = nextFomcEv
+      ? formatCountdown(getEventTimestampMs(nextFomcEv))
+      : (fomc.next_meeting_period || fomc.next_meeting || '待排期');
+    const latestDecisionDate = fomc.latest_meeting_date || fomc.latest_decision_date || fomc.decision_date || 'N/A';
+    const latestActionText = fomc.action || fomc.latest_action || '';
+    const isNetLiqPartial = (netLiq && netLiq.status === 'partial') || (walcl && walcl.status === 'partial');
 
     // TGA facts
     const tgaValStr = tgaDaily && isNum(tgaDaily.balance_b_usd) ? formatValue(tgaDaily.balance_b_usd, '$B', 1) : 'N/A';
@@ -888,8 +939,9 @@
       '<span class="status-stamp is-anchor">联邦基金目标区间</span>' +
       '</div>' +
       '<div class="fomc-facts-grid">' +
-      '<span><span class="fomc-fact-k">最新决议</span><span class="fomc-fact-v tabular">' + escapeHtml(fomc.latest_decision_date || fomc.decision_date || 'N/A') + '</span></span>' +
-      (fomc.latest_action ? '<span><span class="fomc-fact-k">决议动作</span><span class="fomc-fact-v">' + escapeHtml(fomc.latest_action) + '</span></span>' : '') +
+      '<span><span class="fomc-fact-k">最新决议</span><span class="fomc-fact-v tabular">' + escapeHtml(latestDecisionDate) + '</span></span>' +
+      (latestActionText ? '<span><span class="fomc-fact-k">决议动作</span><span class="fomc-fact-v">' + escapeHtml(latestActionText) + '</span></span>' : '') +
+      (fomc.vote && isNum(fomc.vote.for) ? '<span><span class="fomc-fact-k">投票</span><span class="fomc-fact-v tabular">' + fomc.vote.for + '–' + (fomc.vote.against || 0) + '</span></span>' : '') +
       '<span><span class="fomc-fact-k">下次 FOMC</span><span class="fomc-fact-v tabular tone-hot">' + escapeHtml(nextFomcCountdown) + '</span></span>' +
       '</div>' +
       readingGuideHTML('IORB（准备金余额利率）与 ON RRP 利率构成联邦基金利率走廊上下沿；QT 月度减持上限决定联储资产负债表被动收缩速度。') +
@@ -924,7 +976,8 @@
       '</div>' +
       '<div class="chart-legend" id="legend-netliq"></div>' +
       '<div class="chart-host" id="chart-netliq"></div>' +
-      '<p class="sheet-footnote tabular">公式：' + escapeHtml(mkt.net_liquidity_formula || 'NET_LIQUIDITY = WALCL - WTREGEN (TGA) - RRPONTSYD (ON RRP)') + '</p>' +
+      '<p class="sheet-footnote tabular">公式：' + escapeHtml(mkt.net_liquidity_formula || 'NET_LIQUIDITY = WALCL - WTREGEN (TGA) - RRPONTSYD (ON RRP)') +
+      (isNetLiqPartial ? ' · 注：当前免 Key 模式取自 Fed H.4.1 最新两期周三官方快照，配置 FRED_API_KEY 后将自动解锁 5 年周频完整历史。' : '') + '</p>' +
       '</div>' +
       '</section>' +
 
@@ -1160,11 +1213,14 @@
 
   function mapDirectiveCategory(cat) {
     const s = String(cat || '').toLowerCase();
-    if (s.includes('监管') || s.includes('法案') || s.includes('reg') || s.includes('supervis') || s.includes('rule') || s.includes('law')) {
-      return { key: 'regulation', label: '监管与法案', tone: 'warn' };
+    if (s.includes('监管') || s.includes('法案') || s.includes('reg') || s.includes('legislat') || s.includes('supervis') || s.includes('rule') || s.includes('law')) {
+      return { key: 'regulation', label: s.includes('legislat') ? '法案动态' : '监管与法案', tone: 'warn' };
     }
     if (s.includes('流动') || s.includes('liquid') || s.includes('repo') || s.includes('btfp') || s.includes('facility') || s.includes('balance')) {
       return { key: 'liquidity', label: '流动性', tone: 'cool' };
+    }
+    if (s.includes('monetary') || s.includes('policy') || s.includes('货币')) {
+      return { key: 'policy', label: '货币政策', tone: 'anchor' };
     }
     return { key: 'policy', label: cat || '货币政策', tone: 'anchor' };
   }
@@ -1344,10 +1400,21 @@
           name: cfg.title,
           unit: s ? s.unit : '',
           decimals: inferDecimals(s),
-          thresholds: s ? s.thresholds : []
+          thresholds: s ? s.thresholds : [],
+          emptyTitle: 'N/A',
+          emptySub: getUnavailableHint(s)
         });
       }
     });
+  }
+
+  function scaleSeriesHistory(s, divisor) {
+    if (!s || !Array.isArray(s.history)) return [];
+    if (!divisor || divisor === 1) return s.history;
+    return s.history.map((pt) => ({
+      date: pt.date,
+      value: isNum(pt.value) ? Number((toNum(pt.value) / divisor).toFixed(4)) : pt.value
+    }));
   }
 
   function drawNetLiquidityChart() {
@@ -1360,23 +1427,29 @@
     const tga = getSeries('markets', 'WTREGEN');
     const rrp = getSeries('markets', 'RRPONTSYD');
 
+    // Normalize WALCL (M USD -> $T) and WTREGEN (M USD -> $B) so dual axes align cleanly
+    const walclDiv = walcl && walcl.unit === 'M USD' ? 1e6 : 1;
+    const tgaDiv = tga && tga.unit === 'M USD' ? 1e3 : 1;
+    const walclHist = scaleSeriesHistory(walcl, walclDiv);
+    const tgaHist = scaleSeriesHistory(tga, tgaDiv);
+
     let series = [];
     if (state.netLiqMode === 'total') {
       series = [
-        { key: 'NET_LIQUIDITY', name: '净流动性 NET_LIQUIDITY', data: netLiq ? netLiq.history : [], color: C.COLORS.navy, area: true, unit: (netLiq && netLiq.unit) || '$T', decimals: 2 }
+        { key: 'NET_LIQUIDITY', name: '净流动性 NET_LIQUIDITY', data: netLiq ? netLiq.history : [], color: C.COLORS.navy, area: true, unit: '$T', decimals: 2 }
       ];
     } else if (state.netLiqMode === 'components') {
       series = [
-        { key: 'WALCL', name: '联储总资产 WALCL (左轴)', data: walcl ? walcl.history : [], color: C.COLORS.navy, axis: 'left', unit: (walcl && walcl.unit) || '$T', decimals: 2 },
-        { key: 'WTREGEN', name: '财政部账户 TGA (右轴)', data: tga ? tga.history : [], color: C.COLORS.ochre, axis: 'right', unit: (tga && tga.unit) || '$B', decimals: 0 },
-        { key: 'RRPONTSYD', name: '隔夜逆回购 ON RRP (右轴)', data: rrp ? rrp.history : [], color: C.COLORS.pine, axis: 'right', dash: '4 3', unit: (rrp && rrp.unit) || '$B', decimals: 0 }
+        { key: 'WALCL', name: '联储总资产 WALCL (左轴 $T)', data: walclHist, color: C.COLORS.navy, axis: 'left', unit: '$T', decimals: 2 },
+        { key: 'WTREGEN', name: '财政部账户 TGA (右轴 $B)', data: tgaHist, color: C.COLORS.ochre, axis: 'right', unit: '$B', decimals: 0 },
+        { key: 'RRPONTSYD', name: '隔夜逆回购 ON RRP (右轴 $B)', data: rrp ? rrp.history : [], color: C.COLORS.pine, axis: 'right', dash: '4 3', unit: '$B', decimals: 0 }
       ];
     } else {
       series = [
-        { key: 'NET_LIQUIDITY', name: '净流动性 (左轴)', data: netLiq ? netLiq.history : [], color: C.COLORS.navy, width: 2.3, axis: 'left', unit: (netLiq && netLiq.unit) || '$T', decimals: 2 },
-        { key: 'WALCL', name: '联储总资产 WALCL (左轴)', data: walcl ? walcl.history : [], color: C.COLORS.slate, dash: '5 3', axis: 'left', unit: (walcl && walcl.unit) || '$T', decimals: 2 },
-        { key: 'WTREGEN', name: 'TGA 余额 (右轴)', data: tga ? tga.history : [], color: C.COLORS.ochre, axis: 'right', unit: (tga && tga.unit) || '$B', decimals: 0 },
-        { key: 'RRPONTSYD', name: 'ON RRP (右轴)', data: rrp ? rrp.history : [], color: C.COLORS.pine, axis: 'right', unit: (rrp && rrp.unit) || '$B', decimals: 0 }
+        { key: 'NET_LIQUIDITY', name: '净流动性 (左轴 $T)', data: netLiq ? netLiq.history : [], color: C.COLORS.navy, width: 2.3, axis: 'left', unit: '$T', decimals: 2 },
+        { key: 'WALCL', name: '联储总资产 WALCL (左轴 $T)', data: walclHist, color: C.COLORS.slate, dash: '5 3', axis: 'left', unit: '$T', decimals: 2 },
+        { key: 'WTREGEN', name: 'TGA 余额 (右轴 $B)', data: tgaHist, color: C.COLORS.ochre, axis: 'right', unit: '$B', decimals: 0 },
+        { key: 'RRPONTSYD', name: 'ON RRP (右轴 $B)', data: rrp ? rrp.history : [], color: C.COLORS.pine, axis: 'right', unit: '$B', decimals: 0 }
       ];
     }
 
@@ -1436,14 +1509,30 @@
   }
 
   function normalizeSepPoints(fomc) {
-    const raw = fomc.sep || fomc.dot_plot || fomc.projections || [];
+    const raw = fomc.sep_median || fomc.sep || fomc.dot_plot || fomc.projections || [];
+    // Find prior SEP median map from sep_by_date (second latest date)
+    let priorMap = {};
+    if (fomc.sep_by_date && typeof fomc.sep_by_date === 'object') {
+      const dates = Object.keys(fomc.sep_by_date).sort();
+      if (dates.length >= 2) {
+        const priorObj = fomc.sep_by_date[dates[dates.length - 2]];
+        if (priorObj && priorObj.median && typeof priorObj.median === 'object') {
+          priorMap = priorObj.median;
+        }
+      }
+    }
     if (Array.isArray(raw) && raw.length > 0) {
-      return raw.map((p, idx) => ({
-        horizon: String(p.horizon || p.year || p.label || ('Y' + (idx + 1))),
-        median: isNum(p.median) ? toNum(p.median) : (isNum(p.value) ? toNum(p.value) : null),
-        prior_median: isNum(p.prior_median) ? toNum(p.prior_median) : (isNum(p.previous) ? toNum(p.previous) : null),
-        isCurrent: Boolean(p.is_current || idx === 0)
-      })).filter((p) => isNum(p.median));
+      return raw.map((p, idx) => {
+        const horizon = String(p.horizon || p.year || p.label || ('Y' + (idx + 1)));
+        const med = isNum(p.precise) ? toNum(p.precise) : (isNum(p.median) ? toNum(p.median) : (isNum(p.display) ? toNum(p.display) : (isNum(p.value) ? toNum(p.value) : null)));
+        const priorVal = isNum(p.prior_median) ? toNum(p.prior_median) : (isNum(p.previous) ? toNum(p.previous) : (isNum(priorMap[horizon]) ? toNum(priorMap[horizon]) : null));
+        return {
+          horizon,
+          median: med,
+          prior_median: priorVal,
+          isCurrent: Boolean(p.is_current || idx === 0)
+        };
+      }).filter((p) => isNum(p.median));
     }
     return [];
   }
@@ -1659,17 +1748,60 @@
     });
   }
 
-  function normalizeBreakdownTree(raw) {
+  function normalizeBreakdownTree(raw, tabKey) {
     if (!raw) return [];
+    // Real schema: cpi_breakdown has { tree: { id, label, ..., children: [...] } }
+    if (raw.tree && typeof raw.tree === 'object') {
+      const rootNode = normalizeTreeNode(raw.tree, 'root');
+      if (tabKey && rootNode.children.length > 0 && !state.expandedNodes.has('__init_' + tabKey)) {
+        state.expandedNodes.add('__init_' + tabKey);
+        state.expandedNodes.add(tabKey + ':' + rootNode.id);
+      }
+      return [rootNode];
+    }
     const list = Array.isArray(raw) ? raw : (raw.items || raw.rows || raw.components || []);
     if (!Array.isArray(list)) return [];
-    return list.map((item, idx) => normalizeTreeNode(item, 'n-' + idx));
+
+    // Prepend BEA official supercore for PCE if present
+    let flat = list.slice();
+    if (raw.supercore && typeof raw.supercore === 'object' && !flat.some((x) => /supercore/i.test(String(x.label || '')))) {
+      flat.unshift({ ...raw.supercore, id: 'pce-supercore' });
+    }
+
+    // Group flat items by `parent` if present (e.g., ppi_breakdown)
+    const hasParents = flat.some((it) => it && it.parent);
+    if (hasParents) {
+      const groups = new Map();
+      const top = [];
+      flat.forEach((it, idx) => {
+        const node = normalizeTreeNode(it, 'n-' + idx);
+        if (it.parent) {
+          const pKey = String(it.parent);
+          if (!groups.has(pKey)) {
+            const pNode = { id: 'grp-' + groups.size, label: pKey, code: '', weight: null, mom: null, yoy: null, ann_3m: null, note: '', children: [] };
+            groups.set(pKey, pNode);
+            top.push(pNode);
+            if (tabKey && !state.expandedNodes.has('__init_' + tabKey)) {
+              state.expandedNodes.add(tabKey + ':' + pNode.id);
+            }
+          }
+          groups.get(pKey).children.push(node);
+        } else {
+          top.push(node);
+        }
+      });
+      if (tabKey) state.expandedNodes.add('__init_' + tabKey);
+      return top;
+    }
+
+    return flat.map((item, idx) => normalizeTreeNode(item, 'n-' + idx));
   }
 
   function normalizeTreeNode(item, fallbackId) {
     const id = String(item.id || item.series_id || item.seriesId || fallbackId);
     const mom = isNum(item.mom) ? toNum(item.mom) : (isNum(item.value) ? toNum(item.value) : null);
     const yoy = isNum(item.yoy) ? toNum(item.yoy) : null;
+    const ann3m = isNum(item.ann_3m) ? toNum(item.ann_3m) : null;
     const weight = isNum(item.weight) ? toNum(item.weight) : (isNum(item.weight_pct) ? toNum(item.weight_pct) : null);
     const children = Array.isArray(item.children)
       ? item.children.map((ch, i) => normalizeTreeNode(ch, id + '-' + i))
@@ -1681,18 +1813,21 @@
       weight,
       mom,
       yoy,
+      ann3m,
       note: item.note || '',
       children
     };
   }
 
   function renderBreakdownTreeHTML(raw, tabKey) {
-    const nodes = normalizeBreakdownTree(raw);
+    const nodes = normalizeBreakdownTree(raw, tabKey);
     if (nodes.length === 0) {
       return '<div class="chart-empty"><div class="chart-empty-title">暂无 ' + escapeHtml(tabKey.toUpperCase()) + ' 分项拆解数据</div><div class="chart-empty-sub">合入 Schema v2 inflation.json 后自动渲染父子分项权重与涨跌热度。</div></div>';
     }
 
-    const hasWeight = nodes.some((n) => n.weight !== null || n.children.some((c) => c.weight !== null));
+    const checkAny = (list, pred) => list.some((n) => pred(n) || checkAny(n.children || [], pred));
+    const hasWeight = checkAny(nodes, (n) => n.weight !== null);
+    const hasAnn3m = checkAny(nodes, (n) => n.ann3m !== null);
     const rows = [];
 
     function pushNode(node, depth) {
@@ -1702,6 +1837,7 @@
 
       const momCell = renderHeatCell(node.mom, '%', 0.3, 0.0);
       const yoyCell = renderHeatCell(node.yoy, '%', 3.0, 2.0);
+      const ann3Cell = renderHeatCell(node.ann3m, '%', 3.0, 2.0);
 
       rows.push(
         '<tr class="' + rowCls + '">' +
@@ -1715,6 +1851,7 @@
         (hasWeight ? '<td class="is-num tabular">' + (node.weight !== null ? node.weight.toFixed(1) + '%' : '—') + '</td>' : '') +
         '<td class="is-num tabular">' + momCell + '</td>' +
         '<td class="is-num tabular">' + yoyCell + '</td>' +
+        (hasAnn3m ? '<td class="is-num tabular">' + ann3Cell + '</td>' : '') +
         '<td class="metric-label-sub">' + escapeHtml(node.note || '—') + '</td>' +
         '</tr>'
       );
@@ -1726,7 +1863,10 @@
 
     nodes.forEach((n) => pushNode(n, 0));
 
+    const metaPeriod = raw && raw.period ? `统计期：${raw.period}` + (raw.released_at ? ` · 发布日：${raw.released_at}` : '') + (raw.source ? ` · ${raw.source}` : '') : '';
+
     return (
+      (metaPeriod ? '<div class="metric-label-sub tabular" style="margin-bottom:8px">' + escapeHtml(metaPeriod) + '</div>' : '') +
       '<div class="table-scroll">' +
       '<table class="ledger-table">' +
       '<thead><tr>' +
@@ -1734,6 +1874,7 @@
       (hasWeight ? '<th class="is-num">权重</th>' : '') +
       '<th class="is-num">环比 MoM</th>' +
       '<th class="is-num">同比 YoY</th>' +
+      (hasAnn3m ? '<th class="is-num">3M 年化</th>' : '') +
       '<th>结构说明</th>' +
       '</tr></thead>' +
       '<tbody>' + rows.join('') + '</tbody>' +
@@ -1786,7 +1927,7 @@
     const expandAllBtn = document.getElementById('btn-expand-all-bd');
     if (expandAllBtn && bdHost) {
       expandAllBtn.addEventListener('click', () => {
-        const nodes = normalizeBreakdownTree(inf[state.breakdownTab + '_breakdown']);
+        const nodes = normalizeBreakdownTree(inf[state.breakdownTab + '_breakdown'], state.breakdownTab);
         const parentIds = [];
         const walk = (n) => {
           if (n.children.length > 0) {
@@ -1930,7 +2071,9 @@
       windowKey: state.timeWindow,
       height: 235,
       series: [{ key: 'ICSA', name: '初请失业金 ICSA', data: icsa ? icsa.history : [], color: C.COLORS.navy, area: true, unit: (icsa && icsa.unit) || 'K', decimals: 0 }],
-      thresholds: icsa && Array.isArray(icsa.thresholds) ? icsa.thresholds : []
+      thresholds: icsa && Array.isArray(icsa.thresholds) ? icsa.thresholds : [],
+      emptyTitle: '周度初请失业金（ICSA）暂缺',
+      emptySub: getUnavailableHint(icsa)
     });
 
     C.renderLineChart(document.getElementById('chart-labor-jolts'), {
@@ -2033,19 +2176,27 @@
     if (!Array.isArray(rows) || rows.length === 0) {
       return '<div class="metric-label-sub">当前暂无季度 ECI 分项表数据。</div>';
     }
+    const warning = eciDetail && eciDetail.caliber_warning && eciDetail.caliber_warning.text
+      ? '<p class="sheet-footnote">口径提示（' + escapeHtml(eciDetail.caliber_warning.effective || '') + '）：' + escapeHtml(eciDetail.caliber_warning.text) + '</p>'
+      : '';
     return (
       '<div class="table-scroll"><table class="ledger-table">' +
-      '<thead><tr><th>分项</th><th class="is-num">季调环比 QoQ</th><th class="is-num">同比 YoY</th><th>说明</th></tr></thead>' +
+      '<thead><tr><th>分项</th><th class="is-num">季调 3M 环比</th><th class="is-num">12M 同比</th><th>说明</th></tr></thead>' +
       '<tbody>' +
-      rows.map((r) =>
-        '<tr>' +
-        '<td><strong>' + escapeHtml(r.label || r.name || '—') + '</strong></td>' +
-        '<td class="is-num tabular">' + (isNum(r.qoq || r.value) ? formatValue(r.qoq ?? r.value, '%', 1) : 'N/A') + '</td>' +
-        '<td class="is-num tabular">' + (isNum(r.yoy) ? formatValue(r.yoy, '%', 1) : 'N/A') + '</td>' +
-        '<td class="metric-label-sub">' + escapeHtml(r.note || '—') + '</td>' +
-        '</tr>'
-      ).join('') +
-      '</tbody></table></div>'
+      rows.map((r) => {
+        const v3 = isNum(r.value3m) ? r.value3m : (isNum(r.qoq) ? r.qoq : (isNum(r.value) ? r.value : null));
+        const v12 = isNum(r.value12m) ? r.value12m : (isNum(r.yoy) ? r.yoy : null);
+        return (
+          '<tr>' +
+          '<td><strong>' + escapeHtml(r.label || r.name || '—') + '</strong></td>' +
+          '<td class="is-num tabular">' + (v3 !== null ? formatValue(v3, '%', 1) : 'N/A') + '</td>' +
+          '<td class="is-num tabular">' + (v12 !== null ? formatValue(v12, '%', 1) : 'N/A') + '</td>' +
+          '<td class="metric-label-sub">' + escapeHtml(r.note || '—') + '</td>' +
+          '</tr>'
+        );
+      }).join('') +
+      '</tbody></table></div>' +
+      warning
     );
   }
 
@@ -2129,14 +2280,18 @@
 
     C.renderLineChart(document.getElementById('chart-growth-indpro'), {
       windowKey: state.timeWindow,
-      height: 230,
-      series: [{ key: 'INDPRO', name: '工业产出 INDPRO', data: indpro ? indpro.history : [], color: C.COLORS.navy, area: true, unit: (indpro && indpro.unit) || '', decimals: 1 }]
+      height: 210,
+      series: [{ key: 'INDPRO', name: '工业产出 INDPRO', data: indpro ? indpro.history : [], color: C.COLORS.navy, area: true, unit: (indpro && indpro.unit) || '', decimals: 1 }],
+      emptyTitle: '工业产出指数（INDPRO）暂缺',
+      emptySub: getUnavailableHint(indpro)
     });
 
     C.renderLineChart(document.getElementById('chart-growth-permit'), {
       windowKey: state.timeWindow,
-      height: 230,
-      series: [{ key: 'PERMIT', name: '新屋营建许可 PERMIT', data: permit ? permit.history : [], color: C.COLORS.pine, area: true, unit: (permit && permit.unit) || 'K', decimals: 0 }]
+      height: 210,
+      series: [{ key: 'PERMIT', name: '新屋营建许可 PERMIT', data: permit ? permit.history : [], color: C.COLORS.pine, area: true, unit: (permit && permit.unit) || 'K', decimals: 0 }],
+      emptyTitle: '新屋营建许可（PERMIT）暂缺',
+      emptySub: getUnavailableHint(permit)
     });
   }
 
@@ -2160,13 +2315,25 @@
   }
 
   function renderGdpComponentsTableHTML(comps) {
-    const rows = Array.isArray(comps) ? comps : (comps && (comps.items || comps.rows || comps.components)) || [];
+    const rows = Array.isArray(comps)
+      ? comps
+      : (comps && (comps.contributions || comps.items || comps.rows || comps.components)) || [];
     if (!Array.isArray(rows) || rows.length === 0) {
       return '<div class="metric-label-sub">当前暂无季度 GDP 分项贡献明细。</div>';
     }
+    const hasRate = rows.some((r) => isNum(r.rate) || isNum(r.qoq_saar));
+    const metaLine = comps && comps.period
+      ? '<div class="metric-label-sub tabular">' + escapeHtml(comps.period) +
+        (comps.released_at ? ' · 发布日 ' + escapeHtml(comps.released_at) : '') +
+        (comps.source ? ' · ' + escapeHtml(comps.source) : '') + '</div>'
+      : '';
+    const identityLine = comps && comps.identity && comps.identity.formula
+      ? '<p class="sheet-footnote tabular">' + escapeHtml(comps.identity.label || '恒等式') + '：' + escapeHtml(comps.identity.formula) + '</p>'
+      : '';
     return (
+      metaLine +
       '<div class="table-scroll"><table class="ledger-table">' +
-      '<thead><tr><th>分项</th><th class="is-num">增长贡献 (pp)</th><th class="is-num">增速 (%)</th><th>说明</th></tr></thead>' +
+      '<thead><tr><th>分项</th><th class="is-num">增长贡献 (pp)</th>' + (hasRate ? '<th class="is-num">增速 (%)</th>' : '') + '<th>说明</th></tr></thead>' +
       '<tbody>' +
       rows.map((r) => {
         const contrib = isNum(r.contribution) ? toNum(r.contribution) : (isNum(r.value) ? toNum(r.value) : null);
@@ -2175,12 +2342,13 @@
           '<tr>' +
           '<td><strong>' + escapeHtml(r.label || r.name || '—') + '</strong></td>' +
           '<td class="is-num tabular">' + (contrib !== null ? renderHeatCell(contrib, 'pp', 999, -0.01) : 'N/A') + '</td>' +
-          '<td class="is-num tabular">' + (rate !== null ? formatValue(rate, '%', 1) : '—') + '</td>' +
+          (hasRate ? '<td class="is-num tabular">' + (rate !== null ? formatValue(rate, '%', 1) : '—') + '</td>' : '') +
           '<td class="metric-label-sub">' + escapeHtml(r.note || '—') + '</td>' +
           '</tr>'
         );
       }).join('') +
-      '</tbody></table></div>'
+      '</tbody></table></div>' +
+      identityLine
     );
   }
 
@@ -2204,7 +2372,8 @@
       return String(a.release_et || a.period).localeCompare(String(b.release_et || b.period));
     });
 
-    // Readability rule: ONLY display consensus/surprise column when at least one visible event has non-null consensus!
+    // Readability rule: hide Consensus and Previous columns automatically when all visible rows are null
+    const hasPrevious = filtered.some((ev) => ev.previous !== null && ev.previous !== undefined && ev.previous !== '');
     const hasConsensus = filtered.some((ev) => ev.consensus !== null && ev.consensus !== undefined && ev.consensus !== '');
 
     root.innerHTML =
@@ -2239,12 +2408,12 @@
           '<th>发布时间 (' + (state.tz === 'ET' ? 'ET 主显' : 'BJT 主显') + ')</th>' +
           '<th>指标与数据期</th>' +
           '<th>发布机构</th>' +
-          '<th class="is-num">前值</th>' +
+          (hasPrevious ? '<th class="is-num">前值</th>' : '') +
           (hasConsensus ? '<th class="is-num">一致预期</th>' : '') +
           '<th class="is-num">公布值 / 倒计时</th>' +
           '</tr></thead>' +
           '<tbody>' +
-          filtered.map((ev) => renderCalendarRow(ev, hasConsensus)).join('') +
+          filtered.map((ev) => renderCalendarRow(ev, hasPrevious, hasConsensus)).join('') +
           '</tbody></table></div>');
 
     const tierCtrl = document.getElementById('cal-tier-ctrl');
@@ -2268,7 +2437,7 @@
     }
   }
 
-  function renderCalendarRow(ev, hasConsensus) {
+  function renderCalendarRow(ev, hasPrevious, hasConsensus) {
     const primaryT = state.tz === 'ET' ? (ev.release_et || ev.release_bjt || '待定') : (ev.release_bjt || ev.release_et || '待定');
     const secondaryT = state.tz === 'ET' ? ev.release_bjt : ev.release_et;
     const targetRoute = routeForIndicator(ev.indicator || ev.title);
@@ -2286,7 +2455,7 @@
       '<td><a class="cal-ind-link" href="#' + targetRoute + '">' + escapeHtml(ev.title || ev.indicator) + '</a>' +
       (ev.period ? '<span class="cal-sub-time">统计期：' + escapeHtml(ev.period) + '</span>' : '') + '</td>' +
       '<td class="metric-label-sub">' + escapeHtml(ev.source || '—') + '</td>' +
-      '<td class="is-num tabular">' + escapeHtml(ev.previous !== null && ev.previous !== undefined && ev.previous !== '' ? ev.previous : '—') + '</td>' +
+      (hasPrevious ? '<td class="is-num tabular">' + escapeHtml(ev.previous !== null && ev.previous !== undefined && ev.previous !== '' ? ev.previous : '—') + '</td>' : '') +
       (hasConsensus ? '<td class="is-num tabular">' + escapeHtml(ev.consensus !== null && ev.consensus !== undefined && ev.consensus !== '' ? ev.consensus : '—') + '</td>' : '') +
       '<td class="is-num">' + actualCell + '</td>' +
       '</tr>'
