@@ -85,10 +85,21 @@
     return s;
   }
 
-  function formatValue(val, unit, decimals) {
-    if (!isNum(val)) return 'N/A';
+  function normalizeZero(val, decimals) {
+    const n = toNum(val);
+    if (!Number.isFinite(n)) return 0;
+    const d = decimals != null && Number.isFinite(Number(decimals))
+      ? Math.max(0, Math.min(12, Math.floor(Number(decimals))))
+      : 10;
+    const rounded = Number(n.toFixed(d));
+    if (Math.abs(rounded) < 1e-12 || Object.is(rounded, -0)) return 0;
+    return rounded;
+  }
+
+  function prepareValue(val, unit, decimals) {
     let n = toNum(val);
     let u = unit || '';
+    let dec = decimals;
     if (u === 'M USD' || u === '$M') {
       if (Math.abs(n) >= 1000000) {
         n = n / 1000000;
@@ -107,26 +118,27 @@
       u = 'bp';
     } else if (u === 'USD/bbl') {
       u = '$/bbl';
-    } else if (u === 'contracts_axis') {
-      const negA = n < 0;
-      const absA = Math.abs(n);
-      if (absA >= 1000000) return (negA ? '-' : '') + (absA / 1000000).toFixed(1).replace(/\.0$/, '') + 'M';
-      if (absA >= 1000) return (negA ? '-' : '') + Math.round(absA / 1000) + 'K';
-      return (negA ? '-' : '') + String(Math.round(absA));
     } else if (u === 'ratio') {
       u = '';
-      if (decimals == null) decimals = Math.abs(n) < 1 ? 4 : 3;
+      if (dec == null) dec = Math.abs(n) < 1 ? 4 : 3;
     } else if (u === 'pts' || u === 'index') {
       u = '';
     }
+    const absRaw = Math.abs(n);
+    const d = dec != null ? dec : (u === '$T' ? 2 : u === '$B' ? (absRaw >= 100 ? 1 : 2) : (u === 'bp' || u === 'K' || u === '千人' || u === '手') ? 0 : (absRaw >= 1000 ? 0 : absRaw >= 100 ? 1 : 2));
+    const cleanN = normalizeZero(n, d);
+    return { n: cleanN, u, d };
+  }
+
+  function formatPrepared(prep, signed) {
+    const { n, u, d } = prep;
     const neg = n < 0;
     const absN = Math.abs(n);
-    const d = decimals != null ? decimals : (u === '$T' ? 2 : u === '$B' ? (absN >= 100 ? 1 : 2) : (u === 'bp' || u === 'K' || u === '千人' || u === '手') ? 0 : (absN >= 1000 ? 0 : absN >= 100 ? 1 : 2));
     const formatted = absN.toLocaleString('en-US', {
       minimumFractionDigits: d,
       maximumFractionDigits: d
     });
-    const signPrefix = neg ? '-' : '';
+    const signPrefix = neg ? '-' : (signed && n > 0 ? '+' : '');
     if (!u) return signPrefix + formatted;
     if (u === '%' || u === 'pp' || u === 'bp') return signPrefix + formatted + u;
     if (u === '$/bbl') return signPrefix + '$' + formatted + '/bbl';
@@ -138,11 +150,28 @@
     return signPrefix + formatted + ' ' + u;
   }
 
+  function formatValue(val, unit, decimals) {
+    if (!isNum(val)) return 'N/A';
+    if (unit === 'contracts_axis') {
+      const nRaw = toNum(val);
+      const absA = Math.abs(nRaw);
+      if (absA >= 1000000) {
+        const scaled = normalizeZero(nRaw / 1000000, 1);
+        return (scaled < 0 ? '-' : '') + Math.abs(scaled).toFixed(1).replace(/\.0$/, '') + 'M';
+      }
+      if (absA >= 1000) {
+        const scaled = normalizeZero(nRaw / 1000, 0);
+        return (scaled < 0 ? '-' : '') + String(Math.abs(scaled)) + 'K';
+      }
+      const scaled = normalizeZero(nRaw, 0);
+      return (scaled < 0 ? '-' : '') + String(Math.abs(scaled));
+    }
+    return formatPrepared(prepareValue(val, unit, decimals), false);
+  }
+
   function formatSignedDelta(delta, unit, decimals) {
     if (!isNum(delta)) return '';
-    const n = toNum(delta);
-    const sign = n > 0 ? '+' : '';
-    return sign + formatValue(n, unit, decimals);
+    return formatPrepared(prepareValue(delta, unit, decimals), true);
   }
 
   function filterHistoryByWindow(history, windowKey) {
@@ -192,7 +221,7 @@
     const niceMax = Math.ceil(maxVal / niceStep) * niceStep;
     const ticks = [];
     for (let v = niceMin; v <= niceMax + niceStep * 0.5; v += niceStep) {
-      ticks.push(Number(v.toFixed(10)));
+      ticks.push(normalizeZero(v, 10));
       if (ticks.length > 12) break;
     }
     return { min: niceMin, max: niceMax, ticks };
@@ -207,6 +236,143 @@
     }
     if (text !== undefined && text !== null) el.textContent = String(text);
     return el;
+  }
+
+  function estimateLabelWidth(text) {
+    let w = 0;
+    for (const ch of String(text || '')) {
+      w += ch.charCodeAt(0) > 255 ? 10.5 : 6.2;
+    }
+    return Math.max(24, w);
+  }
+
+  function buildThresholdLabelsLayer(labels, padLeft, padTop, plotW, plotH) {
+    const group = svgEl('g', {
+      class: 'threshold-labels-top',
+      style: 'pointer-events:none'
+    });
+    if (!Array.isArray(labels) || labels.length === 0) return group;
+
+    const plotBottom = padTop + plotH;
+    const positioned = labels.map((tl) => {
+      const lineY = tl.lineY != null ? tl.lineY : tl.y;
+      let labelY;
+      // When threshold sits near the very bottom of the chart (e.g. 0.0% at axis bottom), lift 6-7px above dashed line
+      if (lineY >= plotBottom - 16) {
+        labelY = lineY - 7;
+      } else if (lineY - 6 < padTop + 12) {
+        labelY = lineY + 14;
+      } else {
+        labelY = lineY - 6;
+      }
+      labelY = Math.max(padTop + 12, Math.min(plotBottom - 5, labelY));
+      return { ...tl, y: labelY };
+    });
+
+    // Gentle de-collision for multiple labels sharing the same side
+    for (const anchorSide of ['start', 'end']) {
+      const sideItems = positioned.filter((p) => p.anchor === anchorSide).sort((a, b) => a.y - b.y);
+      for (let i = 1; i < sideItems.length; i++) {
+        if (sideItems[i].y - sideItems[i - 1].y < 17) {
+          const shifted = sideItems[i - 1].y + 17;
+          if (shifted <= plotBottom - 5) {
+            sideItems[i].y = shifted;
+          } else if (sideItems[i - 1].y - 17 >= padTop + 12) {
+            sideItems[i - 1].y -= 17;
+          }
+        }
+      }
+    }
+
+    for (const tl of positioned) {
+      const estW = estimateLabelWidth(tl.label);
+      const pillPadX = 4.5;
+      const pillH = 15;
+      const pillW = estW + pillPadX * 2;
+      let pillX = tl.anchor === 'end' ? tl.x - estW - pillPadX : tl.x - pillPadX;
+      pillX = Math.max(padLeft + 2, Math.min(padLeft + plotW - pillW - 2, pillX));
+      const pillY = tl.y - 11;
+
+      const bgRect = svgEl('rect', {
+        class: 'threshold-label-bg',
+        x: pillX.toFixed(1),
+        y: pillY.toFixed(1),
+        width: pillW.toFixed(1),
+        height: pillH.toFixed(1),
+        rx: 2,
+        ry: 2,
+        fill: '#FAF7F2',
+        'fill-opacity': '0.92',
+        stroke: '#E5DEC9',
+        'stroke-width': '0.6'
+      });
+      const textEl = svgEl('text', {
+        x: tl.x,
+        y: tl.y,
+        'text-anchor': tl.anchor,
+        fill: tl.col,
+        'font-size': 10.5,
+        'font-weight': 600,
+        class: 'chart-threshold-label',
+        'paint-order': 'stroke',
+        stroke: '#FAF7F2',
+        'stroke-width': '3px',
+        'stroke-linejoin': 'round'
+      }, tl.label);
+
+      group.appendChild(bgRect);
+      group.appendChild(textEl);
+    }
+    return group;
+  }
+
+  function fitThresholdLabelPills(svg, padLeft, padTop, plotW, plotH) {
+    const group = svg.querySelector('g.threshold-labels-top');
+    if (!group) return;
+    const texts = group.querySelectorAll('text.chart-threshold-label');
+    const bgs = group.querySelectorAll('rect.threshold-label-bg');
+    const padX = 4;
+    const padY = 1.5;
+    texts.forEach((textEl, idx) => {
+      const bgRect = bgs[idx];
+      if (!bgRect || typeof textEl.getBBox !== 'function') return;
+      try {
+        const bb = textEl.getBBox();
+        if (!bb || !(bb.width > 0) || !(bb.height > 0)) return;
+        let rx = bb.x - padX;
+        const rw = bb.width + padX * 2;
+        const rh = bb.height + padY * 2;
+        let ry = bb.y - padY;
+        const minX = padLeft + 1.5;
+        const maxX = padLeft + plotW - 1.5;
+        if (rx < minX) {
+          const shift = minX - rx;
+          rx = minX;
+          const curTx = Number(textEl.getAttribute('x') || 0);
+          textEl.setAttribute('x', (curTx + shift).toFixed(1));
+        } else if (rx + rw > maxX) {
+          const shift = (rx + rw) - maxX;
+          rx = Math.max(minX, rx - shift);
+          const curTx = Number(textEl.getAttribute('x') || 0);
+          textEl.setAttribute('x', (curTx - shift).toFixed(1));
+        }
+        const minY = padTop + 1;
+        const maxY = padTop + plotH - 1;
+        if (ry < minY) {
+          const dy = minY - ry;
+          ry = minY;
+          textEl.setAttribute('y', (Number(textEl.getAttribute('y') || 0) + dy).toFixed(1));
+        } else if (ry + rh > maxY) {
+          const dy = (ry + rh) - maxY;
+          ry = Math.max(minY, ry - dy);
+          textEl.setAttribute('y', (Number(textEl.getAttribute('y') || 0) - dy).toFixed(1));
+        }
+        bgRect.setAttribute('x', rx.toFixed(1));
+        bgRect.setAttribute('y', ry.toFixed(1));
+        bgRect.setAttribute('width', rw.toFixed(1));
+        bgRect.setAttribute('height', rh.toFixed(1));
+      } catch (_) {}
+    });
   }
 
   // --- Fixed Global Tooltip & Touch/Scroll Hover Cleanup Manager ---
@@ -564,10 +730,9 @@
         }));
         if (th.label) {
           const isLeft = th.align === 'left';
-          const labelY = y - 6 < padTop + 11 ? y + 14 : y - 6;
           deferredThresholdLabels.push({
-            x: isLeft ? padLeft + 6 : padLeft + plotW - 4,
-            y: labelY,
+            x: isLeft ? padLeft + 6 : padLeft + plotW - 6,
+            lineY: y,
             anchor: isLeft ? 'start' : 'end',
             col,
             label: th.label
@@ -627,22 +792,10 @@
         }
       }
 
-      // Render threshold text labels above series paths with warm-paper halo for crisp contrast
-      for (const tl of deferredThresholdLabels) {
-        svg.appendChild(svgEl('text', {
-          x: tl.x,
-          y: tl.y,
-          'text-anchor': tl.anchor,
-          fill: tl.col,
-          'font-size': 10.5,
-          'font-weight': 600,
-          class: 'chart-threshold-label',
-          'paint-order': 'stroke',
-          stroke: COLORS.paper,
-          'stroke-width': 3,
-          'stroke-linejoin': 'round'
-        }, tl.label));
-      }
+      // Threshold text labels are rendered in a dedicated top-most layer after data paths & dots
+      const thresholdTopGroup = deferredThresholdLabels.length > 0
+        ? buildThresholdLabelsLayer(deferredThresholdLabels, padLeft, padTop, plotW, plotH)
+        : null;
 
       // Crosshair hover layer
       const hoverLayer = svgEl('g', { style: 'display:none' });
@@ -776,9 +929,15 @@
       overlay.addEventListener('touchcancel', onLeave, { passive: true });
       overlay.addEventListener('pointercancel', onLeave, { passive: true });
       svg.appendChild(overlay);
+      if (thresholdTopGroup) {
+        svg.appendChild(thresholdTopGroup);
+      }
 
       container.innerHTML = '';
       container.appendChild(svg);
+      if (thresholdTopGroup) {
+        fitThresholdLabelPills(svg, padLeft, padTop, plotW, plotH);
+      }
     });
   }
 
@@ -882,7 +1041,14 @@
           'stroke-dasharray': '5 4'
         }));
         if (th.label) {
-          barThresholdLabels.push({ y, col, label: th.label });
+          const isLeft = th.align === 'left';
+          barThresholdLabels.push({
+            x: isLeft ? padLeft + 6 : padLeft + plotW - 6,
+            lineY: y,
+            anchor: isLeft ? 'start' : 'end',
+            col,
+            label: th.label
+          });
         }
       }
 
@@ -920,21 +1086,9 @@
         }
       });
 
-      for (const tl of barThresholdLabels) {
-        svg.appendChild(svgEl('text', {
-          x: padLeft + plotW - 4,
-          y: tl.y - 5,
-          'text-anchor': 'end',
-          fill: tl.col,
-          'font-size': 10.5,
-          'font-weight': 600,
-          class: 'chart-threshold-label',
-          'paint-order': 'stroke',
-          stroke: COLORS.paper,
-          'stroke-width': 3,
-          'stroke-linejoin': 'round'
-        }, tl.label));
-      }
+      const barThresholdTopGroup = barThresholdLabels.length > 0
+        ? buildThresholdLabelsLayer(barThresholdLabels, padLeft, padTop, plotW, plotH)
+        : null;
 
       // X axis labels
       const labelStep = Math.max(1, Math.ceil(pts.length / (width < 440 ? 4 : 6)));
@@ -1011,9 +1165,15 @@
       overlay.addEventListener('touchcancel', onLeave, { passive: true });
       overlay.addEventListener('pointercancel', onLeave, { passive: true });
       svg.appendChild(overlay);
+      if (barThresholdTopGroup) {
+        svg.appendChild(barThresholdTopGroup);
+      }
 
       container.innerHTML = '';
       container.appendChild(svg);
+      if (barThresholdTopGroup) {
+        fitThresholdLabelPills(svg, padLeft, padTop, plotW, plotH);
+      }
     });
   }
 
@@ -1775,7 +1935,8 @@
       : '';
     const circles = coords.map((c, i) => {
       const isLast = i === coords.length - 1;
-      return `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${isLast ? 3.8 : 2.6}" fill="${dotColor(c.score)}" stroke="${COLORS.surface}" stroke-width="${isLast ? 1.4 : 1}"><title>${escapeHtml(c.date)} · ${escapeHtml(c.label)} (${c.score >= 0 ? '+' : ''}${c.score.toFixed(2)})</title></circle>`;
+      const sc = normalizeZero(c.score, 2);
+      return `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${isLast ? 3.8 : 2.6}" fill="${dotColor(c.score)}" stroke="${COLORS.surface}" stroke-width="${isLast ? 1.4 : 1}"><title>${escapeHtml(c.date)} · ${escapeHtml(c.label)} (${sc > 0 ? '+' : ''}${sc.toFixed(2)})</title></circle>`;
     }).join('');
     return (
       `<svg class="speaker-spark-svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="历史立场分值走势">` +
@@ -1854,7 +2015,10 @@
     const last = pts[pts.length - 1];
     const dec = opts.decimals != null ? opts.decimals : 1;
     const unit = opts.unit != null ? opts.unit : '%';
-    const fmt = (v) => (v > 0 ? '+' : '') + v.toFixed(dec) + unit;
+    const fmt = (v) => {
+      const clean = normalizeZero(v, dec);
+      return (clean > 0 ? '+' : '') + clean.toFixed(dec) + unit;
+    };
     const titleText =
       (opts.label ? opts.label + ' · ' : '') +
       `${first.date.slice(0, 7)} ${fmt(first.value)} → ${last.date.slice(0, 7)} ${fmt(last.value)}`;
@@ -2041,6 +2205,7 @@
     BREAKDOWN_PALETTE,
     isNum,
     toNum,
+    normalizeZero,
     escapeHtml,
     formatValue,
     formatSignedDelta,

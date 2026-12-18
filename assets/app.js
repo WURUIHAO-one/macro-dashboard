@@ -7,9 +7,9 @@
   'use strict';
 
   const C = window.MacroCharts;
-  const { isNum, toNum, escapeHtml, formatValue, formatSignedDelta } = C;
+  const { isNum, toNum, normalizeZero, escapeHtml, formatValue, formatSignedDelta } = C;
 
-  const ROUTES = ['pulse', 'markets', 'desk', 'inflation', 'labor', 'growth', 'calendar'];
+  const ROUTES = ['pulse', 'markets', 'desk', 'inflation', 'labor', 'growth', 'calendar', 'speakers'];
   const DEFAULT_ROUTE = 'pulse';
 
   const state = {
@@ -210,11 +210,12 @@
     if (Array.isArray(s.thresholds) && s.thresholds.length > 0 && isNum(s.thresholds[0].value)) {
       const th = s.thresholds[0];
       const tv = toNum(th.value);
-      const diff = val - tv;
+      const dec = inferDecimals(s);
+      const diff = normalizeZero(val - tv, dec);
       const unit = s.unit === '%' ? 'pp' : (s.unit || '');
       const cmp = diff > 0 ? '高于' : diff < 0 ? '低于' : '持平';
-      const label = th.label || formatValue(tv, s.unit, inferDecimals(s));
-      const text = `${cmp} ${label} (${formatSignedDelta(diff, unit, inferDecimals(s))})`;
+      const label = th.label || formatValue(tv, s.unit, dec);
+      const text = `${cmp} ${label} (${formatSignedDelta(diff, unit, dec)})`;
       return { text, tone: inferSeriesTone(s) };
     }
     if (isNum(s.latest.percentile_5y)) {
@@ -408,43 +409,79 @@
       if (covDot) covDot.className = 'status-dot is-warn';
     }
 
-    // Populate coverage drawer
+    // Populate coverage drawer (stacked 2-row cards, zero horizontal overflow)
+    const SOURCE_DISPLAY_NAMES = {
+      FRED: 'FRED 官方经济数据库',
+      BLS: 'BLS 美国劳工统计局',
+      Treasury_YieldCurve: '财政部美债收益率曲线',
+      Treasury_FiscalData_TGA: '财政部 TGA 日频余额',
+      Treasury_Auctions: '财政部国债拍卖结果',
+      Treasury_UpcomingAuctions: '财政部即将发债排期',
+      NYFed_RRP: '纽约联储隔夜逆回购 (ON RRP)',
+      NYFed_SOFR: '纽约联储 SOFR 隔夜回购',
+      NYFed_EFFR: '纽约联储 EFFR 有效基金利率',
+      Fed_PRATES_IORB: '美联储 IORB 准备金利率',
+      NYFed_ACM_TermPremia: '纽约联储 ACM 期限溢价',
+      EIA_WTI_Crude: 'EIA WTI 原油现货',
+      CBOE_VIX: 'CBOE VIX 波动率指数',
+      CBOE_VolSurface: 'CBOE 波动率期限曲面',
+      Yahoo_CrossAsset_MOVE: 'Yahoo 跨资产与 MOVE',
+      CFTC_COT_TFF: 'CFTC COT 机构期货持仓',
+      ChicagoFed_NFCI: '芝加哥联储 NFCI 金融条件',
+      ClevelandFed_MedianCPI: '克利夫兰联储中位数 CPI',
+      ClevelandFed_Nowcast: '克利夫兰联储通胀 Nowcast',
+      ForexFactory_Calendar: 'ForexFactory 一致预期日历',
+      DallasFed_TrimmedPCE: '达拉斯联储截尾均值 PCE',
+      BEA_NIPA: 'BEA 国民账户 (GDP / PCE)',
+      Fed_H41: '美联储 H.4.1 资产负债表',
+      Fed_RSS: '美联储官方政策与监管公告',
+      Fed_Speeches: '美联储官员官方讲话库'
+    };
+
+    function renderSourceCard(rawName, statusRaw, noteRaw) {
+      const displayName = SOURCE_DISPLAY_NAMES[rawName] || String(rawName || 'Source').replace(/_/g, ' ');
+      const showCode = Boolean(SOURCE_DISPLAY_NAMES[rawName] && SOURCE_DISPLAY_NAMES[rawName] !== rawName);
+      const stLower = String(statusRaw || '').toLowerCase();
+      const noteStr = String(noteRaw || statusRaw || '');
+      const isBad = stLower === 'unavailable' || stLower === 'error' || stLower === 'failed';
+      const isPartial = !isBad && (
+        stLower === 'partial' ||
+        /partial note|http error 404|404|未配置|降级|fallback/i.test(noteStr)
+      );
+      const badgeCls = isBad ? 'is-bad' : isPartial ? 'is-warn' : 'is-ok';
+      const badgeTxt = isBad ? '不可用' : isPartial ? '部分降级' : '正常';
+      return (
+        '<div class="cov-source-item">' +
+        '<div class="cov-source-head">' +
+        '<div class="cov-source-title-wrap">' +
+        '<span class="cov-source-name">' + escapeHtml(displayName) + '</span>' +
+        (showCode ? '<span class="cov-source-code">' + escapeHtml(rawName) + '</span>' : '') +
+        '</div>' +
+        '<span class="cov-source-badge ' + badgeCls + '">' + badgeTxt + '</span>' +
+        '</div>' +
+        '<p class="cov-source-status">' + escapeHtml(noteStr || (isBad ? '数据源暂不可用' : '官方直连正常')) + '</p>' +
+        '</div>'
+      );
+    }
+
     if (covBody) {
       const sources = manifest && manifest.sources ? manifest.sources : null;
       if (sources && Array.isArray(sources) && sources.length > 0) {
         covBody.innerHTML = sources.map((src) => {
-          const ok = src.status === 'ok' || src.status === 'available' || src.ok === true;
-          return (
-            '<div class="cov-source-item">' +
-            '<span class="cov-source-name">' + escapeHtml(src.name || src.id || 'Source') + '</span>' +
-            '<span class="cov-source-status ' + (ok ? 'tone-cool' : 'tone-warn') + '">' +
-            escapeHtml(src.note || src.status || (ok ? '正常' : '不可用')) +
-            '</span>' +
-            '</div>'
-          );
+          const st = src.status || (src.ok === false ? 'unavailable' : 'ok');
+          return renderSourceCard(src.name || src.id || 'Source', st, src.note || src.status || '');
         }).join('');
       } else if (sources && typeof sources === 'object') {
         covBody.innerHTML = Object.entries(sources).map(([name, info]) => {
-          const st = typeof info === 'string' ? info : (info && (info.note || info.status)) || 'ok';
-          const ok = /ok|available|ready|active/i.test(String(st));
-          return (
-            '<div class="cov-source-item">' +
-            '<span class="cov-source-name">' + escapeHtml(name) + '</span>' +
-            '<span class="cov-source-status ' + (ok ? 'tone-cool' : 'tone-warn') + '">' + escapeHtml(st) + '</span>' +
-            '</div>'
-          );
+          const st = typeof info === 'string' ? info : (info && info.status) || 'ok';
+          const note = typeof info === 'string' ? info : (info && (info.note || info.status)) || 'ok';
+          return renderSourceCard(name, st, note);
         }).join('');
       } else {
         covBody.innerHTML = ['manifest', 'overview', 'markets', 'inflation', 'labor', 'growth', 'schedule'].map((k) => {
           const st = state.loadStatus[k];
-          return (
-            '<div class="cov-source-item">' +
-            '<span class="cov-source-name">data/' + (k === 'markets' ? 'markets-liquidity' : k) + '.json</span>' +
-            '<span class="cov-source-status ' + (st && st.ok ? 'tone-cool' : 'tone-warn') + '">' +
-            (st && st.ok ? '已加载' : '待生成 / 未合入') +
-            '</span>' +
-            '</div>'
-          );
+          const fname = 'data/' + (k === 'markets' ? 'markets-liquidity' : k) + '.json';
+          return renderSourceCard(fname, st && st.ok ? 'ok' : 'partial', st && st.ok ? '已加载' : '待生成 / 未合入');
         }).join('');
       }
     }
@@ -975,7 +1012,6 @@
     const issuanceMix = Array.isArray(plumbing.issuance_mix_monthly) ? plumbing.issuance_mix_monthly : [];
     const upcomingAuctions = Array.isArray(plumbing.upcoming_auctions) ? plumbing.upcoming_auctions : [];
     const auctions = Array.isArray(plumbing.recent_key_auctions) ? plumbing.recent_key_auctions : [];
-    const speakersDoc = state.data.speakers || null;
 
     const netLiq = getSeries('markets', 'NET_LIQUIDITY');
     const walcl = getSeries('markets', 'WALCL');
@@ -1064,7 +1100,7 @@
       '<div class="view-header">' +
       '<div>' +
       '<h2 class="view-title">联储・财政与流动性</h2>' +
-      '<p class="view-lead">美股与期权交易的核心分母面板：FOMC 政策工具箱、美联储净流动性与银行间资金面闭环、财政部发债排期、隐含利率差 / 期限溢价及联储官员态度轨迹。</p>' +
+      '<p class="view-lead">美股与期权交易的核心分母面板：FOMC 政策工具箱、美联储净流动性、银行间资金面压力、财政部 TGA 与发债排期、美债曲线及金融条件温度。</p>' +
       '</div>' +
       '</div>' +
 
@@ -1076,8 +1112,7 @@
       '<button type="button" class="sub-anchor-btn" data-jump="sec-funding">银行间资金面 (SOFR−IORB / 准备金)</button>' +
       '<button type="button" class="sub-anchor-btn" data-jump="sec-treasury">财政 TGA 与发债排期</button>' +
       '<button type="button" class="sub-anchor-btn" data-jump="sec-rates">美债曲线与期限溢价</button>' +
-      '<button type="button" class="sub-anchor-btn is-highlight" data-jump="section-fed-speakers">联储官员讲话与态度演变</button>' +
-      '<button type="button" class="sub-anchor-btn" data-jump="sec-directives">官方指令动态</button>' +
+      '<button type="button" class="sub-anchor-btn" data-jump="sec-conditions">金融条件与风险温度</button>' +
       '</div>' +
 
       // 1. FOMC Anchor Bar + Policy Tools + Dot Plot
@@ -1342,7 +1377,7 @@
       '</section>' +
 
       // 5. Financial Conditions & Risk Thermometer 4-Panel
-      '<section class="editorial-section">' +
+      '<section class="editorial-section" id="sec-conditions">' +
       '<div class="section-bar">' +
       '<h3 class="section-title">金融条件与风险温度计</h3>' +
       '<span class="section-meta">3Y / 5Y 历史分位尺标 · 悬停读取明细</span>' +
@@ -1350,14 +1385,43 @@
       '<div class="conditions-grid">' +
       condKeys.map((cfg) => renderConditionCellHTML(cfg, getSeries('markets', cfg.key))).join('') +
       '</div>' +
-      '</section>' +
+      '</section>';
 
-      // 6. Fed Speakers & Objective Attitude Shift Tracker (v2.1 Core Section!)
+    // Bind events & Draw Charts
+    bindMarketsInteractions(mkt, upcomingAuctions, auctions);
+    drawMarketsCharts(mkt, fomc, tgaDaily, issuanceMix, condKeys);
+  }
+
+  // =========================================================================
+  // VIEW 7: Fed Speakers & Official Directives (#speakers)
+  // =========================================================================
+
+  function renderSpeakersView(root) {
+    const mkt = state.data.markets || {};
+    const directives = mkt.fed_policy_directives || {};
+    const speakersDoc = state.data.speakers || null;
+
+    root.innerHTML =
+      '<div class="view-header">' +
+      '<div>' +
+      '<h2 class="view-title">联储表态与法案</h2>' +
+      '<p class="view-lead">直连美联储官方讲话库与公告源，量化核心票委鹰鸽立场轨迹，并集中汇总货币政策声明、银行监管与流动性工具指令动态。</p>' +
+      '</div>' +
+      '</div>' +
+
+      // Quick in-page sub-anchor strip
+      '<div class="sub-anchor-bar" id="speakers-anchor-bar" aria-label="板块快速定位">' +
+      '<span class="sub-anchor-label">快速跳转</span>' +
+      '<button type="button" class="sub-anchor-btn is-highlight" data-jump="section-fed-speakers">官员讲话与态度演变</button>' +
+      '<button type="button" class="sub-anchor-btn" data-jump="sec-directives">官方指令与监管法案</button>' +
+      '</div>' +
+
+      // 1. Fed Speakers & Objective Attitude Shift Tracker
       '<section class="editorial-section" id="section-fed-speakers">' +
       renderFedSpeakersSectionHTML(speakersDoc) +
       '</section>' +
 
-      // 7. Fed Official Directives / Regulatory & Legislation Feed (Denoised + Chinese Digest)
+      // 2. Fed Official Directives / Regulatory & Legislation Feed
       '<section class="editorial-section" id="sec-directives">' +
       '<div class="section-bar">' +
       '<h3 class="section-title">联储官方指令与监管 / 法案动态</h3>' +
@@ -1375,9 +1439,71 @@
       '</div>' +
       '</section>';
 
-    // Bind events & Draw Charts
-    bindMarketsInteractions(mkt, directives, upcomingAuctions, auctions, speakersDoc);
-    drawMarketsCharts(mkt, fomc, tgaDaily, issuanceMix, condKeys);
+    bindSpeakersInteractions(speakersDoc, directives);
+  }
+
+  function bindSpeakersInteractions(speakersDoc, directives) {
+    const anchorBar = document.getElementById('speakers-anchor-bar');
+    if (anchorBar) {
+      anchorBar.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-jump]');
+        if (!btn) return;
+        const target = document.getElementById(btn.dataset.jump);
+        if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
+
+    const speakersSec = document.getElementById('section-fed-speakers');
+    if (speakersSec && speakersDoc) {
+      const refreshSpeakers = () => {
+        speakersSec.innerHTML = renderFedSpeakersSectionHTML(speakersDoc);
+      };
+      speakersSec.addEventListener('click', (e) => {
+        const card = e.target.closest('[data-speaker-id]');
+        if (card) {
+          const oid = card.dataset.speakerId;
+          state.speakerId = state.speakerId === oid ? 'all' : oid;
+          state.speakerShowAll = false;
+          refreshSpeakers();
+          return;
+        }
+        const stanceBtn = e.target.closest('[data-sp-stance]');
+        if (stanceBtn) {
+          state.speakerStance = stanceBtn.dataset.spStance;
+          state.speakerShowAll = false;
+          refreshSpeakers();
+          return;
+        }
+        if (e.target.closest('#btn-speaker-policy-only')) {
+          state.speakerPolicyOnly = !state.speakerPolicyOnly;
+          state.speakerShowAll = false;
+          refreshSpeakers();
+          return;
+        }
+        if (e.target.closest('#btn-speaker-reset')) {
+          state.speakerId = 'all';
+          state.speakerShowAll = false;
+          refreshSpeakers();
+          return;
+        }
+        if (e.target.closest('#btn-speakers-show-all')) {
+          state.speakerShowAll = true;
+          refreshSpeakers();
+        }
+      });
+    }
+
+    const dirCtrl = document.getElementById('directive-filter-ctrl');
+    if (dirCtrl) {
+      dirCtrl.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-dir-filter]');
+        if (!btn) return;
+        state.directiveFilter = btn.dataset.dirFilter;
+        dirCtrl.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('is-active', b === btn));
+        const host = document.getElementById('directives-feed-host');
+        if (host) host.innerHTML = renderDirectivesFeedHTML(directives.recent_releases);
+      });
+    }
   }
 
   function renderPolicyToolsStripHTML(tools, targetRange) {
@@ -1537,7 +1663,7 @@
     const officials = (doc && Array.isArray(doc.officials)) ? doc.officials : [];
     const speeches = (doc && Array.isArray(doc.speeches)) ? doc.speeches : [];
     const selectedOff = officials.find((o) => o.id === state.speakerId) || null;
-    const avgScore = isNum(sum.avg_stance_score) ? toNum(sum.avg_stance_score) : null;
+    const avgScore = isNum(sum.avg_stance_score) ? normalizeZero(sum.avg_stance_score, 2) : null;
 
     return (
       '<div class="section-bar">' +
@@ -1563,7 +1689,7 @@
       kpiRibbonItem('覆盖核心票委', escapeHtml(String(sum.officials_count || officials.length)) + ' 位', '理事会 + 纽约联储', 'anchor') +
       kpiRibbonItem('近 18 月官方讲话', escapeHtml(String(sum.total_speeches || speeches.length)) + ' 篇', '含政策主题 ' + (sum.policy_speeches || 0) + ' 篇', 'neutral') +
       kpiRibbonItem('鹰 / 中 / 鸽 分布', escapeHtml(`${sum.hawkish_officials || 0} 鹰 · ${sum.neutral_officials || 0} 中 · ${sum.dovish_officials || 0} 鸽`), '按最新政策讲话统计', (sum.hawkish_officials || 0) > (sum.dovish_officials || 0) ? 'hot' : 'cool') +
-      kpiRibbonItem('委员会立场均值', avgScore !== null ? escapeHtml((avgScore >= 0 ? '+' : '') + avgScore.toFixed(2)) : 'N/A', avgScore !== null ? (avgScore >= 0.25 ? '整体偏鹰' : avgScore <= -0.25 ? '整体偏鸽' : '整体中性') : '', avgScore !== null && avgScore >= 0.25 ? 'hot' : avgScore !== null && avgScore <= -0.25 ? 'cool' : 'neutral') +
+      kpiRibbonItem('委员会立场均值', avgScore !== null ? escapeHtml((avgScore > 0 ? '+' : '') + avgScore.toFixed(2)) : 'N/A', avgScore !== null ? (avgScore >= 0.25 ? '整体偏鹰' : avgScore <= -0.25 ? '整体偏鸽' : '整体中性') : '', avgScore !== null && avgScore >= 0.25 ? 'hot' : avgScore !== null && avgScore <= -0.25 ? 'cool' : 'neutral') +
       '</div>' +
       '<div id="speakers-matrix-host">' +
       renderSpeakersMatrixHTML(officials) +
@@ -1587,7 +1713,8 @@
         const isSel = state.speakerId === o.id;
         const stTone = stanceTone(o.latest_stance_code);
         const shTone = shiftTone(o.stance_shift);
-        const scoreStr = isNum(o.latest_score) ? ((toNum(o.latest_score) >= 0 ? '+' : '') + toNum(o.latest_score).toFixed(2)) : 'N/A';
+        const scoreNorm = isNum(o.latest_score) ? normalizeZero(o.latest_score, 2) : null;
+        const scoreStr = scoreNorm !== null ? ((scoreNorm > 0 ? '+' : '') + scoreNorm.toFixed(2)) : 'N/A';
         return (
           '<button type="button" class="speaker-card' + (isSel ? ' is-selected' : '') + '" data-speaker-id="' + escapeHtml(o.id) + '" aria-pressed="' + (isSel ? 'true' : 'false') + '" title="点击筛选 ' + escapeHtml(o.name_zh) + ' 全部历史讲话">' +
           '<div class="speaker-card-head">' +
@@ -1631,7 +1758,8 @@
     const itemsHtml = visible.map((sp) => {
       const stTone = stanceTone(sp.stance_code);
       const shTone = shiftTone(sp.stance_shift);
-      const sc = isNum(sp.stance_score) ? ((toNum(sp.stance_score) >= 0 ? '+' : '') + toNum(sp.stance_score).toFixed(2)) : '0.00';
+      const scNorm = isNum(sp.stance_score) ? normalizeZero(sp.stance_score, 2) : 0;
+      const sc = (scNorm > 0 ? '+' : '') + scNorm.toFixed(2);
       const safeUrl = sp.url && /^https?:\/\//i.test(sp.url) ? sp.url : null;
       const quotesHtml = Array.isArray(sp.quotes) && sp.quotes.length > 0
         ? '<blockquote class="speech-quote">' + sp.quotes.slice(0, 2).map((q) => '“' + escapeHtml(q) + '”').join(' ') + '</blockquote>'
@@ -1768,7 +1896,7 @@
     );
   }
 
-  function bindMarketsInteractions(mkt, directives, upcomingAuctions, recentAuctions, speakersDoc) {
+  function bindMarketsInteractions(mkt, upcomingAuctions, recentAuctions) {
     // Sub-anchor jump strip
     const anchorBar = document.getElementById('markets-anchor-bar');
     if (anchorBar) {
@@ -1837,59 +1965,6 @@
         state.showSp500Overlay = !state.showSp500Overlay;
         spBtn.textContent = state.showSp500Overlay ? '隐藏 SP500 叠加' : '叠加 SP500 对比';
         drawRealVsSp500Chart();
-      });
-    }
-
-    // Fed Speakers interactive matrix & filters
-    const speakersSec = document.getElementById('section-fed-speakers');
-    if (speakersSec && speakersDoc) {
-      const refreshSpeakers = () => {
-        speakersSec.innerHTML = renderFedSpeakersSectionHTML(speakersDoc);
-      };
-      speakersSec.addEventListener('click', (e) => {
-        const card = e.target.closest('[data-speaker-id]');
-        if (card) {
-          const oid = card.dataset.speakerId;
-          state.speakerId = state.speakerId === oid ? 'all' : oid;
-          state.speakerShowAll = false;
-          refreshSpeakers();
-          return;
-        }
-        const stanceBtn = e.target.closest('[data-sp-stance]');
-        if (stanceBtn) {
-          state.speakerStance = stanceBtn.dataset.spStance;
-          state.speakerShowAll = false;
-          refreshSpeakers();
-          return;
-        }
-        if (e.target.closest('#btn-speaker-policy-only')) {
-          state.speakerPolicyOnly = !state.speakerPolicyOnly;
-          state.speakerShowAll = false;
-          refreshSpeakers();
-          return;
-        }
-        if (e.target.closest('#btn-speaker-reset')) {
-          state.speakerId = 'all';
-          state.speakerShowAll = false;
-          refreshSpeakers();
-          return;
-        }
-        if (e.target.closest('#btn-speakers-show-all')) {
-          state.speakerShowAll = true;
-          refreshSpeakers();
-        }
-      });
-    }
-
-    const dirCtrl = document.getElementById('directive-filter-ctrl');
-    if (dirCtrl) {
-      dirCtrl.addEventListener('click', (e) => {
-        const btn = e.target.closest('[data-dir-filter]');
-        if (!btn) return;
-        state.directiveFilter = btn.dataset.dirFilter;
-        dirCtrl.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('is-active', b === btn));
-        const host = document.getElementById('directives-feed-host');
-        if (host) host.innerHTML = renderDirectivesFeedHTML(directives.recent_releases);
       });
     }
   }
@@ -2299,7 +2374,7 @@
 
   function formatContracts(val, signed) {
     if (!isNum(val)) return 'N/A';
-    const n = Math.round(toNum(val));
+    const n = normalizeZero(val, 0);
     const sign = signed && n > 0 ? '+' : '';
     return sign + n.toLocaleString('en-US');
   }
@@ -2307,11 +2382,20 @@
   function formatCompactContracts(val, signed) {
     if (!isNum(val)) return 'N/A';
     const n = toNum(val);
-    const sign = n < 0 ? '-' : (signed && n > 0 ? '+' : '');
     const abs = Math.abs(n);
-    if (abs >= 1000000) return sign + (abs / 1000000).toFixed(2) + 'M';
-    if (abs >= 1000) return sign + (abs / 1000).toFixed(1) + 'K';
-    return sign + Math.round(abs).toLocaleString('en-US');
+    if (abs >= 1000000) {
+      const scaled = normalizeZero(n / 1000000, 2);
+      const sign = scaled < 0 ? '-' : (signed && scaled > 0 ? '+' : '');
+      return sign + Math.abs(scaled).toFixed(2) + 'M';
+    }
+    if (abs >= 1000) {
+      const scaled = normalizeZero(n / 1000, 1);
+      const sign = scaled < 0 ? '-' : (signed && scaled > 0 ? '+' : '');
+      return sign + Math.abs(scaled).toFixed(1) + 'K';
+    }
+    const clean = normalizeZero(n, 0);
+    const sign = clean < 0 ? '-' : (signed && clean > 0 ? '+' : '');
+    return sign + Math.abs(clean).toLocaleString('en-US');
   }
 
   function cotCrowdingBadge(pct3y, netVal) {
@@ -3236,9 +3320,11 @@
       if (mom === null && yoy === null) {
         return '<span class="nowcast-released-pill">官方已公布</span>';
       }
-      const momStr = isNum(mom) ? ((mom > 0 ? '+' : '') + Number(mom).toFixed(2) + '%') : '—';
-      const yoyStr = isNum(yoy) ? (Number(yoy).toFixed(2) + '%') : '—';
-      const tone = isNum(yoy) ? (yoy >= 3.0 ? 'hot' : (yoy >= 2.4 ? 'warn' : 'cool')) : 'neutral';
+      const cleanMom = isNum(mom) ? normalizeZero(mom, 2) : null;
+      const cleanYoy = isNum(yoy) ? normalizeZero(yoy, 2) : null;
+      const momStr = cleanMom !== null ? ((cleanMom > 0 ? '+' : '') + cleanMom.toFixed(2) + '%') : '—';
+      const yoyStr = cleanYoy !== null ? (cleanYoy.toFixed(2) + '%') : '—';
+      const tone = cleanYoy !== null ? (cleanYoy >= 3.0 ? 'hot' : (cleanYoy >= 2.4 ? 'warn' : 'cool')) : 'neutral';
       return (
         '<div class="nowcast-cell">' +
         '<span class="nowcast-yoy tabular tone-' + tone + '">' + escapeHtml(yoyStr) + '</span>' +
@@ -3666,8 +3752,9 @@
         legHost.innerHTML = series
           .map((s) => {
             const noData = s.data.length < 2;
-            const valStr = isNum(s.latestVal)
-              ? ((s.latestVal > 0 ? '+' : '') + s.latestVal.toFixed(s.decimals) + '%')
+            const cleanLatest = isNum(s.latestVal) ? normalizeZero(s.latestVal, s.decimals) : null;
+            const valStr = cleanLatest !== null
+              ? ((cleanLatest > 0 ? '+' : '') + cleanLatest.toFixed(s.decimals) + '%')
               : 'N/A';
             return (
               '<button type="button" class="legend-toggle bd-legend-chip' + (noData ? ' is-hidden' : '') + '" data-bd-legend-remove="' + escapeHtml(s.key) + '" title="点击移出对比图">' +
@@ -3894,7 +3981,7 @@
 
   function renderHeatCell(val, unit, hotTh, coolTh) {
     if (!isNum(val)) return '<span class="heat-cell is-na">N/A</span>';
-    const n = toNum(val);
+    const n = normalizeZero(val, 1);
     const cls = n >= hotTh ? 'is-hot' : n <= coolTh ? 'is-cool' : 'is-neutral';
     const sign = n > 0 ? '+' : '';
     return '<span class="heat-cell ' + cls + '">' + sign + n.toFixed(1) + (unit || '') + '</span>';
@@ -4433,8 +4520,51 @@
   // VIEW 6: Catalyst Calendar (#calendar)
   // =========================================================================
 
+  function getCalendarConsensusDegradation() {
+    const schedMeta = state.data.schedule && state.data.schedule.meta ? state.data.schedule.meta : null;
+    const cfs = schedMeta && schedMeta.consensus_feed_status ? schedMeta.consensus_feed_status : null;
+    if (cfs && typeof cfs === 'object') {
+      const tw = String(cfs.thisweek_status || 'ok').toLowerCase();
+      const nw = String(cfs.nextweek_status || 'ok').toLowerCase();
+      const isDegraded = Boolean(cfs.degraded) || tw !== 'ok' || nw !== 'ok';
+      if (isDegraded) {
+        const defaultMsg = (nw === 'http_404' || nw === '404')
+          ? 'ForexFactory 下周排期接口暂未放出（HTTP 404，通常于美东周日晚更新）；官方发布排期、前值与克利夫兰联储 Nowcast 模型锚均正常显示。'
+          : '外部一致预期接口当前部分降级；官方发布排期、前值与克利夫兰联储 Nowcast 模型锚均正常显示。';
+        return {
+          show: true,
+          badge: '外部一致预期提示',
+          text: cfs.note || defaultMsg
+        };
+      }
+      return { show: false };
+    }
+
+    // Fallback: inspect manifest.json -> sources.ForexFactory_Calendar
+    const manifest = state.data.manifest;
+    const ff = manifest && manifest.sources && manifest.sources.ForexFactory_Calendar ? manifest.sources.ForexFactory_Calendar : null;
+    if (ff && typeof ff === 'object') {
+      const noteStr = String(ff.note || '');
+      const stLower = String(ff.status || '').toLowerCase();
+      const nwSt = String(ff.nextweek_status || '').toLowerCase();
+      const isNextweek404 = nwSt === 'http_404' || /nextweek.*404|404.*nextweek|ff_calendar_nextweek\.json.*404/i.test(noteStr);
+      const isPartial = isNextweek404 || stLower !== 'ok' || /partial note|unavailable|http error/i.test(noteStr);
+      if (isPartial) {
+        return {
+          show: true,
+          badge: '外部一致预期提示',
+          text: isNextweek404
+            ? 'ForexFactory 下周排期接口暂未放出（HTTP 404，通常于美东周日晚更新）；官方发布排期、前值与克利夫兰联储 Nowcast 模型锚均正常显示。'
+            : 'ForexFactory 一致预期接口当前部分降级；官方发布排期、前值与克利夫兰联储 Nowcast 模型锚均正常显示。'
+        };
+      }
+    }
+    return { show: false };
+  }
+
   function renderCalendarView(root) {
     const allEvents = normalizeScheduleEvents();
+    const calDegrade = getCalendarConsensusDegradation();
 
     const filtered = allEvents.filter((ev) => {
       if (state.calTier === '1' && ev.tier !== 1) return false;
@@ -4456,6 +4586,13 @@
       '<p class="view-lead">按波动等级筛选 Tier 1 核弹级（FOMC · CPI · NFP · PCE）与常规发布排期，集成官方前值、华尔街一致预期、克利夫兰联储 Nowcast 模型锚与落地预期差。</p>' +
       '</div>' +
       '</div>' +
+
+      (calDegrade.show
+        ? '<div class="cal-degrade-notice" id="cal-degrade-notice" role="status">' +
+          '<span class="cal-degrade-badge">' + escapeHtml(calDegrade.badge) + '</span>' +
+          '<span class="cal-degrade-text">' + escapeHtml(calDegrade.text) + '</span>' +
+          '</div>'
+        : '') +
 
       '<div class="filter-bar">' +
       '<div class="filter-groups">' +
@@ -4606,9 +4743,18 @@
 
   function parseRouteFromHash() {
     const raw = (window.location.hash || '').replace(/^#\/?/, '').trim().toLowerCase();
-    if (raw === 'speakers' || raw === 'markets/speakers') {
+    if (raw === 'markets/speakers') {
       state.pendingAnchor = 'section-fed-speakers';
-      return 'markets';
+      if (window.history && typeof window.history.replaceState === 'function') {
+        try {
+          window.history.replaceState(null, '', '#speakers');
+        } catch (_) {}
+      }
+      return 'speakers';
+    }
+    if (raw === 'speakers') {
+      state.pendingAnchor = null;
+      return 'speakers';
     }
     if (raw.includes('/')) {
       const [base, anchor] = raw.split('/');
@@ -4654,6 +4800,9 @@
           break;
         case 'calendar':
           renderCalendarView(root);
+          break;
+        case 'speakers':
+          renderSpeakersView(root);
           break;
         case 'pulse':
         default:

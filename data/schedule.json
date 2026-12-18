@@ -545,7 +545,15 @@
       "Cleveland Fed",
       "Existing"
     ],
-    "boundary": "纯事实口径，不含观点推测或投资建议"
+    "boundary": "纯事实口径，不含观点推测或投资建议",
+    "consensus_feed_status": {
+      "provider": "ForexFactory",
+      "thisweek_status": "ok",
+      "nextweek_status": "http_404",
+      "nextweek_http_status": 404,
+      "degraded": true,
+      "note": "ForexFactory 下周排期接口暂未放出（HTTP 404，通常于美东周日晚更新）；官方发布排期、前值与克利夫兰联储 Nowcast 模型锚均正常显示。"
+    }
   },
   "events": [
     {

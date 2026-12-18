@@ -1356,6 +1356,7 @@ def fetch_forexfactory_calendar() -> tuple[dict[tuple[str, str], dict[str, Any]]
     grouped: dict[tuple[str, str], dict[str, Any]] = {}
     feeds_ok: list[str] = []
     feed_errors: list[str] = []
+    feed_status: dict[str, dict[str, Any]] = {}
     total_usd = 0
     matched_forecasts = 0
 
@@ -1364,8 +1365,10 @@ def fetch_forexfactory_calendar() -> tuple[dict[tuple[str, str], dict[str, Any]]
             raw = http_get(url, timeout=15, headers=browser_headers, retries=1)
             items = json.loads(raw.decode("utf-8"))
             if not isinstance(items, list):
+                feed_status[label] = {"status": "unavailable", "http_status": None, "note": "unexpected JSON payload"}
                 continue
             feeds_ok.append(label)
+            feed_status[label] = {"status": "ok", "http_status": 200, "note": "ok"}
             for item in items:
                 if str(item.get("country") or "").upper() != "USD":
                     continue
@@ -1396,11 +1399,22 @@ def fetch_forexfactory_calendar() -> tuple[dict[tuple[str, str], dict[str, Any]]
                 if title not in bucket["raw_titles"]:
                     bucket["raw_titles"].append(title)
         except Exception as exc:
-            feed_errors.append(f"{label}: {exc}")
+            err_text = str(exc)
+            feed_errors.append(f"{label}: {err_text}")
+            m_http = re.search(r"HTTP\s+Error\s+(\d{3})", err_text, re.I)
+            http_code = int(m_http.group(1)) if m_http else None
+            st_val = f"http_{http_code}" if http_code == 404 else "unavailable"
+            feed_status[label] = {"status": st_val, "http_status": http_code, "note": err_text}
 
+    tw_info = feed_status.get("thisweek", {"status": "unavailable", "http_status": None})
+    nw_info = feed_status.get("nextweek", {"status": "unavailable", "http_status": None})
     stats = {
         "feeds_ok": feeds_ok,
         "feed_errors": feed_errors,
+        "feed_status": feed_status,
+        "thisweek_status": tw_info.get("status", "unavailable"),
+        "nextweek_status": nw_info.get("status", "unavailable"),
+        "nextweek_http_status": nw_info.get("http_status"),
         "total_usd_events": total_usd,
         "matched_event_groups": len(grouped),
         "matched_forecast_items": matched_forecasts,
@@ -2949,6 +2963,7 @@ def upgrade_schedule(
     legacy_cpi: dict[str, Any],
     ff_calendar: dict[tuple[str, str], dict[str, Any]],
     nowcast_doc: dict[str, Any],
+    ff_stats: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Preserve legacy schedule.json fields and build enriched Schema v2 events.
 
@@ -3493,12 +3508,38 @@ def upgrade_schedule(
         }
         events.append(ev_obj)
 
+    ff_s = ff_stats or {}
+    tw_status = str(ff_s.get("thisweek_status") or ("ok" if "thisweek" in (ff_s.get("feeds_ok") or []) else "unavailable"))
+    nw_status = str(ff_s.get("nextweek_status") or ("ok" if "nextweek" in (ff_s.get("feeds_ok") or []) else "unavailable"))
+    nw_http = ff_s.get("nextweek_http_status")
+    ff_degraded = (tw_status != "ok") or (nw_status != "ok")
+    if nw_status == "http_404" and tw_status == "ok":
+        ff_status_note = (
+            "ForexFactory 下周排期接口暂未放出（HTTP 404，通常于美东周日晚更新）；"
+            "官方发布排期、前值与克利夫兰联储 Nowcast 模型锚均正常显示。"
+        )
+    elif ff_degraded:
+        ff_status_note = (
+            "ForexFactory 外部一致预期接口当前部分降级；"
+            "官方发布排期、前值与克利夫兰联储 Nowcast 模型锚均正常显示。"
+        )
+    else:
+        ff_status_note = "ForexFactory 本周及下周一致预期接口均正常。"
+
     sched["meta"] = {
         "schema_version": "2.0",
         "generated_at": GENERATED_AT,
         "as_of_date": TODAY_UTC.isoformat(),
         "sources": ["BLS", "BEA", "Federal Reserve", "ForexFactory", "Cleveland Fed", "Existing"],
         "boundary": BOUNDARY_NOTE,
+        "consensus_feed_status": {
+            "provider": "ForexFactory",
+            "thisweek_status": tw_status,
+            "nextweek_status": nw_status,
+            "nextweek_http_status": nw_http,
+            "degraded": ff_degraded,
+            "note": ff_status_note,
+        },
     }
     sched["events"] = events
     return sched
@@ -3768,7 +3809,19 @@ def main() -> int:
 
         ff_calendar, ff_stats = safe_res(
             f_ff_cal,
-            ({}, {"feeds_ok": [], "feed_errors": ["fetch failed"], "total_usd_events": 0, "matched_event_groups": 0, "matched_forecast_items": 0}),
+            (
+                {},
+                {
+                    "feeds_ok": [],
+                    "feed_errors": ["fetch failed"],
+                    "thisweek_status": "unavailable",
+                    "nextweek_status": "unavailable",
+                    "nextweek_http_status": None,
+                    "total_usd_events": 0,
+                    "matched_event_groups": 0,
+                    "matched_forecast_items": 0,
+                },
+            ),
             "ForexFactory_Calendar",
         )
         if ff_stats.get("feeds_ok"):
@@ -3780,10 +3833,17 @@ def main() -> int:
             )
             if ff_stats.get("feed_errors"):
                 ff_note += f" Partial note: {'; '.join(ff_stats['feed_errors'])}"
-            source_status["ForexFactory_Calendar"] = {"status": "ok", "note": ff_note}
+            source_status["ForexFactory_Calendar"] = {
+                "status": "ok",
+                "thisweek_status": str(ff_stats.get("thisweek_status") or "ok"),
+                "nextweek_status": str(ff_stats.get("nextweek_status") or "ok"),
+                "note": ff_note,
+            }
         else:
             source_status["ForexFactory_Calendar"] = {
                 "status": "unavailable",
+                "thisweek_status": str(ff_stats.get("thisweek_status") or "unavailable"),
+                "nextweek_status": str(ff_stats.get("nextweek_status") or "unavailable"),
                 "note": "; ".join(ff_stats.get("feed_errors") or ["Unavailable"]),
             }
 
@@ -5765,6 +5825,7 @@ def main() -> int:
         legacy_cpi=legacy_cpi,
         ff_calendar=ff_calendar,
         nowcast_doc=cleveland_nowcast,
+        ff_stats=ff_stats,
     )
 
     # All unique series across 5 pillars (markets, inflation, labor, growth, desk)

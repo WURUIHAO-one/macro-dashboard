@@ -81,6 +81,8 @@
     },
     "ForexFactory_Calendar": {
       "status": "ok",
+      "thisweek_status": "ok",
+      "nextweek_status": "http_404",
       "note": "Feeds=thisweek; USD=31, matched_groups=1, forecasts=2. Partial note: nextweek: HTTP request failed for https://nfs.faireconomy.media/ff_calendar_nextweek.json: HTTP Error 404: Not Found"
     },
     "DallasFed_TrimmedPCE": {
