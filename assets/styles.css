@@ -580,6 +580,52 @@ button, select, input {
   font-size: 12px;
 }
 
+.risk-anchors {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.risk-anchor-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.risk-anchor-chip.is-cons {
+  border-color: var(--navy-line);
+  background: var(--navy-wash);
+  color: var(--navy);
+}
+
+.risk-anchor-chip.is-nowcast {
+  border-color: var(--ochre-line);
+  background: var(--ochre-wash);
+  color: var(--ochre);
+}
+
+.risk-anchor-k {
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.risk-anchor-chip.is-cons .risk-anchor-k {
+  color: var(--navy);
+}
+
+.risk-anchor-chip.is-nowcast .risk-anchor-k {
+  color: var(--ochre);
+}
+
 .risk-queue {
   display: flex;
   align-items: center;
@@ -1293,6 +1339,146 @@ button, select, input {
 .catalyst-meta {
   font-size: 12px;
   color: var(--ink-2);
+}
+
+.catalyst-anchors {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--rule-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.catalyst-anchor-row {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.catalyst-anchor-row.is-nowcast {
+  background: var(--ochre-wash);
+  border: 1px solid var(--ochre-line);
+  border-radius: var(--radius-sm);
+  padding: 5px 8px;
+  margin-top: 2px;
+}
+
+.catalyst-anchor-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--ink-muted);
+}
+
+.catalyst-anchor-row.is-nowcast .catalyst-anchor-label {
+  color: var(--ochre);
+}
+
+.catalyst-anchor-val {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.38;
+}
+
+.catalyst-anchor-val.is-cons {
+  color: var(--navy);
+}
+
+.catalyst-anchor-val.is-nowcast {
+  color: var(--ochre);
+}
+
+.catalyst-anchor-hint {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  font-style: italic;
+}
+
+/* Cleveland Fed Inflation Nowcasting Editorial Band (#inflation) */
+.nowcast-band {
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-top: 2px solid var(--ochre);
+  border-radius: var(--radius-sm);
+}
+
+.nowcast-band-intro {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 10px 16px;
+  background: var(--paper-band);
+  border-bottom: 1px solid var(--rule);
+  flex-wrap: wrap;
+}
+
+.nowcast-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  padding: 1px 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--ochre-line);
+  background: var(--ochre-wash);
+  color: var(--ochre);
+  white-space: nowrap;
+}
+
+.nowcast-intro-text {
+  font-size: 12px;
+  color: var(--ink-2);
+  line-height: 1.5;
+  flex: 1;
+  min-width: 240px;
+}
+
+.nowcast-table th,
+.nowcast-table td {
+  padding: 11px 14px;
+}
+
+.nowcast-cell {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.nowcast-yoy {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.nowcast-yoy.tone-hot {
+  color: var(--vermilion);
+}
+
+.nowcast-yoy.tone-warn {
+  color: var(--ochre);
+}
+
+.nowcast-yoy.tone-cool {
+  color: var(--pine);
+}
+
+.nowcast-mom {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.nowcast-released-pill {
+  display: inline-block;
+  font-size: 11px;
+  color: var(--ink-muted);
+  background: var(--slate-wash);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  padding: 1px 7px;
 }
 
 /* ==========================================================================
@@ -2410,6 +2596,205 @@ button, select, input {
   display: block;
   font-size: 11px;
   color: var(--ink-muted);
+}
+
+.cal-sub-inline {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.cal-ledger-table {
+  width: 100%;
+  table-layout: fixed;
+}
+
+.cal-ledger-table th:nth-child(1) { width: 6%; }
+.cal-ledger-table th:nth-child(2) { width: 13.5%; }
+.cal-ledger-table th:nth-child(3) { width: 19.5%; }
+.cal-ledger-table th:nth-child(4) { width: 19%; }
+.cal-ledger-table th:nth-child(5) { width: 21%; }
+.cal-ledger-table th:nth-child(6) { width: 21%; }
+
+.cal-ledger-table td {
+  vertical-align: top;
+  word-break: break-word;
+}
+
+.cal-col-time {
+  white-space: nowrap;
+}
+
+.cal-ledger-table td.cal-col-actual {
+  white-space: normal;
+  text-align: right;
+}
+
+.cal-val-main {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+  line-height: 1.42;
+}
+
+.cal-muted-hint {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.cal-anchor-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.cal-anchor-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 5px;
+}
+
+.cal-anchor-tag {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 0 5px;
+  border-radius: var(--radius-sm);
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.cal-anchor-tag.is-cons {
+  background: var(--navy-wash);
+  border: 1px solid var(--navy-line);
+  color: var(--navy);
+}
+
+.cal-anchor-tag.is-nowcast {
+  background: var(--ochre-wash);
+  border: 1px solid var(--ochre-line);
+  color: var(--ochre);
+}
+
+.cal-actual-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  text-align: right;
+}
+
+.surprise-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+}
+
+.surprise-pill.is-hot {
+  background: var(--vermilion-wash);
+  border: 1px solid var(--vermilion-line);
+  color: var(--vermilion);
+}
+
+.surprise-pill.is-cool {
+  background: var(--pine-wash);
+  border: 1px solid var(--pine-line);
+  color: var(--pine);
+}
+
+.surprise-pill.is-inline {
+  background: var(--slate-wash);
+  border: 1px solid var(--rule);
+  color: var(--slate);
+}
+
+@media (max-width: 960px) {
+  .cal-ledger-table {
+    table-layout: auto;
+  }
+  .cal-ledger-table th:nth-child(n) {
+    width: auto;
+  }
+}
+
+@media (max-width: 760px) {
+  .cal-ledger-table thead {
+    display: none;
+  }
+
+  .cal-ledger-table,
+  .cal-ledger-table tbody {
+    display: block;
+    width: 100%;
+  }
+
+  .cal-ledger-table tbody tr {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 6px 10px;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .cal-ledger-table tbody tr:last-child {
+    border-bottom: 0;
+  }
+
+  .cal-ledger-table td {
+    display: block;
+    padding: 0;
+    border: 0;
+    text-align: left;
+  }
+
+  .cal-ledger-table td.cal-col-tier {
+    grid-column: 1;
+    grid-row: 1;
+    align-self: center;
+  }
+
+  .cal-ledger-table td.cal-col-time {
+    grid-column: 2;
+    grid-row: 1;
+    text-align: right;
+    white-space: normal;
+  }
+
+  .cal-ledger-table td.cal-col-ind {
+    grid-column: 1 / -1;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--rule-soft);
+  }
+
+  .cal-ledger-table td.cal-col-prev,
+  .cal-ledger-table td.cal-col-anchor,
+  .cal-ledger-table td.cal-col-actual {
+    grid-column: 1 / -1;
+    text-align: left;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding-top: 2px;
+  }
+
+  .cal-ledger-table td[data-label]::before {
+    content: attr(data-label);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    color: var(--ink-muted);
+  }
+
+  .cal-actual-wrap {
+    align-items: flex-start;
+    text-align: left;
+  }
 }
 
 /* Buttons */

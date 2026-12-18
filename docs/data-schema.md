@@ -235,6 +235,9 @@
 
 ### 4.4 `data/inflation.json`
 - `meta`
+- `nowcast`（v2.3 新增）：克利夫兰联储官方实时通胀预测模型锚（`https://www.clevelandfed.org/indicators-and-data/inflation-nowcasting`）：
+  - `source` (`"Cleveland Fed"`), `source_url`, `status` (`"ok"|"unavailable"`), `updated_date` (`YYYY-MM-DD`)
+  - `monthly`: `[{ period: "YYYY-MM", cpi_mom, cpi_yoy, core_cpi_mom, core_cpi_yoy, pce_mom, pce_yoy, core_pce_mom, core_pce_yoy }]`（已公布官方读数的分项严格保持 `null`，仅展示尚未公布的实时模型预测）
 - `cpi_breakdown`: 层级树结构（`period`, `released_at`, `source`, `notes`, `tree` 节点含 `id`, `label`, `en_label`, `series_id`, `nsa_series_id`, `weight_pct`, `mom`, `yoy`, `ann_3m`, `note`, `history`, `history_mom`, `history_3m_ann`, `children`），各节点三口径 5 年月度历史序列均由 BLS Public API 原始指数计算
 - `pce_breakdown`: 承接自 `data/pce.json` 与 BEA NIPA `T20804` 月度官方表（`period`, `released_at`, `source`, `supercore`, `savings_rate`, `items`, `notes`）；`supercore`（`IA001260`）与 `items`（`DGDSRG`/`DSERRG`/`DFXARG`/`DNRGRG`/`DHSGRG`/`DPCXRG`）均附带真实 `history`、`history_mom`、`history_3m_ann` 三口径历史序列
 - `ppi_breakdown`: 承接自 `data/ppi.json` 与 BLS 最新 PPI（`period`, `released_at`, `source`, `core_bls`, `core_wallstreet`, `items`, `notes`）；`core_bls`、`core_wallstreet` 与各分项均附带真实 `history`、`history_mom`、`history_3m_ann` 三口径 5 年历史序列
@@ -255,9 +258,14 @@
 保留既有顶层字段（`id`, `title`, `window`, `updatedAt`, `lastSchedulerNote`, `rows`, `links`, `boundary`）以确保旧版页面兼容，并新增 v2 顶层字段：
 - `meta`: `{ generated_at, as_of_date, sources, boundary }`
 - `events`: 列表，每项包含：
-  `{ id, title, indicator, tier, release_utc, release_et, release_bjt, period, source, previous, consensus, actual, status }`
+  `{ id, title, indicator, tier, release_utc, release_et, release_bjt, period, source, previous, previous_source, consensus, consensus_source, consensus_updated_at, consensus_detail, nowcast, nowcast_source, nowcast_updated_at, actual, surprise, surprise_tone, status }`
   - `tier`: `"tier1"`（FOMC / CPI / NFP / PCE）或 `"tier2"`（PPI / GDP / ECI）
   - `status`: `"released"` | `"scheduled"` | `"no_release"` | `"missed"`
+  - `previous` / `previous_source`: 严格按真实上一统计期从官方 `data/*.json` 自动回填，绝不拿滞后两期冒充；远期尚未公布前月的排期保持 `null`。
+  - `consensus` / `consensus_source` / `consensus_updated_at` / `consensus_detail`: 由 ForexFactory 公开日历 JSON（`thisweek` / `nextweek`）免 Key 自动拉取；支持 **No-Downgrade 归档保留**（事件滚出两周窗后不清空已抓取预期），尚未出预期时严格为 `null`。
+  - `nowcast` / `nowcast_source` / `nowcast_updated_at`: 针对即将发布的 CPI / PCE 事件自动挂接克利夫兰联储对应统计期的官方模型实时预测摘要。
+  - `surprise` / `surprise_tone`: 官方 `actual` 落地后与 `consensus_detail` 自动计算客观预期差（`surprise_tone` 枚举：`null` | `"hot"` | `"cool"` | `"inline"` | `"neutral"`）。
+  - 月频滞后指标（`NFP` / `CPI` / `PPI` / `PCE`）由校验器强制保证 `(indicator, period)` 唯一无重复。
 
 ### 4.8 `data/fed-speakers.json`（v2.1 新增）
 - `meta`: `{ schema_version: "2.1", generated_at, as_of_date, sources, window_months, boundary }`

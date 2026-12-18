@@ -2,11 +2,17 @@ name: Update Macro Data
 
 on:
   schedule:
-    # 08:30 ET US macro releases (EST=13:30 UTC, EDT=12:30 UTC)
-    - cron: '45 13 * * 1-5'
-    # 14:00 ET FOMC / intraday US Treasury updates (EST=19:00 UTC)
+    # 08:30 EDT (summer) US macro releases +10 min (12:40 UTC)
+    - cron: '40 12 * * 1-5'
+    # 08:30 EST (winter) US macro releases +10 min (13:40 UTC)
+    - cron: '40 13 * * 1-5'
+    # Follow-up release window (09:40 EST / 10:40 EDT, catches late BLS/BEA & 10:00 ET prints)
+    - cron: '40 14 * * 1-5'
+    # FOMC Wed 14:00 EDT +15 min (18:15 UTC)
+    - cron: '15 18 * * 3'
+    # FOMC 14:00 EST +15 min & intraday US Treasury updates (19:15 UTC)
     - cron: '15 19 * * 1-5'
-    # After US market close & NY Fed / Treasury daily updates (EST=22:00 UTC)
+    # After US market close: NY Fed, Treasury FiscalData & Cleveland Fed Nowcast (22:30 UTC)
     - cron: '30 22 * * 1-5'
   workflow_dispatch: {}
 

@@ -1,11 +1,11 @@
 {
   "meta": {
     "schema_version": "2.0",
-    "generated_at": "2026-12-18T17:13:20Z",
+    "generated_at": "2026-12-18T17:31:36Z",
     "as_of_date": "2026-12-17",
     "sources": [
       "BEA",
-      "FRED"
+      "Existing"
     ],
     "boundary": "纯事实口径，不含观点推测或投资建议"
   },
@@ -216,13 +216,13 @@
       "priority": "secondary",
       "unit": "%",
       "frequency": "quarterly",
-      "source": "FRED",
-      "source_series": "A191RL1Q225SBEA",
+      "source": "BEA",
+      "source_series": "A191RL",
       "status": "ok",
       "latest": {
-        "date": "2026-07-01",
+        "date": "2026-09-01",
         "value": 4.3,
-        "previous_date": "2026-04-01",
+        "previous_date": "2026-06-01",
         "previous_value": 2.2,
         "delta": 2.1,
         "delta_unit": "pp",
@@ -231,7 +231,7 @@
         "ann_3m": null,
         "ann_6m": null,
         "percentile_3y": 100.0,
-        "percentile_5y": 94.7,
+        "percentile_5y": 90.0,
         "consensus": null,
         "surprise": null
       },
@@ -251,79 +251,83 @@
       "description": "BEA季度实际GDP季调环比折年率（滞后确认指标，次级优先级）。",
       "history": [
         {
-          "date": "2022-01-01",
+          "date": "2021-12-01",
+          "value": 6.8
+        },
+        {
+          "date": "2022-03-01",
           "value": -1.0
         },
         {
-          "date": "2022-04-01",
+          "date": "2022-06-01",
           "value": 0.6
         },
         {
-          "date": "2022-07-01",
+          "date": "2022-09-01",
           "value": 2.7
         },
         {
-          "date": "2022-10-01",
+          "date": "2022-12-01",
           "value": 2.7
         },
         {
-          "date": "2023-01-01",
+          "date": "2023-03-01",
           "value": 3.4
         },
         {
-          "date": "2023-04-01",
+          "date": "2023-06-01",
           "value": 2.2
         },
         {
-          "date": "2023-07-01",
+          "date": "2023-09-01",
           "value": 4.5
         },
         {
-          "date": "2023-10-01",
+          "date": "2023-12-01",
           "value": 3.6
         },
         {
-          "date": "2024-01-01",
+          "date": "2024-03-01",
           "value": 1.4
         },
         {
-          "date": "2024-04-01",
+          "date": "2024-06-01",
           "value": 3.6
         },
         {
-          "date": "2024-07-01",
+          "date": "2024-09-01",
           "value": 3.2
         },
         {
-          "date": "2024-10-01",
+          "date": "2024-12-01",
           "value": 2.4
         },
         {
-          "date": "2025-01-01",
+          "date": "2025-03-01",
           "value": 0.1
         },
         {
-          "date": "2025-04-01",
+          "date": "2025-06-01",
           "value": 4.0
         },
         {
-          "date": "2025-07-01",
+          "date": "2025-09-01",
           "value": 3.9
         },
         {
-          "date": "2025-10-01",
+          "date": "2025-12-01",
           "value": 0.2
         },
         {
-          "date": "2026-01-01",
+          "date": "2026-03-01",
           "value": 2.5
         },
         {
-          "date": "2026-04-01",
+          "date": "2026-06-01",
           "value": 2.2
         },
         {
-          "date": "2026-07-01",
+          "date": "2026-09-01",
           "value": 4.3
         }
       ],

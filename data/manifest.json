@@ -1,11 +1,20 @@
 {
   "schema_version": "2.0",
-  "generated_at": "2026-12-18T17:13:20Z",
+  "generated_at": "2026-12-18T17:31:36Z",
   "as_of_date": "2026-12-17",
   "sources": {
     "FRED": {
-      "status": "ok",
-      "note": "FRED Official API fetched 31/31 series."
+      "status": "partial",
+      "note": "未配置 FRED_API_KEY；7 条 FRED 专属序列已触发 No-Downgrade 本地缓存保护（BAMLH0A0HYM2, DTWEXBGS, SP500, ICSA, GDPNOW, INDPRO, PERMIT），其余序列使用官方免 Key 源实时拉取。",
+      "preserved_local_cache": [
+        "BAMLH0A0HYM2",
+        "DTWEXBGS",
+        "SP500",
+        "ICSA",
+        "GDPNOW",
+        "INDPRO",
+        "PERMIT"
+      ]
     },
     "BLS": {
       "status": "ok",
@@ -63,6 +72,14 @@
       "status": "ok",
       "note": "Fetched live official data."
     },
+    "ClevelandFed_Nowcast": {
+      "status": "ok",
+      "note": "Fetched live official data."
+    },
+    "ForexFactory_Calendar": {
+      "status": "ok",
+      "note": "Feeds=thisweek; USD=31, matched_groups=1, forecasts=2. Partial note: nextweek: HTTP request failed for https://nfs.faireconomy.media/ff_calendar_nextweek.json: HTTP Error 404: Not Found"
+    },
     "DallasFed_TrimmedPCE": {
       "status": "ok",
       "note": "Fetched live official data."
@@ -111,6 +128,15 @@
     "ok": 41,
     "partial": 0,
     "unavailable": 0,
-    "fred_api_key_configured": true
+    "fred_api_key_configured": false,
+    "preserved_local_cache": [
+      "BAMLH0A0HYM2",
+      "DTWEXBGS",
+      "SP500",
+      "ICSA",
+      "GDPNOW",
+      "INDPRO",
+      "PERMIT"
+    ]
   }
 }

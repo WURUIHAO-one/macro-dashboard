@@ -834,6 +834,268 @@ def fetch_cleveland_median_cpi(start_date: str) -> list[tuple[str, float]]:
     return out
 
 
+def fetch_cleveland_nowcast() -> dict[str, Any]:
+    """Fetch official Cleveland Fed Inflation Nowcasting (MoM & YoY for CPI/Core CPI/PCE/Core PCE).
+
+    Primary: official webcharts JSON (`nowcast_month.json`, `nowcast_year.json`).
+    Fallback: official HTML tables on clevelandfed.org/indicators-and-data/inflation-nowcasting.
+    """
+    source_url = "https://www.clevelandfed.org/indicators-and-data/inflation-nowcasting"
+    month_url = "https://www.clevelandfed.org/-/media/files/webcharts/inflationnowcasting/nowcast_month.json"
+    year_url = "https://www.clevelandfed.org/-/media/files/webcharts/inflationnowcasting/nowcast_year.json"
+
+    def norm_ym(raw_ym: str) -> str | None:
+        m = re.match(r"^\s*(\d{4})-(\d{1,2})\s*$", str(raw_ym or ""))
+        if not m:
+            return None
+        return f"{int(m.group(1)):04d}-{int(m.group(2)):02d}"
+
+    def extract_series_map(chart_item: dict[str, Any]) -> dict[str, float | None]:
+        by_name: dict[str, list[float]] = {}
+        for ds in chart_item.get("dataset", []):
+            sname = str(ds.get("seriesname") or "").strip()
+            vals: list[float] = []
+            for pt in ds.get("data", []):
+                fv = safe_float(pt.get("value"))
+                if fv is not None:
+                    vals.append(fv)
+            by_name[sname] = vals
+
+        mapping = {
+            "cpi": ("CPI Inflation", "Actual CPI Inflation"),
+            "core_cpi": ("Core CPI Inflation", "Actual Core CPI Inflation"),
+            "pce": ("PCE Inflation", "Actual PCE Inflation"),
+            "core_pce": ("Core PCE Inflation", "Actual Core PCE Inflation"),
+        }
+        out: dict[str, float | None] = {}
+        for key, (fcst_name, act_name) in mapping.items():
+            # Match Cleveland Fed table convention: once actual is published, pending nowcast cell is blank
+            if by_name.get(act_name):
+                out[key] = None
+            elif by_name.get(fcst_name):
+                out[key] = round(by_name[fcst_name][-1], 2)
+            else:
+                out[key] = None
+        return out
+
+    try:
+        month_doc = json.loads(http_get(month_url, timeout=22).decode("utf-8"))
+        year_doc = json.loads(http_get(year_url, timeout=22).decode("utf-8"))
+        updated_date: str | None = None
+        mom_by_ym: dict[str, dict[str, float | None]] = {}
+        yoy_by_ym: dict[str, dict[str, float | None]] = {}
+
+        for item in (month_doc[-4:] if isinstance(month_doc, list) else []):
+            ch = item.get("chart", {})
+            c_txt = str(ch.get("_comment") or "")
+            m_dt = re.search(r"(\d{4}-\d{2}-\d{2})", c_txt)
+            if m_dt and (updated_date is None or m_dt.group(1) > updated_date):
+                updated_date = m_dt.group(1)
+            ym = norm_ym(ch.get("subcaption", ""))
+            if ym:
+                mom_by_ym[ym] = extract_series_map(item)
+
+        for item in (year_doc[-4:] if isinstance(year_doc, list) else []):
+            ch = item.get("chart", {})
+            c_txt = str(ch.get("_comment") or "")
+            m_dt = re.search(r"(\d{4}-\d{2}-\d{2})", c_txt)
+            if m_dt and (updated_date is None or m_dt.group(1) > updated_date):
+                updated_date = m_dt.group(1)
+            ym = norm_ym(ch.get("subcaption", ""))
+            if ym:
+                yoy_by_ym[ym] = extract_series_map(item)
+
+        monthly: list[dict[str, Any]] = []
+        for ym in sorted(set(mom_by_ym.keys()) | set(yoy_by_ym.keys())):
+            m_row = mom_by_ym.get(ym, {})
+            y_row = yoy_by_ym.get(ym, {})
+            entry = {
+                "period": ym,
+                "cpi_mom": m_row.get("cpi"),
+                "cpi_yoy": y_row.get("cpi"),
+                "core_cpi_mom": m_row.get("core_cpi"),
+                "core_cpi_yoy": y_row.get("core_cpi"),
+                "pce_mom": m_row.get("pce"),
+                "pce_yoy": y_row.get("pce"),
+                "core_pce_mom": m_row.get("core_pce"),
+                "core_pce_yoy": y_row.get("core_pce"),
+            }
+            if any(entry[k] is not None for k in entry if k != "period"):
+                monthly.append(entry)
+
+        if monthly:
+            return {
+                "source": "Cleveland Fed",
+                "source_url": source_url,
+                "status": "ok",
+                "updated_date": updated_date or TODAY_UTC.isoformat(),
+                "monthly": monthly,
+            }
+    except Exception:
+        pass
+
+    # Fallback: parse official HTML tables on the Inflation Nowcasting page
+    raw_html = http_get(source_url, timeout=22).decode("utf-8", errors="ignore")
+    tables = re.findall(r"<table[^>]*>.*?</table>", raw_html, re.S | re.I)
+    month_names = {
+        "january": 1, "february": 2, "march": 3, "april": 4,
+        "may": 5, "june": 6, "july": 7, "august": 8,
+        "september": 9, "october": 10, "november": 11, "december": 12,
+    }
+    parsed_tables: list[dict[str, tuple[float | None, float | None, float | None, float | None, str]]] = []
+    for tbl in tables[:2]:
+        tmap: dict[str, tuple[float | None, float | None, float | None, float | None, str]] = {}
+        for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", tbl, re.S | re.I):
+            cells = [
+                re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", c))).strip()
+                for c in re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", tr, re.S | re.I)
+            ]
+            if len(cells) < 6:
+                continue
+            m_my = re.match(r"^([A-Za-z]+)\s+(\d{4})$", cells[0])
+            if not m_my:
+                continue
+            mo_num = month_names.get(m_my.group(1).lower())
+            if not mo_num:
+                continue
+            ym = f"{int(m_my.group(2)):04d}-{mo_num:02d}"
+            tmap[ym] = (
+                safe_float(cells[1]),
+                safe_float(cells[2]),
+                safe_float(cells[3]),
+                safe_float(cells[4]),
+                cells[5],
+            )
+        parsed_tables.append(tmap)
+
+    mom_tbl = parsed_tables[0] if len(parsed_tables) >= 1 else {}
+    yoy_tbl = parsed_tables[1] if len(parsed_tables) >= 2 else {}
+    upd_mmdd = ""
+    monthly_fb: list[dict[str, Any]] = []
+    for ym in sorted(set(mom_tbl.keys()) | set(yoy_tbl.keys())):
+        mr = mom_tbl.get(ym, (None, None, None, None, ""))
+        yr = yoy_tbl.get(ym, (None, None, None, None, ""))
+        upd_mmdd = upd_mmdd or mr[4] or yr[4]
+        entry = {
+            "period": ym,
+            "cpi_mom": rnum(mr[0], 2),
+            "cpi_yoy": rnum(yr[0], 2),
+            "core_cpi_mom": rnum(mr[1], 2),
+            "core_cpi_yoy": rnum(yr[1], 2),
+            "pce_mom": rnum(mr[2], 2),
+            "pce_yoy": rnum(yr[2], 2),
+            "core_pce_mom": rnum(mr[3], 2),
+            "core_pce_yoy": rnum(yr[3], 2),
+        }
+        if any(entry[k] is not None for k in entry if k != "period"):
+            monthly_fb.append(entry)
+
+    updated_iso = TODAY_UTC.isoformat()
+    m_ud = re.match(r"^(\d{1,2})/(\d{1,2})$", upd_mmdd.strip())
+    if m_ud:
+        u_mo, u_day = int(m_ud.group(1)), int(m_ud.group(2))
+        u_yr = TODAY_UTC.year if (u_mo <= TODAY_UTC.month + 1) else (TODAY_UTC.year - 1)
+        updated_iso = f"{u_yr:04d}-{u_mo:02d}-{u_day:02d}"
+
+    return {
+        "source": "Cleveland Fed",
+        "source_url": source_url,
+        "status": "ok" if monthly_fb else "unavailable",
+        "updated_date": updated_iso if monthly_fb else None,
+        "monthly": monthly_fb,
+    }
+
+
+def fetch_forexfactory_calendar() -> tuple[dict[tuple[str, str], dict[str, Any]], dict[str, Any]]:
+    """Fetch public no-key ForexFactory thisweek & nextweek JSON calendars for USD macro consensus."""
+    urls = [
+        ("thisweek", "https://nfs.faireconomy.media/ff_calendar_thisweek.json"),
+        ("nextweek", "https://nfs.faireconomy.media/ff_calendar_nextweek.json"),
+    ]
+    browser_headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        ),
+        "Accept": "application/json,text/plain,*/*",
+    }
+
+    title_rules: list[tuple[re.Pattern[str], str, str]] = [
+        (re.compile(r"^core\s+pce\s+price\s+index\s+m/m$", re.I), "PCE", "core_mom"),
+        (re.compile(r"^core\s+pce\s+price\s+index\s+y/y$", re.I), "PCE", "core_yoy"),
+        (re.compile(r"^pce\s+price\s+index\s+m/m$", re.I), "PCE", "headline_mom"),
+        (re.compile(r"^pce\s+price\s+index\s+y/y$", re.I), "PCE", "headline_yoy"),
+        (re.compile(r"^core\s+cpi\s+m/m$", re.I), "CPI", "core_mom"),
+        (re.compile(r"^core\s+cpi\s+y/y$", re.I), "CPI", "core_yoy"),
+        (re.compile(r"^cpi\s+m/m$", re.I), "CPI", "headline_mom"),
+        (re.compile(r"^cpi\s+y/y$", re.I), "CPI", "headline_yoy"),
+        (re.compile(r"^non-?farm\s+employment\s+change$", re.I), "NFP", "payrolls"),
+        (re.compile(r"^unemployment\s+rate$", re.I), "NFP", "unrate"),
+        (re.compile(r"^average\s+hourly\s+earnings\s+m/m$", re.I), "NFP", "ahe_mom"),
+        (re.compile(r"^federal\s+funds\s+rate$", re.I), "FOMC", "rate"),
+        (re.compile(r"^core\s+ppi\s+m/m$", re.I), "PPI", "core_mom"),
+        (re.compile(r"^core\s+ppi\s+y/y$", re.I), "PPI", "core_yoy"),
+        (re.compile(r"^ppi\s+m/m$", re.I), "PPI", "headline_mom"),
+        (re.compile(r"^ppi\s+y/y$", re.I), "PPI", "headline_yoy"),
+        (re.compile(r"^(?:advance|prelim|final)\s+gdp\s+q/q$", re.I), "GDP", "qoq_saar"),
+        (re.compile(r"^employment\s+cost\s+index\s+q/q$", re.I), "ECI", "qoq"),
+    ]
+
+    grouped: dict[tuple[str, str], dict[str, Any]] = {}
+    feeds_ok: list[str] = []
+    feed_errors: list[str] = []
+    total_usd = 0
+    matched_forecasts = 0
+
+    for label, url in urls:
+        try:
+            raw = http_get(url, timeout=15, headers=browser_headers, retries=1)
+            items = json.loads(raw.decode("utf-8"))
+            if not isinstance(items, list):
+                continue
+            feeds_ok.append(label)
+            for item in items:
+                if str(item.get("country") or "").upper() != "USD":
+                    continue
+                total_usd += 1
+                title = str(item.get("title") or "").strip()
+                date_str = str(item.get("date") or "")[:10]
+                if not re.match(r"^\d{4}-\d{2}-\d{2}$", date_str):
+                    continue
+                matched_key: tuple[str, str] | None = None
+                for pat, ind, subkey in title_rules:
+                    if pat.match(title):
+                        matched_key = (ind, subkey)
+                        break
+                if not matched_key:
+                    continue
+                ind, subkey = matched_key
+                bucket = grouped.setdefault(
+                    (ind, date_str),
+                    {"forecasts": {}, "previous": {}, "raw_titles": []},
+                )
+                fcst = str(item.get("forecast") or "").strip()
+                prev = str(item.get("previous") or "").strip()
+                if fcst:
+                    bucket["forecasts"][subkey] = fcst
+                    matched_forecasts += 1
+                if prev:
+                    bucket["previous"][subkey] = prev
+                if title not in bucket["raw_titles"]:
+                    bucket["raw_titles"].append(title)
+        except Exception as exc:
+            feed_errors.append(f"{label}: {exc}")
+
+    stats = {
+        "feeds_ok": feeds_ok,
+        "feed_errors": feed_errors,
+        "total_usd_events": total_usd,
+        "matched_event_groups": len(grouped),
+        "matched_forecast_items": matched_forecasts,
+    }
+    return grouped, stats
+
+
 def fetch_dallas_trimmed_pce(start_date: str) -> dict[str, list[tuple[str, float]]]:
     """Parse Dallas Fed pcehist.xls (.xlsx) via stdlib zipfile + XML."""
     url = "https://www.dallasfed.org/-/media/documents/research/pce/pcehist.xls"
@@ -2283,11 +2545,117 @@ def compute_spread(a_pts: list[tuple[str, float]], b_pts: list[tuple[str, float]
 # Schedule v2 upgrade (preserves legacy rows)
 # ---------------------------------------------------------------------------
 
-def upgrade_schedule(legacy_sched: dict[str, Any], ppi_latest_ym: str | None) -> dict[str, Any]:
-    """Preserve legacy schedule.json fields and append Schema v2 meta + events."""
+def _prev_ym(ym: str) -> str | None:
+    m = re.match(r"^(\d{4})-(\d{2})$", str(ym or "").strip())
+    if not m:
+        return None
+    yr, mo = int(m.group(1)), int(m.group(2))
+    return f"{yr - 1:04d}-12" if mo == 1 else f"{yr:04d}-{mo - 1:02d}"
+
+
+def _fmt_signed_pct(val: float | None, digits: int = 2) -> str | None:
+    if val is None:
+        return None
+    sign = "+" if val > 0 else ""
+    return f"{sign}{val:.{digits}f}%"
+
+
+def _fmt_pct(val: float | None, digits: int = 2) -> str | None:
+    if val is None:
+        return None
+    return f"{val:.{digits}f}%"
+
+
+def _parse_ff_number(raw: str | None) -> float | None:
+    if not raw:
+        return None
+    s = str(raw).strip().replace(",", "")
+    mult = 1.0
+    if s.endswith("%"):
+        s = s[:-1]
+    elif s.upper().endswith("K"):
+        s = s[:-1]
+    elif s.upper().endswith("M"):
+        s = s[:-1]
+        mult = 1000.0
+    v = safe_float(s)
+    return v * mult if v is not None else None
+
+
+def _series_val_at_ym(series: dict[str, Any] | None, ym: str | None, field: str = "history") -> float | None:
+    if not isinstance(series, dict) or not ym:
+        return None
+    for pt in series.get(field, []) or []:
+        if str(pt.get("date") or "").startswith(ym):
+            v = safe_float(pt.get("value"))
+            if v is not None:
+                return v
+    return None
+
+
+def _series_val_at_quarter(series: dict[str, Any] | None, quarter_str: str | None, field: str = "history") -> float | None:
+    if not isinstance(series, dict) or not quarter_str:
+        return None
+    m = re.match(r"^(\d{4})\s+Q([1-4])$", quarter_str.strip())
+    if not m:
+        return None
+    yr, q = int(m.group(1)), int(m.group(2))
+    # FRED quarterly uses quarter-start month (01/04/07/10); BEA/BLS fallback uses quarter-end (03/06/09/12)
+    q_months = {
+        1: ("01", "02", "03"),
+        2: ("04", "05", "06"),
+        3: ("07", "08", "09"),
+        4: ("10", "11", "12"),
+    }[q]
+    prefixes = {f"{yr:04d}-{mo}" for mo in q_months}
+    for pt in reversed(series.get(field, []) or []):
+        if str(pt.get("date") or "")[:7] in prefixes:
+            v = safe_float(pt.get("value"))
+            if v is not None:
+                return v
+    return None
+
+
+def _prev_quarter(quarter_str: str | None) -> str | None:
+    m = re.match(r"^(\d{4})\s+Q([1-4])$", str(quarter_str or "").strip())
+    if not m:
+        return None
+    yr, q = int(m.group(1)), int(m.group(2))
+    return f"{yr - 1:04d} Q4" if q == 1 else f"{yr:04d} Q{q - 1}"
+
+
+def upgrade_schedule(
+    legacy_sched: dict[str, Any],
+    *,
+    inflation_series: dict[str, Any],
+    labor_series: dict[str, Any],
+    growth_series: dict[str, Any],
+    fomc_structured: dict[str, Any],
+    ppi_breakdown: dict[str, Any],
+    gdp_components: dict[str, Any],
+    legacy_nfp: dict[str, Any],
+    legacy_cpi: dict[str, Any],
+    ff_calendar: dict[tuple[str, str], dict[str, Any]],
+    nowcast_doc: dict[str, Any],
+) -> dict[str, Any]:
+    """Preserve legacy schedule.json fields and build enriched Schema v2 events.
+
+    Enrichment layers:
+      1. Rigorous period normalization (monthly lagged indicators never reuse release month)
+      2. Official previous-value backfill from live BLS/BEA/Fed datasets
+      3. ForexFactory USD consensus + No-Downgrade archival retention + objective surprise
+      4. Cleveland Fed Inflation Nowcasting model anchor for upcoming CPI/PCE releases
+    """
     sched = dict(legacy_sched)
+    prev_events_by_id: dict[str, dict[str, Any]] = {
+        str(ev.get("id")): ev
+        for ev in (legacy_sched.get("events") or [])
+        if isinstance(ev, dict) and ev.get("id")
+    }
+
     tier1_indicators = {"FOMC", "CPI", "NFP", "非农", "PCE"}
     indicator_norm = {"非农": "NFP"}
+    monthly_lagged = {"NFP", "CPI", "PPI", "PCE"}
     title_map = {
         "NFP": "美国非农就业报告 (NFP)",
         "FOMC": "美联储 FOMC 利率决议",
@@ -2297,6 +2665,13 @@ def upgrade_schedule(legacy_sched: dict[str, Any], ppi_latest_ym: str | None) ->
         "PCE": "美国个人消费支出物价指数 (PCE)",
         "ECI": "美国就业成本指数 (ECI)",
     }
+
+    nowcast_by_period: dict[str, dict[str, Any]] = {
+        str(row.get("period")): row
+        for row in (nowcast_doc.get("monthly") or [])
+        if isinstance(row, dict) and row.get("period")
+    }
+    nowcast_updated = nowcast_doc.get("updated_date")
 
     def parse_et_to_utc(et_str: str) -> str | None:
         m = re.match(r"^(\d{4}-\d{2}-\d{2})\s+(\d{2}):(\d{2})\s+(EST|EDT)$", et_str.strip())
@@ -2308,66 +2683,509 @@ def upgrade_schedule(legacy_sched: dict[str, Any], ppi_latest_ym: str | None) ->
         utc_dt = dt + datetime.timedelta(hours=offset_h)
         return utc_dt.strftime("%Y-%m-%dT%H:%M:00Z")
 
-    def extract_period(summary: str, month_str: str) -> str:
-        m = re.search(r"(\d{4}-\d{2}|\d{4}\s+Q[1-4])", summary)
-        return m.group(1) if m else month_str
+    def extract_period(summary: str, month_str: str, ind: str) -> str:
+        m_q = re.search(r"(\d{4}\s+Q[1-4])", summary)
+        if m_q:
+            return m_q.group(1)
+        m_ym = re.search(r"(\d{4}-\d{2})", summary)
+        if m_ym:
+            cand = m_ym.group(1)
+            if ind in monthly_lagged and month_str and cand >= month_str:
+                return _prev_ym(month_str) or cand
+            return cand
+        if ind in monthly_lagged and month_str:
+            return _prev_ym(month_str) or month_str
+        return month_str
+
+    def format_official_inflation(ind: str, ym: str) -> tuple[str | None, dict[str, float | None], str]:
+        if ind == "PCE":
+            h_yoy = _series_val_at_ym(inflation_series.get("PCE_YOY"), ym, "history")
+            h_mom = _series_val_at_ym(inflation_series.get("PCE_YOY"), ym, "history_mom")
+            c_yoy = _series_val_at_ym(inflation_series.get("PCE_CORE_YOY"), ym, "history")
+            c_mom = _series_val_at_ym(inflation_series.get("PCE_CORE_YOY"), ym, "history_mom")
+            src = "BEA"
+            parts: list[str] = []
+            if c_mom is not None or c_yoy is not None:
+                sub = []
+                if c_mom is not None:
+                    sub.append(f"MoM {_fmt_signed_pct(c_mom, 2)}")
+                if c_yoy is not None:
+                    sub.append(f"YoY {_fmt_pct(c_yoy, 2)}")
+                parts.append("核心 " + " / ".join(sub))
+            if h_mom is not None or h_yoy is not None:
+                sub = []
+                if h_mom is not None:
+                    sub.append(f"MoM {_fmt_signed_pct(h_mom, 2)}")
+                if h_yoy is not None:
+                    sub.append(f"YoY {_fmt_pct(h_yoy, 2)}")
+                parts.append("总体 " + " / ".join(sub))
+            return (" · ".join(parts) if parts else None), {
+                "core_mom": c_mom, "core_yoy": c_yoy, "headline_mom": h_mom, "headline_yoy": h_yoy
+            }, src
+
+        if ind == "CPI":
+            h_yoy = _series_val_at_ym(inflation_series.get("CPI_YOY"), ym, "history")
+            h_mom = _series_val_at_ym(inflation_series.get("CPI_YOY"), ym, "history_mom")
+            c_yoy = _series_val_at_ym(inflation_series.get("CPI_CORE_YOY"), ym, "history")
+            c_mom = _series_val_at_ym(inflation_series.get("CPI_CORE_YOY"), ym, "history_mom")
+            src = "BLS"
+            parts = []
+            if h_mom is not None or h_yoy is not None:
+                sub = []
+                if h_mom is not None:
+                    sub.append(f"MoM {_fmt_signed_pct(h_mom, 2)}")
+                if h_yoy is not None:
+                    sub.append(f"YoY {_fmt_pct(h_yoy, 2)}")
+                parts.append("总体 " + " / ".join(sub))
+            if c_mom is not None or c_yoy is not None:
+                sub = []
+                if c_mom is not None:
+                    sub.append(f"MoM {_fmt_signed_pct(c_mom, 2)}")
+                if c_yoy is not None:
+                    sub.append(f"YoY {_fmt_pct(c_yoy, 2)}")
+                parts.append("核心 " + " / ".join(sub))
+            return (" · ".join(parts) if parts else None), {
+                "core_mom": c_mom, "core_yoy": c_yoy, "headline_mom": h_mom, "headline_yoy": h_yoy
+            }, src
+
+        if ind == "PPI":
+            h_yoy = _series_val_at_ym(inflation_series.get("PPI_YOY"), ym, "history")
+            h_mom = _series_val_at_ym(inflation_series.get("PPI_YOY"), ym, "history_mom")
+            # Wall Street Core PPI (ex food & energy) aligns with ForexFactory Core PPI m/m
+            ws_core = ppi_breakdown.get("core_wallstreet") if isinstance(ppi_breakdown, dict) else None
+            c_yoy = _series_val_at_ym(ws_core, ym, "history")
+            c_mom = _series_val_at_ym(ws_core, ym, "history_mom")
+            if c_yoy is None:
+                c_yoy = _series_val_at_ym(inflation_series.get("PPI_CORE_YOY"), ym, "history")
+            if c_mom is None:
+                c_mom = _series_val_at_ym(inflation_series.get("PPI_CORE_YOY"), ym, "history_mom")
+            src = "BLS"
+            parts = []
+            if h_mom is not None or h_yoy is not None:
+                sub = []
+                if h_mom is not None:
+                    sub.append(f"MoM {_fmt_signed_pct(h_mom, 2)}")
+                if h_yoy is not None:
+                    sub.append(f"YoY {_fmt_pct(h_yoy, 2)}")
+                parts.append("总体 " + " / ".join(sub))
+            if c_mom is not None or c_yoy is not None:
+                sub = []
+                if c_mom is not None:
+                    sub.append(f"MoM {_fmt_signed_pct(c_mom, 2)}")
+                if c_yoy is not None:
+                    sub.append(f"YoY {_fmt_pct(c_yoy, 2)}")
+                parts.append("核心 " + " / ".join(sub))
+            return (" · ".join(parts) if parts else None), {
+                "core_mom": c_mom, "core_yoy": c_yoy, "headline_mom": h_mom, "headline_yoy": h_yoy
+            }, src
+
+        return None, {}, ""
+
+    def format_official_nfp(ym: str) -> tuple[str | None, dict[str, float | None], str]:
+        pay = _series_val_at_ym(labor_series.get("NFP_PAYROLLS"), ym, "history")
+        unr = _series_val_at_ym(labor_series.get("UNRATE"), ym, "history")
+        ahe_yoy = _series_val_at_ym(labor_series.get("AHE_YOY"), ym, "history")
+        ahe_mom = _series_val_at_ym(labor_series.get("AHE_YOY"), ym, "history_mom")
+        parts: list[str] = []
+        if pay is not None:
+            sign = "+" if pay > 0 else ""
+            parts.append(f"新增 {sign}{pay:.0f}K")
+        if unr is not None:
+            parts.append(f"失业率 {unr:.1f}%")
+        if ahe_yoy is not None:
+            parts.append(f"时薪 YoY {ahe_yoy:.2f}%")
+        return (" · ".join(parts) if parts else None), {
+            "payrolls": pay, "unrate": unr, "ahe_mom": ahe_mom, "ahe_yoy": ahe_yoy
+        }, "BLS"
+
+    def format_official_eci(q_str: str) -> tuple[str | None, dict[str, float | None], str]:
+        yoy = _series_val_at_quarter(labor_series.get("ECI_YOY"), q_str, "history")
+        qoq = _series_val_at_quarter(labor_series.get("ECI_YOY"), q_str, "history_mom")
+        parts: list[str] = []
+        if qoq is not None:
+            parts.append(f"季环比 {_fmt_signed_pct(qoq, 2)}")
+        if yoy is not None:
+            parts.append(f"YoY {_fmt_pct(yoy, 2)}")
+        return (" · ".join(parts) if parts else None), {"qoq": qoq, "yoy": yoy}, "BLS"
+
+    def format_official_gdp(q_str: str) -> tuple[str | None, dict[str, float | None], str]:
+        saar = _series_val_at_quarter(growth_series.get("GDP_REAL_QOQ_SAAR"), q_str, "history")
+        if saar is None:
+            return None, {}, "BEA"
+        sign = "+" if saar > 0 else ""
+        return f"实际 GDP SAAR {sign}{saar:.1f}%", {"qoq_saar": saar}, "BEA"
+
+    def format_ff_consensus(ind: str, fcsts: dict[str, str]) -> str | None:
+        if not fcsts:
+            return None
+        parts: list[str] = []
+        if ind in {"PCE", "CPI", "PPI"}:
+            order = [("core_mom", "核心 MoM"), ("core_yoy", "核心 YoY"), ("headline_mom", "总体 MoM"), ("headline_yoy", "总体 YoY")]
+            if ind in {"CPI", "PPI"}:
+                order = [("headline_mom", "总体 MoM"), ("headline_yoy", "总体 YoY"), ("core_mom", "核心 MoM"), ("core_yoy", "核心 YoY")]
+            for k, lbl in order:
+                if fcsts.get(k):
+                    v = fcsts[k].strip()
+                    if v and not v.startswith(("-", "+")) and k.endswith("_mom"):
+                        num = _parse_ff_number(v)
+                        if num is not None and num > 0:
+                            v = f"+{v}"
+                    parts.append(f"{lbl} {v}")
+        elif ind == "NFP":
+            if fcsts.get("payrolls"):
+                v = fcsts["payrolls"].strip()
+                num = _parse_ff_number(v)
+                if num is not None and num > 0 and not v.startswith("+"):
+                    v = f"+{v}"
+                parts.append(f"新增 {v}")
+            if fcsts.get("unrate"):
+                parts.append(f"失业率 {fcsts['unrate']}")
+            if fcsts.get("ahe_mom"):
+                parts.append(f"时薪 MoM {fcsts['ahe_mom']}")
+        elif ind == "FOMC":
+            if fcsts.get("rate"):
+                parts.append(f"目标利率 {fcsts['rate']}")
+        elif ind == "GDP":
+            if fcsts.get("qoq_saar"):
+                parts.append(f"实际 GDP SAAR {fcsts['qoq_saar']}")
+        elif ind == "ECI":
+            if fcsts.get("qoq"):
+                parts.append(f"季环比 {fcsts['qoq']}")
+        return " · ".join(parts) if parts else None
+
+    def compute_surprise(
+        ind: str,
+        actual_nums: dict[str, float | None],
+        cons_detail: dict[str, str] | None,
+    ) -> tuple[str | None, str | None]:
+        if not actual_nums or not cons_detail:
+            return None, None
+        if ind in {"PCE", "CPI", "PPI"}:
+            # Prefer core_mom, then headline_mom, then core_yoy, then headline_yoy
+            checks = [
+                ("core_mom", "核心 MoM", "pp"),
+                ("headline_mom", "总体 MoM", "pp"),
+                ("core_yoy", "核心 YoY", "pp"),
+                ("headline_yoy", "总体 YoY", "pp"),
+            ]
+            # If both headline and core exist and core differs while headline matches, highlight core
+            for key, lbl, unit in checks:
+                if key in cons_detail and actual_nums.get(key) is not None:
+                    c_val = _parse_ff_number(cons_detail[key])
+                    if c_val is None:
+                        continue
+                    diff = round(actual_nums[key] - c_val, 2)  # type: ignore[operator]
+                    diff_1 = round(diff, 1)
+                    if abs(diff) < 0.05 or diff_1 == 0.0:
+                        continue
+                    sign = "+" if diff_1 > 0 else ""
+                    if diff_1 > 0:
+                        return f"{lbl} {sign}{diff_1:.1f}{unit} / 高于预期", "hot"
+                    return f"{lbl} {diff_1:.1f}{unit} / 低于预期", "cool"
+            # Checked at least one pair and all were inline
+            for key, _, _ in checks:
+                if key in cons_detail and actual_nums.get(key) is not None and _parse_ff_number(cons_detail[key]) is not None:
+                    return "符合预期", "inline"
+            return None, None
+
+        if ind == "NFP":
+            if "payrolls" in cons_detail and actual_nums.get("payrolls") is not None:
+                c_val = _parse_ff_number(cons_detail["payrolls"])
+                if c_val is not None:
+                    diff = round(actual_nums["payrolls"] - c_val)  # type: ignore[operator]
+                    if abs(diff) < 5:
+                        return "符合预期", "inline"
+                    if diff > 0:
+                        return f"+{diff}K / 高于预期", "hot"
+                    return f"{diff}K / 低于预期", "cool"
+        elif ind == "GDP":
+            if "qoq_saar" in cons_detail and actual_nums.get("qoq_saar") is not None:
+                c_val = _parse_ff_number(cons_detail["qoq_saar"])
+                if c_val is not None:
+                    diff = round(actual_nums["qoq_saar"] - c_val, 1)  # type: ignore[operator]
+                    if abs(diff) < 0.05:
+                        return "符合预期", "inline"
+                    if diff > 0:
+                        return f"+{diff:.1f}pp / 高于预期", "hot"
+                    return f"{diff:.1f}pp / 低于预期", "cool"
+        elif ind == "ECI":
+            if "qoq" in cons_detail and actual_nums.get("qoq") is not None:
+                c_val = _parse_ff_number(cons_detail["qoq"])
+                if c_val is not None:
+                    diff = round(actual_nums["qoq"] - c_val, 1)  # type: ignore[operator]
+                    if abs(diff) < 0.05:
+                        return "符合预期", "inline"
+                    if diff > 0:
+                        return f"+{diff:.1f}pp / 高于预期", "hot"
+                    return f"{diff:.1f}pp / 低于预期", "cool"
+        return None, None
+
+    def format_nowcast_for_event(ind: str, period: str) -> str | None:
+        row = nowcast_by_period.get(period)
+        if not row:
+            return None
+        parts: list[str] = []
+        if ind == "PCE":
+            c_m, c_y = row.get("core_pce_mom"), row.get("core_pce_yoy")
+            h_m, h_y = row.get("pce_mom"), row.get("pce_yoy")
+            if c_m is not None or c_y is not None:
+                sub = []
+                if c_m is not None:
+                    sub.append(f"MoM {_fmt_signed_pct(c_m, 2)}")
+                if c_y is not None:
+                    sub.append(f"YoY {_fmt_pct(c_y, 2)}")
+                parts.append("核心 " + " / ".join(sub))
+            if h_m is not None or h_y is not None:
+                sub = []
+                if h_m is not None:
+                    sub.append(f"MoM {_fmt_signed_pct(h_m, 2)}")
+                if h_y is not None:
+                    sub.append(f"YoY {_fmt_pct(h_y, 2)}")
+                parts.append("总体 " + " / ".join(sub))
+        elif ind == "CPI":
+            h_m, h_y = row.get("cpi_mom"), row.get("cpi_yoy")
+            c_m, c_y = row.get("core_cpi_mom"), row.get("core_cpi_yoy")
+            if h_m is not None or h_y is not None:
+                sub = []
+                if h_m is not None:
+                    sub.append(f"MoM {_fmt_signed_pct(h_m, 2)}")
+                if h_y is not None:
+                    sub.append(f"YoY {_fmt_pct(h_y, 2)}")
+                parts.append("总体 " + " / ".join(sub))
+            if c_m is not None or c_y is not None:
+                sub = []
+                if c_m is not None:
+                    sub.append(f"MoM {_fmt_signed_pct(c_m, 2)}")
+                if c_y is not None:
+                    sub.append(f"YoY {_fmt_pct(c_y, 2)}")
+                parts.append("核心 " + " / ".join(sub))
+        return " · ".join(parts) if parts else None
+
+    fomc_latest_month = str(fomc_structured.get("latest_meeting_date") or "")[:7]
+    fomc_range_text = fomc_structured.get("range_text")
+    fomc_prev_range = None
+    if isinstance(fomc_structured.get("target_lower"), (int, float)) and isinstance(fomc_structured.get("target_upper"), (int, float)):
+        chg_bp = fomc_structured.get("change_bp") or 0
+        prev_lo = fomc_structured["target_lower"] - chg_bp / 100.0
+        prev_hi = fomc_structured["target_upper"] - chg_bp / 100.0
+        fomc_prev_range = f"{prev_lo:.2f}%–{prev_hi:.2f}%"
+
+    # Find the single next upcoming FOMC meeting so only the immediate next meeting gets current target as previous
+    next_fomc_id: str | None = None
+    for row in sched.get("rows", []):
+        if row.get("indicator") == "FOMC":
+            utc_chk = parse_et_to_utc(row.get("scheduledEt") or "")
+            if utc_chk and utc_chk >= GENERATED_AT:
+                next_fomc_id = row.get("id")
+                break
 
     events: list[dict[str, Any]] = []
     for row in sched.get("rows", []):
+        ev_id = str(row.get("id") or "")
         raw_ind = row.get("indicator", "")
         ind = indicator_norm.get(raw_ind, raw_ind)
         tier = "tier1" if raw_ind in tier1_indicators or ind in tier1_indicators else "tier2"
         et_s = row.get("scheduledEt") or ""
         bj_s = row.get("scheduledBj") or ""
         utc_s = parse_et_to_utc(et_s)
+        et_date = et_s[:10] if len(et_s) >= 10 else ""
         code = str(row.get("statusCode", ""))
         summary = row.get("dataSummary") or ""
-        period = extract_period(summary, row.get("month", ""))
+        period = extract_period(summary, row.get("month", ""), ind)
+        prev_ev = prev_events_by_id.get(ev_id, {})
+
+        # Resolve official actual reading for this period if already published in official datasets
+        official_actual_str: str | None = None
+        official_actual_nums: dict[str, float | None] = {}
+        if ind in {"PCE", "CPI", "PPI"}:
+            official_actual_str, official_actual_nums, _ = format_official_inflation(ind, period)
+        elif ind == "NFP":
+            official_actual_str, official_actual_nums, _ = format_official_nfp(period)
+        elif ind == "ECI":
+            official_actual_str, official_actual_nums, _ = format_official_eci(period)
+        elif ind == "GDP" and ("初值" in summary or "第三次" not in summary):
+            official_actual_str, official_actual_nums, _ = format_official_gdp(period)
 
         if not utc_s or code == "—":
             ev_status = "no_release"
-            actual_val = None
-        elif code == "3":
+            actual_val: str | None = None
+        elif code in {"3", "4"}:
             ev_status = "released"
-            actual_val = summary
-        elif code == "4":
-            ev_status = "released"
-            actual_val = summary
+            if ind == "FOMC":
+                actual_val = summary
+            elif official_actual_str:
+                actual_val = official_actual_str
+            else:
+                actual_val = summary
         else:
-            # Auto-promote CAL-2026-12-PPI if BLS 2026-11 PPI is already live
-            if row.get("id") == "CAL-2026-12-PPI" and ppi_latest_ym and ppi_latest_ym >= "2026-11":
+            # Auto-promote any scheduled event whose release time has passed or official data is already live
+            is_gdp_third = ind == "GDP" and "第三次" in summary
+            if (not is_gdp_third) and official_actual_str and (utc_s <= GENERATED_AT or ev_id == "CAL-2026-12-PPI"):
                 ev_status = "released"
-                actual_val = f"BLS 官方已发布 {ppi_latest_ym} PPI（详见通胀数据面板）"
-            elif utc_s and utc_s < GENERATED_AT:
+                actual_val = official_actual_str
+            elif utc_s < GENERATED_AT:
                 ev_status = "released"
-                actual_val = summary if "待公布" not in summary else None
+                actual_val = official_actual_str or (summary if "待公布" not in summary else "官方已到发布窗，待数据同步")
             else:
                 ev_status = "scheduled"
                 actual_val = None
 
-        events.append(
-            {
-                "id": row.get("id", ""),
-                "title": f"{title_map.get(ind, ind)} ({period})",
-                "indicator": ind,
-                "tier": tier,
-                "release_utc": utc_s,
-                "release_et": et_s if utc_s else None,
-                "release_bjt": f"{bj_s} BJT" if bj_s else None,
-                "period": period,
-                "source": row.get("agency", ""),
-                "previous": None,
-                "consensus": None,
-                "actual": actual_val,
-                "status": ev_status,
-            }
-        )
+        # Layer 1: Official Previous backfill (strictly true prior period; zero fabrication)
+        prev_str: str | None = None
+        prev_src: str | None = None
+        if ev_status != "no_release":
+            if ind in {"PCE", "CPI", "PPI"}:
+                p_ym = _prev_ym(period)
+                if p_ym:
+                    prev_str, _, src_lbl = format_official_inflation(ind, p_ym)
+                    if prev_str:
+                        prev_src = src_lbl
+            elif ind == "NFP":
+                p_ym = _prev_ym(period)
+                if p_ym:
+                    prev_str, _, src_lbl = format_official_nfp(p_ym)
+                    if prev_str:
+                        prev_src = src_lbl
+            elif ind == "ECI":
+                p_q = _prev_quarter(period)
+                if p_q:
+                    prev_str, _, src_lbl = format_official_eci(p_q)
+                    if prev_str:
+                        prev_src = src_lbl
+            elif ind == "GDP":
+                if "第三次" in summary:
+                    # 3rd estimate compares against 2nd estimate of the same quarter
+                    same_q_str, _, src_lbl = format_official_gdp(period)
+                    pq = _prev_quarter(period)
+                    pq_val = _series_val_at_quarter(growth_series.get("GDP_REAL_QOQ_SAAR"), pq, "history") if pq else None
+                    if same_q_str:
+                        same_num = _series_val_at_quarter(growth_series.get("GDP_REAL_QOQ_SAAR"), period, "history")
+                        if same_num is not None:
+                            prev_str = f"二修 +{same_num:.1f}%" if same_num > 0 else f"二修 {same_num:.1f}%"
+                            if pq_val is not None and pq:
+                                prev_str += f"（前季 +{pq_val:.1f}%）" if pq_val > 0 else f"（前季 {pq_val:.1f}%）"
+                            prev_src = src_lbl
+                elif "初值" in summary:
+                    p_q = _prev_quarter(period)
+                    if p_q:
+                        prev_str, _, src_lbl = format_official_gdp(p_q)
+                        if prev_str:
+                            prev_src = src_lbl
+            elif ind == "FOMC":
+                if ev_id == next_fomc_id and fomc_range_text:
+                    prev_str = fomc_range_text
+                    prev_src = "Federal Reserve"
+                elif period == fomc_latest_month and fomc_prev_range:
+                    prev_str = fomc_prev_range
+                    prev_src = "Federal Reserve"
+
+        # Layer 2: ForexFactory consensus + No-Downgrade archival retention
+        ff_entry = ff_calendar.get((ind, et_date)) if et_date else None
+        cons_str: str | None = None
+        cons_detail: dict[str, str] | None = None
+        cons_src: str | None = None
+        cons_upd: str | None = None
+
+        if ff_entry and ff_entry.get("forecasts"):
+            cons_detail = dict(ff_entry["forecasts"])
+            cons_str = format_ff_consensus(ind, cons_detail)
+            if cons_str:
+                cons_src = "ForexFactory"
+                cons_upd = GENERATED_AT
+            # Secondary fallback for previous from ForexFactory only if official library lacked it
+            if not prev_str and ff_entry.get("previous"):
+                ff_prev_fmt = format_ff_consensus(ind, ff_entry["previous"])
+                if ff_prev_fmt:
+                    prev_str = ff_prev_fmt
+                    prev_src = "ForexFactory"
+        elif prev_ev.get("consensus") and prev_ev.get("consensus_source") == "ForexFactory":
+            # No-Downgrade retention when event rolls out of ForexFactory thisweek/nextweek window
+            cons_str = prev_ev.get("consensus")
+            cons_detail = prev_ev.get("consensus_detail") if isinstance(prev_ev.get("consensus_detail"), dict) else None
+            cons_src = prev_ev.get("consensus_source") or "ForexFactory"
+            cons_upd = prev_ev.get("consensus_updated_at")
+        elif ev_status == "released":
+            # Seed archived historical consensus from existing official legacy datasets (zero fabrication)
+            if ind == "NFP" and legacy_nfp.get("period") == period:
+                exp_nfp = safe_float(legacy_nfp.get("headline", {}).get("expected"))
+                if exp_nfp is not None:
+                    sign = "+" if exp_nfp > 0 else ""
+                    cons_detail = {"payrolls": f"{exp_nfp:.0f}K"}
+                    cons_str = f"新增 {sign}{exp_nfp:.0f}K"
+                    cons_src = "Reuters / Bloomberg (已归档)"
+                    cons_upd = legacy_nfp.get("releasedAt")
+            elif ind == "CPI" and legacy_cpi.get("period") == period:
+                hl = legacy_cpi.get("headline", {})
+                core = hl.get("core", {}) if isinstance(hl, dict) else {}
+                hm_e = safe_float(hl.get("expected")) if isinstance(hl, dict) else None
+                hy_e = safe_float(hl.get("yoyExpected")) if isinstance(hl, dict) else None
+                cm_e = safe_float(core.get("expected") if core.get("expected") is not None else core.get("momExpected")) if isinstance(core, dict) else None
+                cy_e = safe_float(core.get("yoyExpected")) if isinstance(core, dict) else None
+                cd: dict[str, str] = {}
+                if hm_e is not None:
+                    cd["headline_mom"] = f"{hm_e:.1f}%"
+                if hy_e is not None:
+                    cd["headline_yoy"] = f"{hy_e:.1f}%"
+                if cm_e is not None:
+                    cd["core_mom"] = f"{cm_e:.1f}%"
+                if cy_e is not None:
+                    cd["core_yoy"] = f"{cy_e:.1f}%"
+                if cd:
+                    cons_detail = cd
+                    cons_str = format_ff_consensus("CPI", cd)
+                    cons_src = "Dow Jones (已归档)"
+                    cons_upd = legacy_cpi.get("releasedAt")
+
+        # Objective Surprise calculation when released & consensus exists
+        surprise_str: str | None = None
+        surprise_tone: str | None = None
+        if ev_status == "released" and cons_detail and official_actual_nums:
+            surprise_str, surprise_tone = compute_surprise(ind, official_actual_nums, cons_detail)
+        elif ev_status == "released" and prev_ev.get("surprise"):
+            surprise_str = prev_ev.get("surprise")
+            surprise_tone = prev_ev.get("surprise_tone")
+
+        # Layer 3: Cleveland Fed Inflation Nowcasting model anchor (upcoming CPI / PCE)
+        nowcast_str: str | None = None
+        nowcast_src: str | None = None
+        nowcast_upd: str | None = None
+        if ev_status == "scheduled" and ind in {"PCE", "CPI"}:
+            nowcast_str = format_nowcast_for_event(ind, period)
+            if nowcast_str:
+                nowcast_src = "Cleveland Fed"
+                nowcast_upd = nowcast_updated
+
+        ev_obj: dict[str, Any] = {
+            "id": ev_id,
+            "title": f"{title_map.get(ind, ind)} ({period})",
+            "indicator": ind,
+            "tier": tier,
+            "release_utc": utc_s,
+            "release_et": et_s if utc_s else None,
+            "release_bjt": f"{bj_s} BJT" if bj_s else None,
+            "period": period,
+            "source": row.get("agency", ""),
+            "previous": prev_str,
+            "previous_source": prev_src,
+            "consensus": cons_str,
+            "consensus_source": cons_src,
+            "consensus_updated_at": cons_upd,
+            "consensus_detail": cons_detail,
+            "nowcast": nowcast_str,
+            "nowcast_source": nowcast_src,
+            "nowcast_updated_at": nowcast_upd,
+            "actual": actual_val,
+            "surprise": surprise_str,
+            "surprise_tone": surprise_tone,
+            "status": ev_status,
+        }
+        events.append(ev_obj)
 
     sched["meta"] = {
         "schema_version": "2.0",
         "generated_at": GENERATED_AT,
         "as_of_date": TODAY_UTC.isoformat(),
-        "sources": ["BLS", "BEA", "Federal Reserve", "Existing"],
+        "sources": ["BLS", "BEA", "Federal Reserve", "ForexFactory", "Cleveland Fed", "Existing"],
         "boundary": BOUNDARY_NOTE,
     }
     sched["events"] = events
@@ -2394,6 +3212,22 @@ def main() -> int:
     legacy_pce = load_json_file("pce.json")
     legacy_fomc = load_json_file("fomc.json")
     legacy_schedule = load_json_file("schedule.json")
+
+    # Load existing v2 datasets for No-Downgrade local cache protection (e.g. local run without FRED_API_KEY)
+    prev_v2_markets = load_json_file("markets-liquidity.json")
+    prev_v2_inflation = load_json_file("inflation.json")
+    prev_v2_labor = load_json_file("labor.json")
+    prev_v2_growth = load_json_file("growth.json")
+    prev_v2_speakers = load_json_file("fed-speakers.json")
+    prev_v2_series: dict[str, dict[str, Any]] = {}
+    for prev_doc in (prev_v2_markets, prev_v2_inflation, prev_v2_labor, prev_v2_growth):
+        for sid_k, s_obj in (prev_doc.get("series") or {}).items():
+            if isinstance(s_obj, dict) and s_obj.get("status") == "ok" and s_obj.get("history"):
+                prev_v2_series[sid_k] = s_obj
+                src_sid = str(s_obj.get("source_series") or "")
+                if src_sid and src_sid not in prev_v2_series:
+                    prev_v2_series[src_sid] = s_obj
+    preserved_local_cache: list[str] = []
 
     # Quick probe for FRED CSV if no FRED_API_KEY (single fast check, no stall)
     fred_csv_ok = False
@@ -2545,6 +3379,8 @@ def main() -> int:
         f_vix = pool.submit(fetch_cboe_vix, HISTORY_CUTOFF_5Y)
         f_nfci = pool.submit(fetch_chicago_fed_nfci, HISTORY_CUTOFF_5Y)
         f_med_cpi = pool.submit(fetch_cleveland_median_cpi, HISTORY_CUTOFF_5Y)
+        f_nowcast = pool.submit(fetch_cleveland_nowcast)
+        f_ff_cal = pool.submit(fetch_forexfactory_calendar)
         f_trim_pce = pool.submit(fetch_dallas_trimmed_pce, HISTORY_CUTOFF_5Y)
         f_bea = pool.submit(fetch_bea_nipa, TODAY_UTC.year - 7)
         f_h41 = pool.submit(fetch_fed_h41_full, HISTORY_CUTOFF_5Y)
@@ -2578,6 +3414,47 @@ def main() -> int:
         vix_cboe_pts = safe_res(f_vix, [], "CBOE_VIX")
         nfci_cf_pts = safe_res(f_nfci, [], "ChicagoFed_NFCI")
         med_cpi_pts = safe_res(f_med_cpi, [], "ClevelandFed_MedianCPI")
+        cleveland_nowcast = safe_res(
+            f_nowcast,
+            {
+                "source": "Cleveland Fed",
+                "source_url": "https://www.clevelandfed.org/indicators-and-data/inflation-nowcasting",
+                "status": "unavailable",
+                "updated_date": None,
+                "monthly": [],
+            },
+            "ClevelandFed_Nowcast",
+        )
+        if cleveland_nowcast.get("status") != "ok" and isinstance(prev_v2_inflation.get("nowcast"), dict):
+            prev_nc = prev_v2_inflation["nowcast"]
+            if prev_nc.get("monthly"):
+                cleveland_nowcast = prev_nc
+                source_status["ClevelandFed_Nowcast"] = {
+                    "status": "ok",
+                    "note": "Live fetch failed; preserved existing Cleveland Fed Nowcast cache.",
+                }
+
+        ff_calendar, ff_stats = safe_res(
+            f_ff_cal,
+            ({}, {"feeds_ok": [], "feed_errors": ["fetch failed"], "total_usd_events": 0, "matched_event_groups": 0, "matched_forecast_items": 0}),
+            "ForexFactory_Calendar",
+        )
+        if ff_stats.get("feeds_ok"):
+            ff_note = (
+                f"Feeds={','.join(ff_stats['feeds_ok'])}; "
+                f"USD={ff_stats.get('total_usd_events', 0)}, "
+                f"matched_groups={ff_stats.get('matched_event_groups', 0)}, "
+                f"forecasts={ff_stats.get('matched_forecast_items', 0)}."
+            )
+            if ff_stats.get("feed_errors"):
+                ff_note += f" Partial note: {'; '.join(ff_stats['feed_errors'])}"
+            source_status["ForexFactory_Calendar"] = {"status": "ok", "note": ff_note}
+        else:
+            source_status["ForexFactory_Calendar"] = {
+                "status": "unavailable",
+                "note": "; ".join(ff_stats.get("feed_errors") or ["Unavailable"]),
+            }
+
         trim_pce_raw = safe_res(f_trim_pce, {"yoy": [], "ann_6m": [], "ann_1m": []}, "DallasFed_TrimmedPCE")
         bea_raw = safe_res(f_bea, {}, "BEA_NIPA")
         h41_raw = safe_res(f_h41, {"WALCL": [], "WTREGEN": [], "WRESBAL": []}, "Fed_H41")
@@ -2609,12 +3486,26 @@ def main() -> int:
             },
             "Fed_Speeches",
         )
+        if (
+            not fed_speakers_doc.get("speeches")
+            and isinstance(prev_v2_speakers, dict)
+            and prev_v2_speakers.get("speeches")
+        ):
+            fed_speakers_doc = prev_v2_speakers
+            source_status["Fed_Speeches"] = {
+                "status": "ok",
+                "note": "Live fetch empty; preserved existing Fed speeches cache.",
+            }
 
     # -----------------------------------------------------------------------
     # 1. Build Markets & Liquidity Series (21 exact keys)
     # -----------------------------------------------------------------------
     def pick_source(
-        fred_id: str, fallback_pts: list[tuple[str, float]] | list[dict[str, Any]], fallback_source: str, fallback_code: str
+        fred_id: str,
+        fallback_pts: list[tuple[str, float]] | list[dict[str, Any]],
+        fallback_source: str,
+        fallback_code: str,
+        series_key: str | None = None,
     ) -> tuple[list[dict[str, Any]], str, str]:
         if fred_data.get(fred_id):
             return dedupe_sort_points(fred_data[fred_id], HISTORY_CUTOFF_5Y), "FRED", fred_id
@@ -2622,6 +3513,13 @@ def main() -> int:
             if isinstance(fallback_pts[0], dict):
                 return fallback_pts, fallback_source, fallback_code  # type: ignore[return-value]
             return dedupe_sort_points(fallback_pts, HISTORY_CUTOFF_5Y), fallback_source, fallback_code  # type: ignore[arg-type]
+        # No-Downgrade protection: when FRED_API_KEY is absent locally, preserve existing non-empty official cache
+        cached = prev_v2_series.get(series_key or fred_id) or prev_v2_series.get(fred_id)
+        if cached and cached.get("history"):
+            cache_id = str(cached.get("id") or series_key or fred_id)
+            if cache_id not in preserved_local_cache:
+                preserved_local_cache.append(cache_id)
+            return cached["history"], str(cached.get("source") or "FRED"), str(cached.get("source_series") or fred_id)
         return [], "FRED", fred_id
 
     def compute_spread_bps(
@@ -3441,30 +4339,29 @@ def main() -> int:
             yoy=trim_pce_h[-1]["value"] if trim_pce_h else None,
             ann_6m=trim_pce_6m_val,
         ),
-        "WTI_CRUDE": build_series_v2(
-            series_id="WTI_CRUDE",
-            name="WTI 原油现货价格",
-            en_name="WTI Crude Oil Spot Price (Cushing, OK)",
-            pillar="inflation",
-            tier="market",
-            priority="primary",
-            unit="USD/bbl",
-            delta_unit="USD/bbl",
-            frequency="daily",
-            source="FRED" if fred_data.get("DCOILWTICO") else ("EIA" if wti_eia_pts else "FRED"),
-            source_series="DCOILWTICO" if fred_data.get("DCOILWTICO") else ("EIA_RWTC_D" if wti_eia_pts else "DCOILWTICO"),
-            direction_semantics="higher_is_hotter",
-            description="美国 EIA 库欣 WTI 原油现货价（美元/桶），用作通胀传导链能源供给冲击验证锚，区分能源输入型通胀与核心服务粘性。",
-            thresholds=[
-                {"value": 80.0, "label": "$80 能源传导压力带", "tone": "warning"},
-                {"value": 90.0, "label": "$90 能源冲击警戒", "tone": "danger"},
-            ],
-            history=dedupe_sort_points(fred_data["DCOILWTICO"], HISTORY_CUTOFF_5Y)
-            if fred_data.get("DCOILWTICO")
-            else dedupe_sort_points(wti_eia_pts, HISTORY_CUTOFF_5Y),
-            digits=2,
-        ),
     }
+    wti_h, wti_src, wti_code = pick_source("DCOILWTICO", wti_eia_pts, "EIA", "EIA_RWTC_D", series_key="WTI_CRUDE")
+    inflation_series["WTI_CRUDE"] = build_series_v2(
+        series_id="WTI_CRUDE",
+        name="WTI 原油现货价格",
+        en_name="WTI Crude Oil Spot Price (Cushing, OK)",
+        pillar="inflation",
+        tier="market",
+        priority="primary",
+        unit="USD/bbl",
+        delta_unit="USD/bbl",
+        frequency="daily",
+        source=wti_src,
+        source_series=wti_code,
+        direction_semantics="higher_is_hotter",
+        description="美国 EIA 库欣 WTI 原油现货价（美元/桶），用作通胀传导链能源供给冲击验证锚，区分能源输入型通胀与核心服务粘性。",
+        thresholds=[
+            {"value": 80.0, "label": "$80 能源传导压力带", "tone": "warning"},
+            {"value": 90.0, "label": "$90 能源冲击警戒", "tone": "danger"},
+        ],
+        history=wti_h,
+        digits=2,
+    )
 
     # Build hierarchical cpi_breakdown from live BLS + legacy notes
     legacy_cpi_notes = {
@@ -4040,7 +4937,19 @@ def main() -> int:
     # -----------------------------------------------------------------------
     # 5. Upgrade Schedule & Build Overview + Manifest
     # -----------------------------------------------------------------------
-    upgraded_schedule = upgrade_schedule(legacy_schedule, ppi_latest_ym)
+    upgraded_schedule = upgrade_schedule(
+        legacy_schedule,
+        inflation_series=inflation_series,
+        labor_series=labor_series,
+        growth_series=growth_series,
+        fomc_structured=fomc_structured,
+        ppi_breakdown=ppi_breakdown,
+        gdp_components=gdp_components,
+        legacy_nfp=legacy_nfp,
+        legacy_cpi=legacy_cpi,
+        ff_calendar=ff_calendar,
+        nowcast_doc=cleveland_nowcast,
+    )
 
     # All unique series across 4 pillars
     all_unique_series: dict[str, dict[str, Any]] = {}
@@ -4384,9 +5293,10 @@ def main() -> int:
             "schema_version": "2.0",
             "generated_at": GENERATED_AT,
             "as_of_date": as_of_date,
-            "sources": ["BLS", "BEA", "Treasury", "Fed", "EIA", "Existing"],
+            "sources": ["BLS", "BEA", "Treasury", "Fed", "Cleveland Fed", "EIA", "Existing"],
             "boundary": BOUNDARY_NOTE,
         },
+        "nowcast": cleveland_nowcast,
         "cpi_breakdown": cpi_breakdown,
         "pce_breakdown": pce_breakdown,
         "ppi_breakdown": ppi_breakdown,
@@ -4417,6 +5327,16 @@ def main() -> int:
         "gdp_components": gdp_components,
         "series": growth_series,
     }
+
+    if preserved_local_cache and not has_fred:
+        source_status["FRED"] = {
+            "status": "partial",
+            "note": (
+                f"未配置 FRED_API_KEY；{len(preserved_local_cache)} 条 FRED 专属序列已触发 No-Downgrade 本地缓存保护"
+                f"（{', '.join(preserved_local_cache)}），其余序列使用官方免 Key 源实时拉取。"
+            ),
+            "preserved_local_cache": preserved_local_cache,
+        }
 
     ok_n = sum(1 for s in all_unique_series.values() if s["status"] == "ok")
     part_n = sum(1 for s in all_unique_series.values() if s["status"] == "partial")
@@ -4455,6 +5375,7 @@ def main() -> int:
             "partial": part_n,
             "unavailable": unav_n,
             "fred_api_key_configured": has_fred,
+            "preserved_local_cache": preserved_local_cache,
         },
     }
 
@@ -4493,6 +5414,22 @@ def main() -> int:
         f"officials={sp_sum.get('officials_count')}, speeches={sp_sum.get('total_speeches')} "
         f"(policy_relevant={sp_sum.get('policy_speeches')})"
     )
+    print(
+        f"Cleveland Fed Nowcast: status={cleveland_nowcast.get('status')}, "
+        f"updated={cleveland_nowcast.get('updated_date')}, "
+        f"months={[m.get('period') for m in (cleveland_nowcast.get('monthly') or [])]}"
+    )
+    cons_ev_cnt = sum(1 for ev in upgraded_schedule["events"] if ev.get("consensus"))
+    prev_ev_cnt = sum(1 for ev in upgraded_schedule["events"] if ev.get("previous"))
+    nc_ev_cnt = sum(1 for ev in upgraded_schedule["events"] if ev.get("nowcast"))
+    print(
+        f"Schedule enrichment: total={len(upgraded_schedule['events'])}, "
+        f"with_previous={prev_ev_cnt}, with_consensus={cons_ev_cnt} "
+        f"(FF live groups={ff_stats.get('matched_event_groups', 0)}, forecasts={ff_stats.get('matched_forecast_items', 0)}), "
+        f"with_nowcast={nc_ev_cnt}"
+    )
+    if preserved_local_cache:
+        print(f"No-Downgrade preserved local FRED cache ({len(preserved_local_cache)}): {', '.join(preserved_local_cache)}")
     return 0
 
 

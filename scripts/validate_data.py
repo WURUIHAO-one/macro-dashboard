@@ -441,6 +441,44 @@ class Validator:
             if key not in doc or not isinstance(doc[key], dict):
                 self.err(f"inflation.json: missing or invalid '{key}'")
 
+        # Optional/v2.3 Cleveland Fed Inflation Nowcasting object
+        nowcast = doc.get("nowcast")
+        if nowcast is not None:
+            if not isinstance(nowcast, dict):
+                self.err("inflation.json.nowcast: must be object")
+            else:
+                for nk in ("source", "status", "updated_date", "monthly"):
+                    if nk not in nowcast:
+                        self.err(f"inflation.json.nowcast: missing '{nk}'")
+                if nowcast.get("status") not in ALLOWED_STATUS:
+                    self.err(f"inflation.json.nowcast.status: invalid value {nowcast.get('status')!r}")
+                upd = nowcast.get("updated_date")
+                if upd is not None and (not isinstance(upd, str) or not DATE_RE.match(upd)):
+                    self.err(f"inflation.json.nowcast.updated_date: invalid format {upd!r}")
+                monthly = nowcast.get("monthly")
+                if not isinstance(monthly, list):
+                    self.err("inflation.json.nowcast.monthly: must be list")
+                else:
+                    ym_re = re.compile(r"^\d{4}-\d{2}$")
+                    nc_num_keys = (
+                        "cpi_mom", "cpi_yoy", "core_cpi_mom", "core_cpi_yoy",
+                        "pce_mom", "pce_yoy", "core_pce_mom", "core_pce_yoy",
+                    )
+                    for idx, row in enumerate(monthly):
+                        if not isinstance(row, dict):
+                            self.err(f"inflation.json.nowcast.monthly[{idx}]: must be object")
+                            continue
+                        per = row.get("period")
+                        if not isinstance(per, str) or not ym_re.match(per):
+                            self.err(f"inflation.json.nowcast.monthly[{idx}].period invalid: {per!r}")
+                        for k in nc_num_keys:
+                            if k not in row:
+                                self.err(f"inflation.json.nowcast.monthly[{idx}]: missing '{k}'")
+                            else:
+                                v = row[k]
+                                if v is not None and (not isinstance(v, (int, float)) or isinstance(v, bool)):
+                                    self.err(f"inflation.json.nowcast.monthly[{idx}].{k}: invalid value {v!r}")
+
         def check_bd_histories(obj: Any, ctx: str) -> None:
             if not isinstance(obj, dict):
                 return
@@ -518,6 +556,9 @@ class Validator:
                 "actual",
                 "status",
             }
+            seen_monthly_periods: set[tuple[str, str]] = set()
+            monthly_inds = {"NFP", "CPI", "PPI", "PCE"}
+            allowed_surprise_tones = {None, "hot", "cool", "inline", "neutral"}
             for idx, ev in enumerate(events):
                 if not isinstance(ev, dict):
                     self.err(f"schedule.json.events[{idx}]: must be object")
@@ -525,6 +566,20 @@ class Validator:
                 missing = req - set(ev.keys())
                 if missing:
                     self.err(f"schedule.json.events[{idx}]: missing keys {sorted(missing)}")
+                ind = str(ev.get("indicator") or "")
+                per = str(ev.get("period") or "")
+                st = str(ev.get("status") or "")
+                if ind in monthly_inds and st != "no_release" and per:
+                    pair = (ind, per)
+                    if pair in seen_monthly_periods:
+                        self.err(
+                            f"schedule.json.events[{idx}]: duplicate period {per!r} for monthly indicator {ind!r} (id={ev.get('id')})"
+                        )
+                    seen_monthly_periods.add(pair)
+                if ev.get("surprise_tone") not in allowed_surprise_tones:
+                    self.err(
+                        f"schedule.json.events[{idx}]: invalid surprise_tone {ev.get('surprise_tone')!r}"
+                    )
 
     def _validate_fed_speakers(self, doc: Any) -> None:
         if not isinstance(doc, dict):

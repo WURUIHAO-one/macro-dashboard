@@ -226,27 +226,37 @@
     const raw = state.data.schedule;
     if (!raw) return [];
     if (Array.isArray(raw.events)) {
-      return raw.events.map((ev) => {
-        const rawSt = String(ev.status || '').toLowerCase();
-        const normStatus = (rawSt === 'scheduled' || rawSt === 'upcoming')
-          ? 'upcoming'
-          : (rawSt === 'released' ? 'released' : inferEventStatus(ev));
-        return {
-          id: ev.id || '',
-          title: ev.title || ev.indicator || '宏观事件',
-          indicator: ev.indicator || '',
-          tier: (Number(ev.tier) === 1 || String(ev.tier).toLowerCase() === 'tier1') ? 1 : 2,
-          release_utc: ev.release_utc || null,
-          release_et: ev.release_et || '',
-          release_bjt: ev.release_bjt || '',
-          period: ev.period || '',
-          source: ev.source || '',
-          previous: ev.previous !== undefined ? ev.previous : null,
-          consensus: ev.consensus !== undefined ? ev.consensus : null,
-          actual: ev.actual !== undefined ? ev.actual : null,
-          status: normStatus
-        };
-      });
+      return raw.events
+        .filter((ev) => String(ev.status || '').toLowerCase() !== 'no_release' && (ev.release_utc || ev.release_et || ev.release_bjt))
+        .map((ev) => {
+          const rawSt = String(ev.status || '').toLowerCase();
+          const normStatus = (rawSt === 'scheduled' || rawSt === 'upcoming')
+            ? 'upcoming'
+            : (rawSt === 'released' ? 'released' : inferEventStatus(ev));
+          return {
+            id: ev.id || '',
+            title: ev.title || ev.indicator || '宏观事件',
+            indicator: ev.indicator || '',
+            tier: (Number(ev.tier) === 1 || String(ev.tier).toLowerCase() === 'tier1') ? 1 : 2,
+            release_utc: ev.release_utc || null,
+            release_et: ev.release_et || '',
+            release_bjt: ev.release_bjt || '',
+            period: ev.period || '',
+            source: ev.source || '',
+            previous: ev.previous !== undefined ? ev.previous : null,
+            previous_source: ev.previous_source || null,
+            consensus: ev.consensus !== undefined ? ev.consensus : null,
+            consensus_source: ev.consensus_source || null,
+            consensus_updated_at: ev.consensus_updated_at || null,
+            nowcast: ev.nowcast !== undefined ? ev.nowcast : null,
+            nowcast_source: ev.nowcast_source || null,
+            nowcast_updated_at: ev.nowcast_updated_at || null,
+            actual: ev.actual !== undefined ? ev.actual : null,
+            surprise: ev.surprise !== undefined ? ev.surprise : null,
+            surprise_tone: ev.surprise_tone || null,
+            status: normStatus
+          };
+        });
     }
     // Legacy v1 schedule.json graceful fallback
     if (Array.isArray(raw.rows)) {
@@ -451,6 +461,13 @@
     }
   }
 
+  function compactEventReading(text) {
+    if (!text) return '';
+    const s = String(text).trim();
+    const parts = s.split(' · ');
+    return parts.length > 1 ? parts[0] : s;
+  }
+
   function renderEventRiskStrip() {
     const host = document.getElementById('risk-strip-content');
     if (!host) return;
@@ -469,9 +486,29 @@
       ? (next.release_et || next.release_bjt || '时间待定')
       : (next.release_bjt || next.release_et || '时间待定');
     const secondaryTime = state.tz === 'ET' ? next.release_bjt : next.release_et;
-    const prevStr = next.previous !== null && next.previous !== undefined && next.previous !== ''
-      ? '前值 ' + escapeHtml(next.previous)
-      : '';
+
+    const anchorChips = [];
+    if (next.previous !== null && next.previous !== undefined && next.previous !== '') {
+      anchorChips.push(
+        '<span class="risk-anchor-chip is-prev tabular" title="官方前值：' + escapeHtml(next.previous) + '">' +
+        '<span class="risk-anchor-k">前值</span> ' + escapeHtml(compactEventReading(next.previous)) +
+        '</span>'
+      );
+    }
+    if (next.consensus !== null && next.consensus !== undefined && next.consensus !== '') {
+      anchorChips.push(
+        '<span class="risk-anchor-chip is-cons tabular" title="一致预期：' + escapeHtml(next.consensus) + '">' +
+        '<span class="risk-anchor-k">一致预期</span> ' + escapeHtml(compactEventReading(next.consensus)) +
+        '</span>'
+      );
+    }
+    if (next.nowcast !== null && next.nowcast !== undefined && next.nowcast !== '') {
+      anchorChips.push(
+        '<span class="risk-anchor-chip is-nowcast tabular" title="克利夫兰联储 Nowcast：' + escapeHtml(next.nowcast) + '">' +
+        '<span class="risk-anchor-k">联储 Nowcast</span> ' + escapeHtml(compactEventReading(next.nowcast)) +
+        '</span>'
+      );
+    }
 
     const queueHtml = upcoming.slice(1, 3).map((ev) => {
       const t = state.tz === 'ET' ? (ev.release_et || ev.release_bjt) : (ev.release_bjt || ev.release_et);
@@ -491,7 +528,7 @@
       '<span class="risk-countdown tabular" id="risk-strip-cd">' + escapeHtml(cd) + '</span>' +
       '<span class="risk-times tabular">' + escapeHtml(primaryTime) +
       (secondaryTime ? ' · ' + escapeHtml(secondaryTime) : '') + '</span>' +
-      (prevStr ? '<span class="risk-prev tabular">' + prevStr + '</span>' : '') +
+      (anchorChips.length > 0 ? '<span class="risk-anchors">' + anchorChips.join('') + '</span>' : '') +
       '</a>' +
       '<div class="risk-queue">' +
       queueHtml +
@@ -862,6 +899,36 @@
   function renderCatalystCard(ev) {
     const ms = getEventTimestampMs(ev);
     const primaryTime = state.tz === 'ET' ? (ev.release_et || ev.release_bjt) : (ev.release_bjt || ev.release_et);
+    const hasPrev = ev.previous !== null && ev.previous !== undefined && ev.previous !== '';
+    const hasCons = ev.consensus !== null && ev.consensus !== undefined && ev.consensus !== '';
+    const hasNowcast = ev.nowcast !== null && ev.nowcast !== undefined && ev.nowcast !== '';
+    const isInflationEv = ['CPI', 'PCE'].includes(String(ev.indicator || '').toUpperCase());
+
+    const rowsHtml =
+      '<div class="catalyst-anchors">' +
+      '<div class="catalyst-anchor-row">' +
+      '<span class="catalyst-anchor-label">前值' + (ev.previous_source ? ' · ' + escapeHtml(ev.previous_source) : '') + '</span>' +
+      '<span class="catalyst-anchor-val tabular">' + (hasPrev ? escapeHtml(ev.previous) : '<span class="is-muted">待前月公布</span>') + '</span>' +
+      '</div>' +
+      '<div class="catalyst-anchor-row">' +
+      '<span class="catalyst-anchor-label">市场预期' + (hasCons && ev.consensus_source ? ' · ' + escapeHtml(ev.consensus_source) : '') + '</span>' +
+      (hasCons
+        ? '<span class="catalyst-anchor-val is-cons tabular">' + escapeHtml(ev.consensus) + '</span>'
+        : '<span class="catalyst-anchor-hint">T-7d 窗内自动拉取</span>') +
+      '</div>' +
+      (hasNowcast
+        ? '<div class="catalyst-anchor-row is-nowcast">' +
+          '<span class="catalyst-anchor-label">克利夫兰联储 Nowcast' + (ev.nowcast_updated_at ? ' · ' + escapeHtml(ev.nowcast_updated_at.slice(5)) : '') + '</span>' +
+          '<span class="catalyst-anchor-val is-nowcast tabular">' + escapeHtml(ev.nowcast) + '</span>' +
+          '</div>'
+        : (isInflationEv
+          ? '<div class="catalyst-anchor-row">' +
+            '<span class="catalyst-anchor-label">克利夫兰联储 Nowcast</span>' +
+            '<span class="catalyst-anchor-hint">进入统计月后自动同步</span>' +
+            '</div>'
+          : '')) +
+      '</div>';
+
     return (
       '<a href="#calendar" class="catalyst-item">' +
       '<div class="catalyst-head">' +
@@ -870,9 +937,7 @@
       '</div>' +
       '<div class="catalyst-title">' + escapeHtml(ev.title || ev.indicator) + '</div>' +
       '<div class="catalyst-meta tabular">' + escapeHtml(primaryTime || '时间待定') + '</div>' +
-      (ev.previous !== null && ev.previous !== undefined && ev.previous !== ''
-        ? '<div class="metric-label-sub tabular">前值：' + escapeHtml(ev.previous) + '</div>'
-        : '') +
+      rowsHtml +
       '</a>'
     );
   }
@@ -2211,6 +2276,9 @@
       '</div>' +
       '</section>' +
 
+      // Cleveland Fed Real-Time Inflation Nowcasting Editorial Strip (v2.3)
+      renderInflationNowcastHTML(inf.nowcast) +
+
       // Sticky Inflation Panel (Median CPI & Trimmed Mean PCE)
       '<section class="editorial-section">' +
       '<div class="section-bar">' +
@@ -2285,6 +2353,65 @@
     bindInflationInteractions(inf);
     drawInflationCharts(medCpi, trimPce);
     updateInflationBreakdown(inf);
+  }
+
+  function renderInflationNowcastHTML(nc) {
+    if (!nc || nc.status !== 'ok' || !Array.isArray(nc.monthly) || nc.monthly.length === 0) {
+      return '';
+    }
+    const upd = nc.updated_date || '—';
+    const srcUrl = nc.source_url || 'https://www.clevelandfed.org/indicators-and-data/inflation-nowcasting';
+
+    function fmtCell(mom, yoy) {
+      if (mom === null && yoy === null) {
+        return '<span class="nowcast-released-pill">官方已公布</span>';
+      }
+      const momStr = isNum(mom) ? ((mom > 0 ? '+' : '') + Number(mom).toFixed(2) + '%') : '—';
+      const yoyStr = isNum(yoy) ? (Number(yoy).toFixed(2) + '%') : '—';
+      const tone = isNum(yoy) ? (yoy >= 3.0 ? 'hot' : (yoy >= 2.4 ? 'warn' : 'cool')) : 'neutral';
+      return (
+        '<div class="nowcast-cell">' +
+        '<span class="nowcast-yoy tabular tone-' + tone + '">' + escapeHtml(yoyStr) + '</span>' +
+        '<span class="nowcast-mom tabular">MoM ' + escapeHtml(momStr) + '</span>' +
+        '</div>'
+      );
+    }
+
+    const rowsHtml = nc.monthly.map((m) => (
+      '<tr>' +
+      '<td class="tabular"><strong>' + escapeHtml(m.period) + '</strong><span class="cal-sub-time">待公布预测</span></td>' +
+      '<td class="is-num">' + fmtCell(m.cpi_mom, m.cpi_yoy) + '</td>' +
+      '<td class="is-num">' + fmtCell(m.core_cpi_mom, m.core_cpi_yoy) + '</td>' +
+      '<td class="is-num">' + fmtCell(m.pce_mom, m.pce_yoy) + '</td>' +
+      '<td class="is-num">' + fmtCell(m.core_pce_mom, m.core_pce_yoy) + '</td>' +
+      '</tr>'
+    )).join('');
+
+    return (
+      '<section class="editorial-section" id="section-cleveland-nowcast">' +
+      '<div class="section-bar">' +
+      '<h3 class="section-title">克利夫兰联储实时通胀 Nowcast（官方模型锚）</h3>' +
+      '<span class="section-meta tabular">模型更新：' + escapeHtml(upd) + ' · ' +
+      '<a href="' + escapeHtml(srcUrl) + '" target="_blank" rel="noopener noreferrer" class="col-link">Cleveland Fed 官方源 ↗</a></span>' +
+      '</div>' +
+      '<div class="nowcast-band">' +
+      '<div class="nowcast-band-intro">' +
+      '<span class="nowcast-badge">模型实时跟踪</span>' +
+      '<span class="nowcast-intro-text">克利夫兰联储结合高频油价、周度汽油零售价与最新 CPI/PPI 逐日更新尚未公布的当月/下月通胀估算（主显 YoY 同比，辅显 MoM 环比）；已发布官方读数的分项自动留空标示「官方已公布」，绝不替代正式数据。</span>' +
+      '</div>' +
+      '<div class="table-scroll"><table class="ledger-table nowcast-table">' +
+      '<thead><tr>' +
+      '<th>统计月份</th>' +
+      '<th class="is-num">总体 CPI (YoY / MoM)</th>' +
+      '<th class="is-num">核心 CPI (YoY / MoM)</th>' +
+      '<th class="is-num">总体 PCE (YoY / MoM)</th>' +
+      '<th class="is-num">核心 PCE (YoY / MoM)</th>' +
+      '</tr></thead>' +
+      '<tbody>' + rowsHtml + '</tbody>' +
+      '</table></div>' +
+      '</div>' +
+      '</section>'
+    );
   }
 
   function renderStickyCardHTML(title, key, s, guide) {
@@ -3414,15 +3541,11 @@
       return String(a.release_et || a.period).localeCompare(String(b.release_et || b.period));
     });
 
-    // Readability rule: hide Consensus and Previous columns automatically when all visible rows are null
-    const hasPrevious = filtered.some((ev) => ev.previous !== null && ev.previous !== undefined && ev.previous !== '');
-    const hasConsensus = filtered.some((ev) => ev.consensus !== null && ev.consensus !== undefined && ev.consensus !== '');
-
     root.innerHTML =
       '<div class="view-header">' +
       '<div>' +
       '<h2 class="view-title">宏观催化事件日历</h2>' +
-      '<p class="view-lead">按波动等级筛选 Tier 1 核弹级（FOMC · CPI · NFP · PCE）与常规发布排期，支持美东（ET）/ 北京（BJT）双时区切换。</p>' +
+      '<p class="view-lead">按波动等级筛选 Tier 1 核弹级（FOMC · CPI · NFP · PCE）与常规发布排期，集成官方前值、华尔街一致预期、克利夫兰联储 Nowcast 模型锚与落地预期差。</p>' +
       '</div>' +
       '</div>' +
 
@@ -3444,18 +3567,17 @@
 
       (filtered.length === 0
         ? '<div class="chart-empty"><div class="chart-empty-title">当前筛选条件下暂无事件</div><div class="chart-empty-sub">请放宽级别或状态筛选条件。</div></div>'
-        : '<div class="table-scroll"><table class="ledger-table">' +
+        : '<div class="table-scroll"><table class="ledger-table cal-ledger-table">' +
           '<thead><tr>' +
           '<th>级别</th>' +
           '<th>发布时间 (' + (state.tz === 'ET' ? 'ET 主显' : 'BJT 主显') + ')</th>' +
           '<th>指标与数据期</th>' +
-          '<th>发布机构</th>' +
-          (hasPrevious ? '<th class="is-num">前值</th>' : '') +
-          (hasConsensus ? '<th class="is-num">一致预期</th>' : '') +
-          '<th class="is-num">公布值 / 倒计时</th>' +
+          '<th>前值</th>' +
+          '<th>一致预期 / 模型锚</th>' +
+          '<th class="is-num">公布值 · 预期差 / 倒计时</th>' +
           '</tr></thead>' +
           '<tbody>' +
-          filtered.map((ev) => renderCalendarRow(ev, hasPrevious, hasConsensus)).join('') +
+          filtered.map((ev) => renderCalendarRow(ev)).join('') +
           '</tbody></table></div>') +
 
       // Linked Upcoming Treasury Auctions & Settlement Drain Calendar (v2.1)
@@ -3482,27 +3604,71 @@
     }
   }
 
-  function renderCalendarRow(ev, hasPrevious, hasConsensus) {
+  function renderCalendarRow(ev) {
     const primaryT = state.tz === 'ET' ? (ev.release_et || ev.release_bjt || '待定') : (ev.release_bjt || ev.release_et || '待定');
     const secondaryT = state.tz === 'ET' ? ev.release_bjt : ev.release_et;
     const targetRoute = routeForIndicator(ev.indicator || ev.title);
     const ms = getEventTimestampMs(ev);
     const isUpcoming = ev.status === 'upcoming';
 
-    const actualCell = isUpcoming
-      ? '<span class="status-stamp is-' + (ev.tier === 1 ? 'hot' : 'anchor') + ' tabular">' + escapeHtml(formatCountdown(ms)) + '</span>'
-      : '<span class="tabular">' + escapeHtml(ev.actual !== null && ev.actual !== undefined && ev.actual !== '' ? ev.actual : '已发布') + '</span>';
+    const hasPrev = ev.previous !== null && ev.previous !== undefined && ev.previous !== '';
+    const hasCons = ev.consensus !== null && ev.consensus !== undefined && ev.consensus !== '';
+    const hasNowcast = ev.nowcast !== null && ev.nowcast !== undefined && ev.nowcast !== '';
+    const hasSurprise = ev.surprise !== null && ev.surprise !== undefined && ev.surprise !== '';
+
+    const prevCell = hasPrev
+      ? '<div class="cal-val-main tabular">' + escapeHtml(ev.previous) + '</div>' +
+        (ev.previous_source ? '<span class="cal-sub-time">官方 · ' + escapeHtml(ev.previous_source) + '</span>' : '')
+      : '<span class="cal-muted-hint">' + (isUpcoming ? '待前月公布' : '—') + '</span>';
+
+    const anchorLines = [];
+    if (hasCons) {
+      anchorLines.push(
+        '<div class="cal-anchor-line">' +
+        '<span class="cal-anchor-tag is-cons">预期</span>' +
+        '<span class="cal-val-main tabular">' + escapeHtml(ev.consensus) + '</span>' +
+        (ev.consensus_source ? '<span class="cal-sub-inline">' + escapeHtml(ev.consensus_source) + '</span>' : '') +
+        '</div>'
+      );
+    }
+    if (hasNowcast) {
+      anchorLines.push(
+        '<div class="cal-anchor-line">' +
+        '<span class="cal-anchor-tag is-nowcast">联储 Nowcast</span>' +
+        '<span class="cal-val-main tabular">' + escapeHtml(ev.nowcast) + '</span>' +
+        (ev.nowcast_updated_at ? '<span class="cal-sub-inline">' + escapeHtml(ev.nowcast_updated_at.slice(5)) + ' 更新</span>' : '') +
+        '</div>'
+      );
+    }
+    const anchorCell = anchorLines.length > 0
+      ? '<div class="cal-anchor-stack">' + anchorLines.join('') + '</div>'
+      : '<span class="cal-muted-hint">' + (isUpcoming ? 'T-7d 窗内自动拉取' : '无公开预期归档') + '</span>';
+
+    let actualCell;
+    if (isUpcoming) {
+      actualCell = '<span class="status-stamp is-' + (ev.tier === 1 ? 'hot' : 'anchor') + ' tabular">' + escapeHtml(formatCountdown(ms)) + '</span>';
+    } else {
+      const surpTone = ev.surprise_tone === 'hot' ? 'hot' : (ev.surprise_tone === 'cool' ? 'cool' : 'inline');
+      actualCell =
+        '<div class="cal-actual-wrap">' +
+        '<div class="cal-val-main tabular">' + escapeHtml(ev.actual !== null && ev.actual !== undefined && ev.actual !== '' ? ev.actual : '已发布') + '</div>' +
+        (hasSurprise ? '<span class="surprise-pill is-' + surpTone + ' tabular">' + escapeHtml(ev.surprise) + '</span>' : '') +
+        '</div>';
+    }
 
     return (
       '<tr class="' + (isUpcoming ? 'cal-row-upcoming ' : '') + (ev.tier === 1 ? 'cal-row-tier1' : '') + '">' +
-      '<td><span class="tier-tag' + (ev.tier === 2 ? ' is-tier2' : '') + '">Tier ' + ev.tier + '</span></td>' +
-      '<td class="tabular"><strong>' + escapeHtml(primaryT) + '</strong>' + (secondaryT ? '<span class="cal-sub-time">' + escapeHtml(secondaryT) + '</span>' : '') + '</td>' +
-      '<td><a class="cal-ind-link" href="#' + targetRoute + '">' + escapeHtml(ev.title || ev.indicator) + '</a>' +
-      (ev.period ? '<span class="cal-sub-time">统计期：' + escapeHtml(ev.period) + '</span>' : '') + '</td>' +
-      '<td class="metric-label-sub">' + escapeHtml(ev.source || '—') + '</td>' +
-      (hasPrevious ? '<td class="is-num tabular">' + escapeHtml(ev.previous !== null && ev.previous !== undefined && ev.previous !== '' ? ev.previous : '—') + '</td>' : '') +
-      (hasConsensus ? '<td class="is-num tabular">' + escapeHtml(ev.consensus !== null && ev.consensus !== undefined && ev.consensus !== '' ? ev.consensus : '—') + '</td>' : '') +
-      '<td class="is-num">' + actualCell + '</td>' +
+      '<td class="cal-col-tier"><span class="tier-tag' + (ev.tier === 2 ? ' is-tier2' : '') + '">Tier ' + ev.tier + '</span></td>' +
+      '<td class="tabular cal-col-time"><strong>' + escapeHtml(primaryT) + '</strong>' + (secondaryT ? '<span class="cal-sub-time">' + escapeHtml(secondaryT) + '</span>' : '') + '</td>' +
+      '<td class="cal-col-ind"><a class="cal-ind-link" href="#' + targetRoute + '">' + escapeHtml(ev.title || ev.indicator) + '</a>' +
+      '<span class="cal-sub-time">' +
+      (ev.period ? '统计期 ' + escapeHtml(ev.period) : '') +
+      (ev.period && ev.source ? ' · ' : '') +
+      (ev.source ? escapeHtml(ev.source) : '') +
+      '</span></td>' +
+      '<td class="cal-col-prev" data-label="前值">' + prevCell + '</td>' +
+      '<td class="cal-col-anchor" data-label="预期 / 模型锚">' + anchorCell + '</td>' +
+      '<td class="is-num cal-col-actual" data-label="' + (isUpcoming ? '倒计时' : '公布值 · 预期差') + '">' + actualCell + '</td>' +
       '</tr>'
     );
   }
