@@ -1,20 +1,11 @@
 {
   "schema_version": "2.0",
-  "generated_at": "2026-12-18T18:09:18Z",
+  "generated_at": "2026-12-18T18:19:23Z",
   "as_of_date": "2026-12-18",
   "sources": {
     "FRED": {
-      "status": "partial",
-      "note": "未配置 FRED_API_KEY；7 条 FRED 专属序列已触发 No-Downgrade 本地缓存保护（BAMLH0A0HYM2, DTWEXBGS, SP500, ICSA, GDPNOW, INDPRO, PERMIT），其余序列使用官方免 Key 源实时拉取。",
-      "preserved_local_cache": [
-        "BAMLH0A0HYM2",
-        "DTWEXBGS",
-        "SP500",
-        "ICSA",
-        "GDPNOW",
-        "INDPRO",
-        "PERMIT"
-      ]
+      "status": "ok",
+      "note": "FRED Official API fetched 36/36 series."
     },
     "BLS": {
       "status": "ok",
@@ -138,18 +129,10 @@
   },
   "coverage_summary": {
     "total_series": 56,
-    "ok": 51,
+    "ok": 56,
     "partial": 0,
-    "unavailable": 5,
-    "fred_api_key_configured": false,
-    "preserved_local_cache": [
-      "BAMLH0A0HYM2",
-      "DTWEXBGS",
-      "SP500",
-      "ICSA",
-      "GDPNOW",
-      "INDPRO",
-      "PERMIT"
-    ]
+    "unavailable": 0,
+    "fred_api_key_configured": true,
+    "preserved_local_cache": []
   }
 }

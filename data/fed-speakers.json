@@ -1,7 +1,7 @@
 {
   "meta": {
     "schema_version": "2.1",
-    "generated_at": "2026-12-18T18:09:18Z",
+    "generated_at": "2026-12-18T18:19:23Z",
     "as_of_date": "2026-12-18",
     "sources": [
       "Federal Reserve Board JSON (ne-speeches.json)",
@@ -533,7 +533,7 @@
   ],
   "speeches": [
     {
-      "id": "bowman-20261218-5783",
+      "id": "bowman-20261218-8107",
       "date": "2026-12-18",
       "official_id": "bowman",
       "speaker_zh": "米歇尔·鲍曼",
@@ -559,7 +559,7 @@
       "score_delta": null
     },
     {
-      "id": "bowman-20261216-7706",
+      "id": "bowman-20261216-3816",
       "date": "2026-12-16",
       "official_id": "bowman",
       "speaker_zh": "米歇尔·鲍曼",
@@ -591,7 +591,7 @@
       "score_delta": 0.77
     },
     {
-      "id": "williams-20261215-4522",
+      "id": "williams-20261215-8759",
       "date": "2026-12-15",
       "official_id": "williams",
       "speaker_zh": "约翰·威廉姆斯",
@@ -625,7 +625,7 @@
       "score_delta": -0.73
     },
     {
-      "id": "bowman-20261215-7836",
+      "id": "bowman-20261215-1140",
       "date": "2026-12-15",
       "official_id": "bowman",
       "speaker_zh": "米歇尔·鲍曼",
@@ -650,7 +650,7 @@
       "score_delta": null
     },
     {
-      "id": "cook-20261211-9261",
+      "id": "cook-20261211-6092",
       "date": "2026-12-11",
       "official_id": "cook",
       "speaker_zh": "丽莎·库克",
@@ -678,7 +678,7 @@
       "score_delta": null
     },
     {
-      "id": "williams-20261123-0066",
+      "id": "williams-20261123-2087",
       "date": "2026-11-23",
       "official_id": "williams",
       "speaker_zh": "约翰·威廉姆斯",
@@ -707,7 +707,7 @@
       "score_delta": 0.1
     },
     {
-      "id": "cook-20261120-7994",
+      "id": "cook-20261120-1648",
       "date": "2026-11-20",
       "official_id": "cook",
       "speaker_zh": "丽莎·库克",
@@ -742,7 +742,7 @@
       "score_delta": 1.47
     },
     {
-      "id": "waller-20261120-5464",
+      "id": "waller-20261120-6931",
       "date": "2026-11-20",
       "official_id": "waller",
       "speaker_zh": "克里斯托弗·沃勒",
@@ -768,7 +768,7 @@
       "score_delta": null
     },
     {
-      "id": "jefferson-20261119-4415",
+      "id": "jefferson-20261119-2805",
       "date": "2026-11-19",
       "official_id": "jefferson",
       "speaker_zh": "菲利普·杰斐逊",
@@ -798,7 +798,7 @@
       "score_delta": -1.42
     },
     {
-      "id": "barr-20261118-7663",
+      "id": "barr-20261118-6310",
       "date": "2026-11-18",
       "official_id": "barr",
       "speaker_zh": "迈克尔·巴尔",
@@ -824,7 +824,7 @@
       "score_delta": null
     },
     {
-      "id": "waller-20261117-7993",
+      "id": "waller-20261117-0531",
       "date": "2026-11-17",
       "official_id": "waller",
       "speaker_zh": "克里斯托弗·沃勒",
@@ -849,7 +849,7 @@
       "score_delta": null
     },
     {
-      "id": "warsh-20261116-0997",
+      "id": "warsh-20261116-2705",
       "date": "2026-11-16",
       "official_id": "warsh",
       "speaker_zh": "凯文·沃什",
@@ -879,7 +879,7 @@
       "score_delta": -1.4
     },
     {
-      "id": "barr-20261116-0549",
+      "id": "barr-20261116-9954",
       "date": "2026-11-16",
       "official_id": "barr",
       "speaker_zh": "迈克尔·巴尔",
@@ -907,7 +907,7 @@
       "score_delta": null
     },
     {
-      "id": "jefferson-20261113-8780",
+      "id": "jefferson-20261113-4539",
       "date": "2026-11-13",
       "official_id": "jefferson",
       "speaker_zh": "菲利普·杰斐逊",
@@ -937,7 +937,7 @@
       "score_delta": -0.83
     },
     {
-      "id": "barr-20261112-7146",
+      "id": "barr-20261112-7832",
       "date": "2026-11-12",
       "official_id": "barr",
       "speaker_zh": "迈克尔·巴尔",
@@ -965,7 +965,7 @@
       "score_delta": null
     },
     {
-      "id": "bowman-20261110-5789",
+      "id": "bowman-20261110-1321",
       "date": "2026-11-10",
       "official_id": "bowman",
       "speaker_zh": "米歇尔·鲍曼",
@@ -998,7 +998,7 @@
       "score_delta": 1.86
     },
     {
-      "id": "waller-20261110-0207",
+      "id": "waller-20261110-6023",
       "date": "2026-11-10",
       "official_id": "waller",
       "speaker_zh": "克里斯托弗·沃勒",
@@ -1028,7 +1028,7 @@
       "score_delta": 0.32
     },
     {
-      "id": "waller-20261008-4706",
+      "id": "waller-20261008-0994",
       "date": "2026-10-08",
       "official_id": "waller",
       "speaker_zh": "克里斯托弗·沃勒",
@@ -1059,7 +1059,7 @@
       "score_delta": -0.79
     },
     {
-      "id": "jefferson-20261001-7143",
+      "id": "jefferson-20261001-5373",
       "date": "2026-10-01",
       "official_id": "jefferson",
       "speaker_zh": "菲利普·杰斐逊",
@@ -1094,7 +1094,7 @@
       "score_delta": 0.45
     },
     {
-      "id": "cook-20260930-4499",
+      "id": "cook-20260930-1937",
       "date": "2026-09-30",
       "official_id": "cook",
       "speaker_zh": "丽莎·库克",
@@ -1120,7 +1120,7 @@
       "score_delta": null
     },
     {
-      "id": "williams-20260929-7147",
+      "id": "williams-20260929-3217",
       "date": "2026-09-29",
       "official_id": "williams",
       "speaker_zh": "约翰·威廉姆斯",
@@ -1149,7 +1149,7 @@
       "score_delta": 0.19
     },
     {
-      "id": "barr-20260929-0926",
+      "id": "barr-20260929-1107",
       "date": "2026-09-29",
       "official_id": "barr",
       "speaker_zh": "迈克尔·巴尔",
@@ -1175,7 +1175,7 @@
       "score_delta": null
     },
     {
-      "id": "cook-20260928-6101",
+      "id": "cook-20260928-5904",
       "date": "2026-09-28",
       "official_id": "cook",
       "speaker_zh": "丽莎·库克",
@@ -1205,7 +1205,7 @@
       "score_delta": -0.47
     },
     {
-      "id": "williams-20260922-0161",
+      "id": "williams-20260922-2979",
       "date": "2026-09-22",
       "official_id": "williams",
       "speaker_zh": "约翰·威廉姆斯",
@@ -1231,7 +1231,7 @@
       "score_delta": null
     },
     {
-      "id": "waller-20260903-1166",
+      "id": "waller-20260903-2489",
       "date": "2026-09-03",
       "official_id": "waller",
       "speaker_zh": "克里斯托弗·沃勒",
@@ -1264,7 +1264,7 @@
       "score_delta": -0.62
     },
     {
-      "id": "warsh-20260828-9498",
+      "id": "warsh-20260828-3814",
       "date": "2026-08-28",
       "official_id": "warsh",
       "speaker_zh": "凯文·沃什",
@@ -1292,7 +1292,7 @@
       "score_delta": null
     },
     {
-      "id": "cook-20260805-1065",
+      "id": "cook-20260805-4435",
       "date": "2026-08-05",
       "official_id": "cook",
       "speaker_zh": "丽莎·库克",
@@ -1323,7 +1323,7 @@
       "score_delta": 1.02
     },
     {
-      "id": "jefferson-20260716-3895",
+      "id": "jefferson-20260716-8159",
       "date": "2026-07-16",
       "official_id": "jefferson",
       "speaker_zh": "菲利普·杰斐逊",
@@ -1354,7 +1354,7 @@
       "score_delta": 0.49
     },
     {
-      "id": "cook-20260715-5227",
+      "id": "cook-20260715-8899",
       "date": "2026-07-15",
       "official_id": "cook",
       "speaker_zh": "丽莎·库克",
@@ -1384,7 +1384,7 @@
       "score_delta": 1.85
     },
     {
-      "id": "williams-20260715-9076",
+      "id": "williams-20260715-3121",
       "date": "2026-07-15",
       "official_id": "williams",
       "speaker_zh": "约翰·威廉姆斯",
@@ -1413,7 +1413,7 @@
       "score_delta": 0.48
     },
     {
-      "id": "waller-20260713-7101",
+      "id": "waller-20260713-1324",
       "date": "2026-07-13",
       "official_id": "waller",
       "speaker_zh": "克里斯托弗·沃勒",
@@ -1445,7 +1445,7 @@
       "score_delta": -0.93
     },
     {
-      "id": "waller-20260706-8100",
+      "id": "waller-20260706-3474",
       "date": "2026-07-06",
       "official_id": "waller",
       "speaker_zh": "克里斯托弗·沃勒",
@@ -1475,7 +1475,7 @@
       "score_delta": 1.39
     },
     {
-      "id": "powell-20260531-7796",
+      "id": "powell-20260531-2313",
       "date": "2026-05-31",
       "official_id": "powell",
       "speaker_zh": "杰罗姆·鲍威尔",
@@ -1501,7 +1501,7 @@
       "score_delta": null
     },
     {
-      "id": "bowman-20260529-0866",
+      "id": "bowman-20260529-0406",
       "date": "2026-05-29",
       "official_id": "bowman",
       "speaker_zh": "米歇尔·鲍曼",
@@ -1537,7 +1537,7 @@
       "score_delta": 0.96
     },
     {
-      "id": "williams-20260528-8570",
+      "id": "williams-20260528-0675",
       "date": "2026-05-28",
       "official_id": "williams",
       "speaker_zh": "约翰·威廉姆斯",
@@ -1567,7 +1567,7 @@
       "score_delta": -1.29
     },
     {
-      "id": "cook-20260527-6411",
+      "id": "cook-20260527-3909",
       "date": "2026-05-27",
       "official_id": "cook",
       "speaker_zh": "丽莎·库克",
@@ -1597,7 +1597,7 @@
       "score_delta": null
     },
     {
-      "id": "jefferson-20260527-9680",
+      "id": "jefferson-20260527-5608",
       "date": "2026-05-27",
       "official_id": "jefferson",
       "speaker_zh": "菲利普·杰斐逊",
@@ -1627,7 +1627,7 @@
       "score_delta": 0.21
     },
     {
-      "id": "waller-20260522-1475",
+      "id": "waller-20260522-6796",
       "date": "2026-05-22",
       "official_id": "waller",
       "speaker_zh": "克里斯托弗·沃勒",
@@ -1662,7 +1662,7 @@
       "score_delta": null
     },
     {
-      "id": "barr-20260514-9000",
+      "id": "barr-20260514-9281",
       "date": "2026-05-14",
       "official_id": "barr",
       "speaker_zh": "迈克尔·巴尔",
@@ -1688,7 +1688,7 @@
       "score_delta": null
     },
     {
-      "id": "bowman-20260508-8114",
+      "id": "bowman-20260508-5747",
       "date": "2026-05-08",
       "official_id": "bowman",
       "speaker_zh": "米歇尔·鲍曼",
@@ -1713,7 +1713,7 @@
       "score_delta": null
     },
     {
-      "id": "cook-20260508-0885",
+      "id": "cook-20260508-4915",
       "date": "2026-05-08",
       "official_id": "cook",
       "speaker_zh": "丽莎·库克",
@@ -1741,7 +1741,7 @@
       "score_delta": null
     },
     {
-      "id": "williams-20260504-5481",
+      "id": "williams-20260504-7789",
       "date": "2026-05-04",
       "official_id": "williams",
       "speaker_zh": "约翰·威廉姆斯",
@@ -1770,7 +1770,7 @@
       "score_delta": 0.11
     },
     {
-      "id": "williams-20260416-3631",
+      "id": "williams-20260416-4880",
       "date": "2026-04-16",
       "official_id": "williams",
       "speaker_zh": "约翰·威廉姆斯",
@@ -1798,7 +1798,7 @@
       "score_delta": null
     },
     {
-      "id": "jefferson-20260407-1372",
+      "id": "jefferson-20260407-2433",
       "date": "2026-04-07",
       "official_id": "jefferson",
       "speaker_zh": "菲利普·杰斐逊",
@@ -1831,7 +1831,7 @@
       "score_delta": 1.2
     },
     {
-      "id": "jefferson-20260326-1587",
+      "id": "jefferson-20260326-7550",
       "date": "2026-03-26",
       "official_id": "jefferson",
       "speaker_zh": "菲利普·杰斐逊",
@@ -1861,7 +1861,7 @@
       "score_delta": 0.0
     },
     {
-      "id": "barr-20260326-4522",
+      "id": "barr-20260326-2529",
       "date": "2026-03-26",
       "official_id": "barr",
       "speaker_zh": "迈克尔·巴尔",
@@ -1893,7 +1893,7 @@
       "score_delta": -0.55
     },
     {
-      "id": "miran-20260326-6001",
+      "id": "miran-20260326-8286",
       "date": "2026-03-26",
       "official_id": "miran",
       "speaker_zh": "斯蒂芬·米兰",
@@ -1919,7 +1919,7 @@
       "score_delta": null
     },
     {
-      "id": "powell-20260321-4596",
+      "id": "powell-20260321-7001",
       "date": "2026-03-21",
       "official_id": "powell",
       "speaker_zh": "杰罗姆·鲍威尔",
@@ -1944,7 +1944,7 @@
       "score_delta": null
     },
     {
-      "id": "bowman-20260312-1397",
+      "id": "bowman-20260312-3670",
       "date": "2026-03-12",
       "official_id": "bowman",
       "speaker_zh": "米歇尔·鲍曼",
@@ -1972,7 +1972,7 @@
       "score_delta": null
     },
     {
-      "id": "barr-20260217-8151",
+      "id": "barr-20260217-3710",
       "date": "2026-02-17",
       "official_id": "barr",
       "speaker_zh": "迈克尔·巴尔",
@@ -2003,7 +2003,7 @@
       "score_delta": -0.5
     },
     {
-      "id": "jefferson-20260206-6254",
+      "id": "jefferson-20260206-1331",
       "date": "2026-02-06",
       "official_id": "jefferson",
       "speaker_zh": "菲利普·杰斐逊",
@@ -2039,7 +2039,7 @@
       "score_delta": null
     },
     {
-      "id": "bowman-20260130-3290",
+      "id": "bowman-20260130-0840",
       "date": "2026-01-30",
       "official_id": "bowman",
       "speaker_zh": "米歇尔·鲍曼",
@@ -2069,7 +2069,7 @@
       "score_delta": null
     },
     {
-      "id": "miran-20260114-1211",
+      "id": "miran-20260114-6345",
       "date": "2026-01-14",
       "official_id": "miran",
       "speaker_zh": "斯蒂芬·米兰",
@@ -2100,7 +2100,7 @@
       "score_delta": 0.26
     },
     {
-      "id": "powell-20260111-2671",
+      "id": "powell-20260111-9396",
       "date": "2026-01-11",
       "official_id": "powell",
       "speaker_zh": "杰罗姆·鲍威尔",
@@ -2126,7 +2126,7 @@
       "score_delta": null
     },
     {
-      "id": "miran-20251215-3412",
+      "id": "miran-20251215-2031",
       "date": "2025-12-15",
       "official_id": "miran",
       "speaker_zh": "斯蒂芬·米兰",
@@ -2155,7 +2155,7 @@
       "score_delta": -0.3
     },
     {
-      "id": "miran-20251119-7620",
+      "id": "miran-20251119-7098",
       "date": "2025-11-19",
       "official_id": "miran",
       "speaker_zh": "斯蒂芬·米兰",
@@ -2181,7 +2181,7 @@
       "score_delta": null
     },
     {
-      "id": "miran-20251107-8882",
+      "id": "miran-20251107-2207",
       "date": "2025-11-07",
       "official_id": "miran",
       "speaker_zh": "斯蒂芬·米兰",
@@ -2209,7 +2209,7 @@
       "score_delta": -0.12
     },
     {
-      "id": "powell-20251014-8996",
+      "id": "powell-20251014-9827",
       "date": "2025-10-14",
       "official_id": "powell",
       "speaker_zh": "杰罗姆·鲍威尔",
@@ -2242,7 +2242,7 @@
       "score_delta": -0.42
     },
     {
-      "id": "barr-20251009-5264",
+      "id": "barr-20251009-6235",
       "date": "2025-10-09",
       "official_id": "barr",
       "speaker_zh": "迈克尔·巴尔",
@@ -2275,7 +2275,7 @@
       "score_delta": null
     },
     {
-      "id": "powell-20250923-0822",
+      "id": "powell-20250923-6525",
       "date": "2025-09-23",
       "official_id": "powell",
       "speaker_zh": "杰罗姆·鲍威尔",
@@ -2308,7 +2308,7 @@
       "score_delta": -1.07
     },
     {
-      "id": "miran-20250922-0871",
+      "id": "miran-20250922-7182",
       "date": "2025-09-22",
       "official_id": "miran",
       "speaker_zh": "斯蒂芬·米兰",
@@ -2336,7 +2336,7 @@
       "score_delta": null
     },
     {
-      "id": "powell-20250822-3399",
+      "id": "powell-20250822-4362",
       "date": "2025-08-22",
       "official_id": "powell",
       "speaker_zh": "杰罗姆·鲍威尔",
@@ -2371,7 +2371,7 @@
       "score_delta": null
     },
     {
-      "id": "kugler-20250717-7631",
+      "id": "kugler-20250717-7611",
       "date": "2025-07-17",
       "official_id": "kugler",
       "speaker_zh": "阿德里安娜·库格勒",
@@ -2399,7 +2399,7 @@
       "score_delta": null
     },
     {
-      "id": "kugler-20250623-1494",
+      "id": "kugler-20250623-4940",
       "date": "2025-06-23",
       "official_id": "kugler",
       "speaker_zh": "阿德里安娜·库格勒",
