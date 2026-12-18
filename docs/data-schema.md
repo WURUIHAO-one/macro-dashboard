@@ -235,9 +235,9 @@
 
 ### 4.4 `data/inflation.json`
 - `meta`
-- `cpi_breakdown`: 层级树结构（`period`, `released_at`, `source`, `notes`, `tree` 节点含 `id`, `label`, `en_label`, `series_id`, `weight_pct`, `mom`, `yoy`, `ann_3m`, `note`, `children`）
-- `pce_breakdown`: 承接自 `data/pce.json` 与 BEA 数据（`period`, `released_at`, `source`, `supercore`, `items`, `notes`）
-- `ppi_breakdown`: 承接自 `data/ppi.json` 与 BLS 最新 PPI（`period`, `released_at`, `source`, `core_bls`, `core_wallstreet`, `items`, `notes`）
+- `cpi_breakdown`: 层级树结构（`period`, `released_at`, `source`, `notes`, `tree` 节点含 `id`, `label`, `en_label`, `series_id`, `nsa_series_id`, `weight_pct`, `mom`, `yoy`, `ann_3m`, `note`, `history`, `history_mom`, `history_3m_ann`, `children`），各节点三口径 5 年月度历史序列均由 BLS Public API 原始指数计算
+- `pce_breakdown`: 承接自 `data/pce.json` 与 BEA NIPA `T20804` 月度官方表（`period`, `released_at`, `source`, `supercore`, `savings_rate`, `items`, `notes`）；`supercore`（`IA001260`）与 `items`（`DGDSRG`/`DSERRG`/`DFXARG`/`DNRGRG`/`DHSGRG`/`DPCXRG`）均附带真实 `history`、`history_mom`、`history_3m_ann` 三口径历史序列
+- `ppi_breakdown`: 承接自 `data/ppi.json` 与 BLS 最新 PPI（`period`, `released_at`, `source`, `core_bls`, `core_wallstreet`, `items`, `notes`）；`core_bls`、`core_wallstreet` 与各分项均附带真实 `history`、`history_mom`、`history_3m_ann` 三口径 5 年历史序列
 - `series`: 精确包含 10 个键：`PPI_YOY`, `PPI_CORE_YOY`, `CPI_YOY`, `CPI_CORE_YOY`, `PCE_YOY`, `PCE_CORE_YOY`, `T5YIFR`, `MEDIAN_CPI`, `TRIMMED_PCE`, `WTI_CRUDE`
 
 ### 4.5 `data/labor.json`

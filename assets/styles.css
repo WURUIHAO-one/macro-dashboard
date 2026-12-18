@@ -2040,6 +2040,243 @@ button, select, input {
 }
 
 /* ==========================================================================
+   Inflation Breakdown Comparison Chart & Inline Sparkline Table Controls
+   ========================================================================== */
+
+.bd-chart-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px 12px;
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+}
+
+.bd-chart-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+
+.bd-chart-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.bd-chart-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.25;
+}
+
+.bd-chart-count {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  padding: 1px 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--rule);
+  background: var(--surface);
+}
+
+.bd-chart-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bd-chart-notice {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ochre);
+  background: var(--ochre-wash);
+  border: 1px solid var(--ochre-line);
+  border-radius: var(--radius-sm);
+  padding: 2px 8px;
+}
+
+.btn-outline.btn-xs {
+  padding: 3px 9px;
+  font-size: 11.5px;
+}
+
+.bd-chart-legend {
+  gap: 6px 8px;
+}
+
+.bd-legend-chip {
+  background: var(--surface);
+  padding: 3px 8px;
+  font-size: 11.5px;
+  gap: 6px;
+}
+
+.bd-legend-chip:hover {
+  background: var(--paper-band);
+}
+
+.bd-legend-name {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.bd-legend-val {
+  color: var(--ink-2);
+  font-weight: 600;
+}
+
+.bd-legend-x {
+  color: var(--ink-muted);
+  font-size: 13px;
+  line-height: 1;
+  margin-left: 1px;
+}
+
+.bd-legend-chip:hover .bd-legend-x {
+  color: var(--vermilion);
+}
+
+.bd-chart-host {
+  min-height: 268px;
+  background: var(--surface);
+  border: 1px solid var(--rule-soft);
+  border-radius: var(--radius-sm);
+  padding: 6px 4px 2px;
+}
+
+.bd-ledger-table th .th-hint {
+  font-weight: 400;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.bd-ledger-table th.is-active-metric {
+  color: var(--navy);
+  box-shadow: inset 0 -2px 0 var(--navy);
+}
+
+.bd-ledger-table td.is-active-metric {
+  background: rgba(27, 54, 93, 0.03);
+}
+
+.bd-ledger-table tbody tr.is-charted {
+  background: rgba(27, 54, 93, 0.035);
+}
+
+.bd-ledger-table tbody tr.is-charted:hover {
+  background: rgba(27, 54, 93, 0.06);
+}
+
+.bd-name-cell {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 185px;
+}
+
+.bd-name-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.bd-series-toggle {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  margin-top: 1px;
+  border-radius: 50%;
+  border: 1.5px solid var(--rule-strong);
+  background: var(--surface);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color var(--transition), background var(--transition), transform var(--transition), box-shadow var(--transition);
+}
+
+.bd-series-toggle:hover:not(:disabled) {
+  border-color: var(--navy);
+  transform: scale(1.06);
+}
+
+.bd-series-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--rule);
+  transition: background var(--transition), transform var(--transition);
+}
+
+.bd-series-toggle.is-selected {
+  border-color: var(--series-color, var(--navy));
+  background: var(--surface);
+  box-shadow: 0 0 0 2px rgba(27, 54, 93, 0.09);
+}
+
+.bd-series-toggle.is-selected .bd-series-dot {
+  width: 10px;
+  height: 10px;
+  background: var(--series-color, var(--navy));
+}
+
+.bd-series-toggle.is-disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.bd-leaf-label-btn {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.bd-leaf-label-btn:hover {
+  color: var(--navy);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.bd-leaf-label-plain {
+  color: var(--ink-2);
+}
+
+.bd-spark-th,
+.bd-spark-cell {
+  text-align: center;
+  white-space: nowrap;
+  width: 112px;
+}
+
+.bd-spark-svg {
+  display: inline-block;
+  vertical-align: middle;
+  overflow: visible;
+}
+
+.bd-spark-empty {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+/* ==========================================================================
    Collapsible Secondary Depth Zones (Lagging Quarterly ECI & GDP Breakdown)
    ========================================================================== */
 
@@ -2451,6 +2688,31 @@ button, select, input {
 
   .tree-row-depth-2 td:first-child {
     padding-left: 36px;
+  }
+
+  .bd-chart-panel {
+    padding: 11px 10px 10px;
+  }
+
+  .bd-chart-title {
+    font-size: 14px;
+  }
+
+  .bd-chart-host {
+    min-height: 248px;
+    padding: 4px 2px 2px;
+  }
+
+  .bd-name-cell {
+    min-width: 155px;
+  }
+
+  .bd-ledger-table td:last-child {
+    min-width: 180px;
+  }
+
+  .bd-ledger-table th .th-hint {
+    display: none;
   }
 }
 
