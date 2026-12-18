@@ -1,11 +1,11 @@
 {
   "schema_version": "2.0",
-  "generated_at": "2026-12-18T16:41:17Z",
+  "generated_at": "2026-12-18T17:05:41Z",
   "as_of_date": "2026-12-17",
   "sources": {
     "FRED": {
-      "status": "unavailable",
-      "note": "未配置 FRED_API_KEY 且 FRED 免 Key CSV 不可达；已自动启用美国财政部/NYFed/Fed H.4.1/BLS/BEA/CBOE 官方免 Key 源。"
+      "status": "ok",
+      "note": "FRED Official API fetched 31/31 series."
     },
     "BLS": {
       "status": "ok",
@@ -69,7 +69,7 @@
     },
     "BEA_NIPA": {
       "status": "ok",
-      "note": "Fetched live official data."
+      "note": "Covered via FRED API (BEA NIPA series)."
     },
     "Fed_H41": {
       "status": "ok",
@@ -108,9 +108,9 @@
   },
   "coverage_summary": {
     "total_series": 41,
-    "ok": 34,
+    "ok": 41,
     "partial": 0,
-    "unavailable": 7,
-    "fred_api_key_configured": false
+    "unavailable": 0,
+    "fred_api_key_configured": true
   }
 }
