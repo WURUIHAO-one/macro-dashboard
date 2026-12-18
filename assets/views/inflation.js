@@ -14,6 +14,7 @@ import {
   formatSeriesDelta,
   inferSeriesTone,
   buildObjectiveTag,
+  renderProvenanceBadge,
   readingGuideHTML,
   kpiRibbonItem,
   renderHeatCell
@@ -155,7 +156,10 @@ export function renderInflationView(root) {
     '<h4 class="sheet-title">WTI 库欣原油现货价格（USD/bbl）</h4>' +
     '<p class="sheet-subtitle tabular">最新交易日：' + escapeHtml((wti && wti.latest && wti.latest.date) || 'N/A') + '</p>' +
     '</div>' +
+    '<div class="card-head-badges">' +
+    renderProvenanceBadge(wti) +
     '<span class="status-stamp is-' + wtiTag.tone + '">' + escapeHtml(wtiTag.text) + '</span>' +
+    '</div>' +
     '</div>' +
     readingGuideHTML('WTI 原油经汽油与运输成本直接拉动总体 CPI / PPI：若油价冲高而中位数 CPI 与核心服务回落，属于外生能源冲击；若油价平稳而核心服务粘性不减，则需警惕内生通胀顽固。') +
     '<div class="kpi-ribbon">' +
@@ -167,6 +171,7 @@ export function renderInflationView(root) {
     '<div class="chart-host" id="chart-inflation-wti"></div>' +
     C.renderPercentileBarHTML(wti && wti.latest ? wti.latest.percentile_5y : null, wti && wti.latest ? wti.latest.percentile_3y : null, wtiTag.tone) +
     '</div>' +
+    renderEnergyInventoriesHTML(inf.energy_inventories) +
     '</section>' +
 
     // Hierarchical Breakdown Table + Interactive Comparison Chart (CPI / PCE / PPI)
@@ -203,8 +208,60 @@ export function renderInflationView(root) {
     '</section>';
 
   bindInflationInteractions(inf);
-  drawInflationCharts(medCpi, trimPce);
+  drawInflationCharts(medCpi, trimPce, inf.energy_inventories);
   updateInflationBreakdown(inf);
+}
+
+function renderEnergyInventoriesHTML(ei) {
+  if (!ei || (ei.status !== 'ok' && ei.status !== 'partial')) return '';
+  const crude = ei.crude_commercial;
+  const gas = ei.gasoline_total;
+  if ((!crude || crude.status !== 'ok') && (!gas || gas.status !== 'ok')) return '';
+
+  function invCard(item, chartId, swatchCls) {
+    if (!item || item.status !== 'ok') return '';
+    const pct = isNum(item.vs_5y_avg_pct) ? toNum(item.vs_5y_avg_pct) : null;
+    const mbbl = isNum(item.vs_5y_avg_mbbl) ? toNum(item.vs_5y_avg_mbbl) : null;
+    const tone = pct === null ? 'neutral' : (pct <= -3.0 ? 'hot' : pct >= 3.0 ? 'cool' : 'anchor');
+    const stampText = pct === null
+      ? '季节性待同步'
+      : (pct < 0 ? '低于 5Y 均值 ' : pct > 0 ? '高于 5Y 均值 ' : '持平 5Y 均值 ') + formatSignedDelta(pct, '%', 2);
+    const years = Array.isArray(item.baseline_years) && item.baseline_years.length >= 2
+      ? `${item.baseline_years[0]}–${item.baseline_years[item.baseline_years.length - 1]}`
+      : '5Y';
+    return (
+      '<div class="data-sheet" id="card-eia-' + escapeHtml(item.code || chartId) + '">' +
+      '<div class="sheet-header">' +
+      '<div class="sheet-title-group">' +
+      '<h4 class="sheet-title">' + escapeHtml(item.name) + ' · 5Y 季节性偏离</h4>' +
+      '<p class="sheet-subtitle tabular">EIA ' + escapeHtml(item.code || '') + ' · 截至 ' + escapeHtml(item.latest_date || 'N/A') + ' (第 ' + escapeHtml(item.latest_week || '—') + ' 周) · 基准 ' + escapeHtml(years) + '</p>' +
+      '</div>' +
+      '<div class="card-head-badges">' +
+      renderProvenanceBadge(item) +
+      '<span class="status-stamp is-' + tone + ' tabular">' + escapeHtml(stampText) + '</span>' +
+      '</div>' +
+      '</div>' +
+      '<div class="kpi-ribbon">' +
+      kpiRibbonItem('最新周度库存', isNum(item.latest_mbbl) ? escapeHtml(toNum(item.latest_mbbl).toFixed(2) + 'M bbl') : 'N/A', isNum(item.delta_1w_mbbl) ? '1W ' + formatSignedDelta(item.delta_1w_mbbl, 'M', 2) : '', 'anchor') +
+      kpiRibbonItem('5Y 同期均值', isNum(item.avg_5y_mbbl) ? escapeHtml(toNum(item.avg_5y_mbbl).toFixed(2) + 'M bbl') : 'N/A', '不含当年同周', 'neutral') +
+      kpiRibbonItem('偏离 5Y 均值', mbbl !== null ? escapeHtml(formatSignedDelta(mbbl, 'M', 2)) : 'N/A', pct !== null ? formatSignedDelta(pct, '%', 2) : '', tone) +
+      '</div>' +
+      '<div class="seasonal-legend">' +
+      '<span class="vol-cone-legend-item"><i class="vc-swatch-band"></i>5Y Min–Max 季节性区间</span>' +
+      '<span class="vol-cone-legend-item"><i class="vc-swatch-line is-dashed"></i>5Y 同期均值</span>' +
+      '<span class="vol-cone-legend-item"><i class="vc-swatch-line ' + swatchCls + '"></i>近 52 周实际库存</span>' +
+      '</div>' +
+      '<div class="chart-host" id="' + chartId + '"></div>' +
+      '</div>'
+    );
+  }
+
+  return (
+    '<div class="split-equal" id="sec-eia-inventories" style="margin-top:16px">' +
+    invCard(crude, 'chart-eia-crude-seasonal', '') +
+    invCard(gas, 'chart-eia-gas-seasonal', 'is-ochre') +
+    '</div>'
+  );
 }
 
 function renderInflationNowcastHTML(nc) {
@@ -278,7 +335,10 @@ function renderStickyCardHTML(title, key, s, guide) {
     '<h4 class="sheet-title">' + escapeHtml(title) + '</h4>' +
     '<p class="sheet-subtitle">' + escapeHtml(guide) + '</p>' +
     '</div>' +
+    '<div class="card-head-badges">' +
+    renderProvenanceBadge(s) +
     '<span class="status-stamp is-' + tag.tone + '">' + escapeHtml(tag.text) + '</span>' +
+    '</div>' +
     '</div>' +
     '<div class="metric-primary-row">' +
     '<span class="metric-value-lg tabular">' + (avail ? escapeHtml(formatValue(s.latest.value, s.unit || '%', 2)) : '<span class="tone-neutral">N/A</span>') + '</span>' +
@@ -297,7 +357,7 @@ function pickInflationHistory(s, mode) {
   return Array.isArray(s.history) ? s.history : [];
 }
 
-function drawInflationCharts(medCpi, trimPce) {
+function drawInflationCharts(medCpi, trimPce, energyInventories) {
   const mainHost = document.getElementById('chart-inflation-main');
   const legHost = document.getElementById('legend-inflation');
   const mode = state.inflationMetric;
@@ -458,6 +518,31 @@ function drawInflationCharts(medCpi, trimPce) {
       emptyTitle: 'WTI 原油序列暂不可用',
       emptySub: getUnavailableHint(wti)
     });
+  }
+
+  // EIA 5Y Seasonal Energy Inventories (Crude ex-SPR & Total Gasoline)
+  const ei = energyInventories || (state.data.inflation && state.data.inflation.energy_inventories);
+  if (ei) {
+    const crudeHost = document.getElementById('chart-eia-crude-seasonal');
+    if (crudeHost && ei.crude_commercial && Array.isArray(ei.crude_commercial.recent_52w)) {
+      C.renderSeasonalBandChart(crudeHost, {
+        data: ei.crude_commercial.recent_52w,
+        color: C.COLORS.navy,
+        unit: 'M bbl',
+        height: 225,
+        ariaLabel: 'EIA 美国商业原油库存（不含SPR）5年季节性通道图'
+      });
+    }
+    const gasHost = document.getElementById('chart-eia-gas-seasonal');
+    if (gasHost && ei.gasoline_total && Array.isArray(ei.gasoline_total.recent_52w)) {
+      C.renderSeasonalBandChart(gasHost, {
+        data: ei.gasoline_total.recent_52w,
+        color: C.COLORS.ochre,
+        unit: 'M bbl',
+        height: 225,
+        ariaLabel: 'EIA 美国汽油总库存5年季节性通道图'
+      });
+    }
   }
 }
 

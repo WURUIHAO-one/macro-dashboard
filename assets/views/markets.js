@@ -14,6 +14,7 @@ import {
   formatSeriesDelta,
   inferSeriesTone,
   buildObjectiveTag,
+  renderProvenanceBadge,
   readingGuideHTML,
   kpiRibbonItem,
   renderUpcomingAuctionsTableHTML,
@@ -454,7 +455,10 @@ export function renderMarketsView(root) {
     '<h4 class="sheet-title">纽约联储 ACM 10Y 美债期限溢价（ACM_TP10）</h4>' +
     '<p class="sheet-subtitle tabular">最新：' + escapeHtml((acmTp10 && acmTp10.latest && acmTp10.latest.date) || 'N/A') + ' · NY Fed 官方日频模型</p>' +
     '</div>' +
+    '<div class="card-head-badges">' +
+    renderProvenanceBadge(acmTp10) +
     '<span class="status-stamp is-' + acmTag.tone + '">' + escapeHtml(acmTag.text) + '</span>' +
+    '</div>' +
     '</div>' +
     readingGuideHTML('将 10Y 名义收益率剥离政策路径预期后，剩余部分即期限溢价：持续走高反映市场对财政赤字发债与长久期波动要求更高风险补偿。') +
     '<div class="kpi-ribbon">' +
@@ -533,8 +537,11 @@ function renderMarketImpliedStripHTML(mip) {
     '<div class="mip-strip">' +
     '<div class="mip-strip-head">' +
     '<span class="kpi-ribbon-label">市场隐含政策路径（Clean Month 跳月剥离会前天数）</span>' +
+    '<div class="card-head-badges">' +
+    renderProvenanceBadge(mip) +
     '<span class="metric-label-sub tabular">' + escapeHtml(srcTag) +
     (fwdStr ? ' · 美债远期参考：' + escapeHtml(fwdStr) : '') + '</span>' +
+    '</div>' +
     '</div>' +
     (meetingCells ? '<div class="mip-grid">' + meetingCells + '</div>' : '') +
     '</div>'
@@ -640,7 +647,7 @@ function renderConditionCellHTML(cfg, s) {
     '<article class="condition-cell">' +
     '<div class="broadsheet-col-head">' +
     '<h4 class="broadsheet-col-title">' + escapeHtml(cfg.title) + '</h4>' +
-    '<span class="series-code">' + escapeHtml((s && s.source_series) || cfg.key) + '</span>' +
+    '<div class="card-head-badges">' + renderProvenanceBadge(s) + '<span class="series-code">' + escapeHtml((s && s.source_series) || cfg.key) + '</span></div>' +
     '</div>' +
     '<div class="metric-primary-row">' +
     '<span class="metric-value-md tabular">' + escapeHtml(valStr) + '</span>' +

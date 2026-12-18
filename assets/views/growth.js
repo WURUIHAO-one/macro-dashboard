@@ -13,6 +13,7 @@ import {
   formatSeriesDelta,
   inferSeriesTone,
   buildObjectiveTag,
+  renderProvenanceBadge,
   readingGuideHTML,
   kpiRibbonItem,
   renderHeatCell
@@ -137,7 +138,10 @@ function renderGrowthSignalSheet(title, chartId, s, guide, extraSub) {
     '<div class="data-sheet">' +
     '<div class="sheet-header">' +
     '<h4 class="sheet-title">' + escapeHtml(title) + '</h4>' +
+    '<div class="card-head-badges">' +
+    renderProvenanceBadge(s) +
     '<span class="status-stamp is-' + tag.tone + '">' + escapeHtml(tag.text) + '</span>' +
+    '</div>' +
     '</div>' +
     readingGuideHTML(guide) +
     '<div class="metric-primary-row">' +

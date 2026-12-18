@@ -7,6 +7,7 @@ unit-conversion, or contract violation. Uses Python standard library only.
 
 from __future__ import annotations
 
+import argparse
 import glob
 import json
 import math
@@ -17,6 +18,11 @@ from typing import Any
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(ROOT_DIR, "data")
+
+DEFAULT_STRICT_MIN_OK = 55
+DEFAULT_STRICT_MIN_OK_RATIO = 0.85
+DEFAULT_STRICT_MAX_TOTAL_BYTES = int(3.0 * 1024 * 1024)  # 3.0 MiB ceiling
+ALLOWED_FRESHNESS = {"live", "cached", "fallback", "stale"}
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -182,7 +188,20 @@ PILLAR_SERIES_KEYS = {
 
 
 class Validator:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        data_dir: str = DATA_DIR,
+        strict_gate: bool = False,
+        min_ok: int = DEFAULT_STRICT_MIN_OK,
+        min_ok_ratio: float = DEFAULT_STRICT_MIN_OK_RATIO,
+        max_total_bytes: int = DEFAULT_STRICT_MAX_TOTAL_BYTES,
+    ) -> None:
+        self.data_dir = data_dir
+        self.strict_gate = strict_gate
+        self.min_ok = min_ok
+        self.min_ok_ratio = min_ok_ratio
+        self.max_total_bytes = max_total_bytes
         self.errors: list[str] = []
         self.warnings: list[str] = []
 
@@ -196,14 +215,28 @@ class Validator:
         def reject_const(val: str) -> Any:
             raise ValueError(f"Illegal JSON constant: {val}")
 
+        fname = os.path.basename(path)
         try:
             with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f, parse_constant=reject_const)
+                raw_text = f.read()
         except Exception as exc:
-            self.err(f"{os.path.basename(path)}: failed UTF-8/JSON parse: {exc}")
+            self.err(f"{fname}: failed UTF-8 read: {exc}")
             return None
 
-        self._check_finite(data, os.path.basename(path))
+        if self.strict_gate and fname in V2_FILES:
+            stripped = raw_text.rstrip("\r\n")
+            if len(stripped) <= 2:
+                self.err(f"[STRICT-GATE] {fname}: core JSON file is empty")
+            if "\n" in stripped or "\r" in stripped:
+                self.err(f"[STRICT-GATE] {fname}: core JSON must be single-line compact (no multi-line pretty-printing)")
+
+        try:
+            data = json.loads(raw_text, parse_constant=reject_const)
+        except Exception as exc:
+            self.err(f"{fname}: failed JSON parse: {exc}")
+            return None
+
+        self._check_finite(data, fname)
         return data
 
     def _check_finite(self, obj: Any, ctx: str) -> None:
@@ -251,6 +284,9 @@ class Validator:
         status = s.get("status")
         if status not in ALLOWED_STATUS:
             self.err(f"{ctx}: invalid status {status!r}")
+        fresh = s.get("freshness")
+        if fresh is not None and fresh not in ALLOWED_FRESHNESS:
+            self.err(f"{ctx}: invalid freshness {fresh!r}")
         if s.get("direction_semantics") not in ALLOWED_DIRECTION:
             self.err(f"{ctx}: invalid direction_semantics {s.get('direction_semantics')!r}")
 
@@ -308,14 +344,16 @@ class Validator:
 
     def validate_all(self) -> int:
         # 1. Parse all data/*.json
-        all_paths = sorted(glob.glob(os.path.join(DATA_DIR, "*.json")))
+        all_paths = sorted(glob.glob(os.path.join(self.data_dir, "*.json")))
         if not all_paths:
-            self.err("No JSON files found in data/")
+            self.err(f"No JSON files found in {self.data_dir}")
             return 1
 
         loaded: dict[str, Any] = {}
+        total_bytes = 0
         for p in all_paths:
             name = os.path.basename(p)
+            total_bytes += os.path.getsize(p)
             loaded[name] = self.load_json(p)
 
         # 2. Check legacy + v2 file presence
@@ -356,16 +394,37 @@ class Validator:
         self._validate_overview(loaded.get("overview.json"))
         self._validate_manifest(loaded.get("manifest.json"), unique_series)
 
-        # Report summary
+        # 5. Publish Circuit Breaker (--strict-gate)
         counts = {"ok": 0, "partial": 0, "unavailable": 0}
         for s in unique_series.values():
             st = s.get("status", "unavailable")
             counts[st] = counts.get(st, 0) + 1
+        total_series = len(unique_series)
+        ok_ratio = (counts["ok"] / total_series) if total_series > 0 else 0.0
 
-        print(f"Validated {len(all_paths)} JSON files in data/.")
+        if self.strict_gate:
+            if counts["ok"] < self.min_ok:
+                self.err(
+                    f"[STRICT-GATE] Available ok series count {counts['ok']} < minimum gate {self.min_ok}"
+                )
+            if ok_ratio < self.min_ok_ratio:
+                self.err(
+                    f"[STRICT-GATE] Series availability ratio {ok_ratio:.1%} < minimum gate {self.min_ok_ratio:.1%}"
+                )
+            if total_bytes > self.max_total_bytes:
+                self.err(
+                    f"[STRICT-GATE] Total JSON payload {total_bytes / (1024 * 1024):.2f} MiB "
+                    f"exceeds ceiling {self.max_total_bytes / (1024 * 1024):.2f} MiB"
+                )
+
+        # Report summary
         print(
-            f"Unique v2 series: {len(unique_series)} "
-            f"(ok={counts['ok']}, partial={counts['partial']}, unavailable={counts['unavailable']})"
+            f"Validated {len(all_paths)} JSON files in {self.data_dir} "
+            f"(total={total_bytes / (1024 * 1024):.2f} MiB, strict_gate={self.strict_gate})."
+        )
+        print(
+            f"Unique v2 series: {total_series} "
+            f"(ok={counts['ok']} [{ok_ratio:.1%}], partial={counts['partial']}, unavailable={counts['unavailable']})"
         )
         for w in self.warnings:
             print(f"[WARN] {w}")
@@ -375,7 +434,7 @@ class Validator:
                 print(f"  - {e}", file=sys.stderr)
             return 1
 
-        print("JSON & Schema v2 validation OK.")
+        print("JSON & Schema v2 validation OK." + (" [STRICT-GATE PASSED]" if self.strict_gate else ""))
         return 0
 
     def _validate_markets(self, doc: Any) -> None:
@@ -585,6 +644,49 @@ class Validator:
                             if not isinstance(fv, (int, float)) or isinstance(fv, bool):
                                 self.err(f"cot_positioning[{c.get('code')}].history[{hi}].{fk}: non-numeric {fv!r}")
 
+        # Optional/v4.1 SPY Volatility Cone check
+        vc = doc.get("vol_cone")
+        if vc is not None:
+            if not isinstance(vc, dict):
+                self.err("desk-vol-positioning.json.vol_cone: must be object")
+            else:
+                if vc.get("status") not in ALLOWED_STATUS:
+                    self.err(f"desk-vol-positioning.json.vol_cone.status invalid: {vc.get('status')!r}")
+                wins = vc.get("windows")
+                if not isinstance(wins, list):
+                    self.err("desk-vol-positioning.json.vol_cone.windows: must be list")
+                elif vc.get("status") == "ok":
+                    got_w = [w.get("window") if isinstance(w, dict) else None for w in wins]
+                    if got_w != ["10D", "20D", "60D", "120D"]:
+                        self.err(f"desk-vol-positioning.json.vol_cone.windows mismatch: {got_w}")
+                    for wi, w in enumerate(wins):
+                        for wk in ("min", "p25", "median", "p75", "max", "current_rv", "current_rv_pct"):
+                            wv = w.get(wk)
+                            if not isinstance(wv, (int, float)) or isinstance(wv, bool):
+                                self.err(f"desk-vol-positioning.json.vol_cone.windows[{wi}].{wk} non-numeric: {wv!r}")
+                        if not (w["min"] <= w["p25"] <= w["median"] <= w["p75"] <= w["max"]):
+                            self.err(f"desk-vol-positioning.json.vol_cone.windows[{wi}]: quantile ordering broken")
+
+        # Optional/v4.1 DTCC CFTC 5Y CDX check
+        cdx = doc.get("cdx_credit")
+        if cdx is not None:
+            if not isinstance(cdx, dict):
+                self.err("desk-vol-positioning.json.cdx_credit: must be object")
+            else:
+                if cdx.get("status") not in ALLOWED_STATUS:
+                    self.err(f"desk-vol-positioning.json.cdx_credit.status invalid: {cdx.get('status')!r}")
+                indices = cdx.get("indices")
+                if not isinstance(indices, dict):
+                    self.err("desk-vol-positioning.json.cdx_credit.indices: must be object")
+                else:
+                    for cid, cobj in indices.items():
+                        if not isinstance(cobj, dict):
+                            self.err(f"desk-vol-positioning.json.cdx_credit.indices.{cid}: must be object")
+                            continue
+                        self.validate_history_list(
+                            cobj.get("history") or [], f"desk-vol-positioning.json.cdx_credit.indices.{cid}.history"
+                        )
+
     def _validate_inflation(self, doc: Any) -> None:
         if not isinstance(doc, dict):
             return
@@ -630,9 +732,14 @@ class Validator:
                                 if v is not None and (not isinstance(v, (int, float)) or isinstance(v, bool)):
                                     self.err(f"inflation.json.nowcast.monthly[{idx}].{k}: invalid value {v!r}")
 
+        bd_hist_nodes = 0
+
         def check_bd_histories(obj: Any, ctx: str) -> None:
+            nonlocal bd_hist_nodes
             if not isinstance(obj, dict):
                 return
+            if isinstance(obj.get("history"), list) and len(obj["history"]) >= 12:
+                bd_hist_nodes += 1
             for hk in ("history", "history_mom", "history_3m_ann"):
                 if hk in obj:
                     self.validate_history_list(obj.get(hk), f"{ctx}.{hk}")
@@ -662,6 +769,30 @@ class Validator:
             for idx, it in enumerate(ppi_bd.get("items", []) or []):
                 iid = it.get("id", idx) if isinstance(it, dict) else idx
                 check_bd_histories(it, f"inflation.json.ppi_breakdown.items[{iid}]")
+
+        if self.strict_gate and bd_hist_nodes < 27:
+            self.err(
+                f"[STRICT-GATE] inflation.json breakdown nodes with >=12M history = {bd_hist_nodes} < 27"
+            )
+
+        # Optional/v4.1 EIA 5Y seasonal energy inventories check
+        ei = doc.get("energy_inventories")
+        if ei is not None:
+            if not isinstance(ei, dict):
+                self.err("inflation.json.energy_inventories: must be object")
+            else:
+                if ei.get("status") not in ALLOWED_STATUS:
+                    self.err(f"inflation.json.energy_inventories.status invalid: {ei.get('status')!r}")
+                for key_inv in ("crude_commercial", "gasoline_total"):
+                    inv_obj = ei.get(key_inv)
+                    if not isinstance(inv_obj, dict):
+                        self.err(f"inflation.json.energy_inventories.{key_inv}: must be object")
+                        continue
+                    r52 = inv_obj.get("recent_52w")
+                    if not isinstance(r52, list):
+                        self.err(f"inflation.json.energy_inventories.{key_inv}.recent_52w: must be list")
+                    elif inv_obj.get("status") == "ok" and len(r52) < 26:
+                        self.err(f"inflation.json.energy_inventories.{key_inv}.recent_52w too short: {len(r52)}")
 
     def _validate_labor(self, doc: Any) -> None:
         if not isinstance(doc, dict):
@@ -934,10 +1065,68 @@ class Validator:
                     f"manifest.json.coverage_summary mismatch: reported ({cs.get('ok')},{cs.get('partial')},{cs.get('unavailable')}) "
                     f"vs actual ({ok_n},{part_n},{unav_n})"
                 )
+        ac = doc.get("api_contract")
+        if ac is not None:
+            if not isinstance(ac, dict):
+                self.err("manifest.json.api_contract: must be object")
+            else:
+                for ak in ("base_url", "schema_version", "refresh_schedule_summary", "endpoints"):
+                    if ak not in ac:
+                        self.err(f"manifest.json.api_contract: missing '{ak}'")
+                eps = ac.get("endpoints")
+                if not isinstance(eps, list) or len(eps) < 9:
+                    self.err("manifest.json.api_contract.endpoints: must list all core v2 JSON endpoints")
+                else:
+                    for idx, ep in enumerate(eps):
+                        if not isinstance(ep, dict):
+                            self.err(f"manifest.json.api_contract.endpoints[{idx}]: must be object")
+                            continue
+                        for ek in ("file", "url", "role", "cadence", "read_priority", "bytes", "key_fields"):
+                            if ek not in ep:
+                                self.err(f"manifest.json.api_contract.endpoints[{idx}]: missing '{ek}'")
+        elif self.strict_gate:
+            self.err("[STRICT-GATE] manifest.json: missing required 'api_contract' object")
 
 
-def main() -> int:
-    return Validator().validate_all()
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Validate Macro Dashboard JSON datasets & publish circuit breaker.")
+    parser.add_argument(
+        "--strict-gate",
+        action="store_true",
+        help="Enable strict CI publish circuit breaker (coverage floor, compact single-line JSON, <=3.0 MiB, breakdown completeness).",
+    )
+    parser.add_argument(
+        "--min-ok",
+        type=int,
+        default=DEFAULT_STRICT_MIN_OK,
+        help=f"Minimum ok unique series required under --strict-gate (default: {DEFAULT_STRICT_MIN_OK}).",
+    )
+    parser.add_argument(
+        "--min-ok-ratio",
+        type=float,
+        default=DEFAULT_STRICT_MIN_OK_RATIO,
+        help=f"Minimum ok series ratio required under --strict-gate (default: {DEFAULT_STRICT_MIN_OK_RATIO}).",
+    )
+    parser.add_argument(
+        "--max-total-bytes",
+        type=int,
+        default=DEFAULT_STRICT_MAX_TOTAL_BYTES,
+        help=f"Maximum total bytes across data/*.json under --strict-gate (default: {DEFAULT_STRICT_MAX_TOTAL_BYTES}).",
+    )
+    parser.add_argument(
+        "--data-dir",
+        type=str,
+        default=DATA_DIR,
+        help="Directory containing data/*.json (default: repository data/).",
+    )
+    args = parser.parse_args(argv)
+    return Validator(
+        data_dir=args.data_dir,
+        strict_gate=args.strict_gate,
+        min_ok=args.min_ok,
+        min_ok_ratio=args.min_ok_ratio,
+        max_total_bytes=args.max_total_bytes,
+    ).validate_all()
 
 
 if __name__ == "__main__":

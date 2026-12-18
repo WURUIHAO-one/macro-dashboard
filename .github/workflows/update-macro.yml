@@ -37,6 +37,10 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Run offline unit tests
+        run: |
+          python -m unittest discover -s tests -v
+
       - name: Fetch official macro data and build v2 datasets
         env:
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
@@ -44,9 +48,9 @@ jobs:
         run: |
           python scripts/fetch_macro.py
 
-      - name: Validate generated JSON datasets
+      - name: Validate generated JSON datasets (strict publish circuit breaker)
         run: |
-          python scripts/validate_data.py
+          python scripts/validate_data.py --strict-gate
 
       - name: Commit and push updated data if changed
         run: |

@@ -1,0 +1,600 @@
+#!/usr/bin/env python3
+"""Offline unit tests for Macro Dashboard quantitative, cleansing & circuit-breaker logic.
+
+Zero network dependencies; uses Python standard library unittest + synthetic offline fixtures.
+Runnable via:
+    python -m unittest discover -s tests -v
+    pytest -v
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import math
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPTS_DIR = os.path.join(ROOT_DIR, "scripts")
+if SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, SCRIPTS_DIR)
+
+import fetch_macro as fm  # noqa: E402
+import validate_data as vd  # noqa: E402
+
+
+def _make_daily_series(
+    series_id: str,
+    values: list[float],
+    *,
+    start_date: str = "2026-01-02",
+    unit: str = "%",
+    pillar: str = "markets",
+    frequency: str = "daily",
+    long_history: list[dict] | None = None,
+) -> dict:
+    d0 = datetime.date.fromisoformat(start_date)
+    hist = []
+    cur = d0
+    for v in values:
+        while cur.weekday() >= 5:
+            cur += datetime.timedelta(days=1)
+        hist.append({"date": cur.isoformat(), "value": v})
+        cur += datetime.timedelta(days=1)
+    return fm.build_series_v2(
+        series_id=series_id,
+        name=series_id,
+        en_name=series_id,
+        pillar=pillar,
+        tier="market",
+        priority="primary",
+        unit=unit,
+        delta_unit=unit,
+        frequency=frequency,
+        source="FRED",
+        source_series=series_id,
+        direction_semantics="neutral",
+        description="synthetic test series",
+        thresholds=[],
+        history=hist,
+        long_history=long_history,
+        digits=3,
+    )
+
+
+class TestZQFuturesAndCleanMonth(unittest.TestCase):
+    def test_zq_rate_inversion_and_clean_month_skip(self) -> None:
+        # 8 synthetic monthly ZQ contracts covering 2027-01..2027-08 (price -> implied = 100 - price)
+        prices = {
+            "2027-01": 96.250,  # 3.750%
+            "2027-02": 96.375,  # 3.625% (clean month after Jan 27 FOMC)
+            "2027-03": 96.400,  # 3.600%
+            "2027-04": 96.500,  # 3.500% (clean month after Mar 17 FOMC)
+            "2027-05": 96.600,  # 3.400% (clean month after Apr 28 FOMC)
+            "2027-06": 96.650,  # 3.350%
+            "2027-07": 96.750,  # 3.250%
+            "2027-12": 96.900,  # 3.100%
+            "2028-01": 97.000,  # 3.000%
+        }
+        zq_raw = []
+        for ym, px in prices.items():
+            yr, mo = int(ym[:4]), int(ym[5:7])
+            sym = f"ZQ{fm.ZQ_MONTH_CODES[mo]}{yr % 100:02d}.CBT"
+            implied = round(100.0 - px, 3)
+            zq_raw.append(
+                {
+                    "symbol": sym,
+                    "ym": ym,
+                    "year": yr,
+                    "month": mo,
+                    "date": fm.TODAY_UTC.isoformat(),
+                    "price": px,
+                    "implied_rate": implied,
+                    "recent_implied": [(f"2026-12-{10 + i:02d}", implied) for i in range(6)],
+                }
+            )
+        fomc_structured = {"sep_median": [{"year": str(fm.TODAY_UTC.year + 1), "precise": 3.50}]}
+        schedule_events = [
+            {"indicator": "FOMC", "status": "scheduled", "release_et": "2027-01-27 14:00 ET"},
+            {"indicator": "FOMC", "status": "scheduled", "release_et": "2027-03-10 14:00 ET"},
+            {"indicator": "FOMC", "status": "scheduled", "release_et": "2027-04-28 14:00 ET"},
+        ]
+        tr_fwds = {"date": fm.TODAY_UTC.isoformat(), "fwd_3m3m": 3.6, "fwd_6m6m": 3.4, "fwd_1y1y": 3.2}
+        doc, streak = fm.build_market_implied_path(zq_raw, tr_fwds, [], fomc_structured, schedule_events, 3.875)
+
+        self.assertEqual(doc["source"], "CME_ZQ_Futures")
+        self.assertEqual(doc["freshness"], "live")
+        # Check rate inversion 100 - close
+        self.assertAlmostEqual(doc["contracts"][0]["implied_rate"], 3.75, places=3)
+        by_meeting = {m["meeting_date"]: m for m in doc["meeting_implied"]}
+        # Jan 27 (>15th) MUST jump to Feb clean month (ZQG27.CBT, 3.625%)
+        self.assertTrue(by_meeting["2027-01-27"]["jumped_clean_month"])
+        self.assertEqual(by_meeting["2027-01-27"]["clean_month_ym"], "2027-02")
+        self.assertAlmostEqual(by_meeting["2027-01-27"]["implied_rate"], 3.625, places=3)
+        # Mar 10 (<=15th) MUST stay on Mar contract (ZQH27.CBT, 3.600%)
+        self.assertFalse(by_meeting["2027-03-10"]["jumped_clean_month"])
+        self.assertEqual(by_meeting["2027-03-10"]["clean_month_ym"], "2027-03")
+        # Apr 28 (>15th) MUST jump to May clean month
+        self.assertTrue(by_meeting["2027-04-28"]["jumped_clean_month"])
+        self.assertEqual(by_meeting["2027-04-28"]["clean_month_ym"], "2027-05")
+        # Market 3.00% vs SEP 3.50% -> -50bp gap across 6 trailing days
+        self.assertEqual(doc["market_vs_sep_gap_bps"], -50.0)
+        self.assertEqual(streak, 6)
+
+    def test_zq_insufficient_contracts_triggers_treasury_fallback(self) -> None:
+        tr_fwds = {"date": fm.TODAY_UTC.isoformat(), "fwd_3m3m": 3.6, "fwd_6m6m": 3.4, "fwd_1y1y": 3.2}
+        fomc_structured = {"sep_median": [{"year": str(fm.TODAY_UTC.year + 1), "precise": 3.50}]}
+        doc, _ = fm.build_market_implied_path([], tr_fwds, [], fomc_structured, [], 3.85)
+        self.assertEqual(doc["source"], "Treasury_Forward_Fallback")
+        self.assertEqual(doc["freshness"], "fallback")
+
+
+class TestReservesNormalizationAndBounds(unittest.TestCase):
+    def test_millions_vs_billions_vs_trillions_normalization(self) -> None:
+        # Millions USD -> Billions USD (BEA A191RC ~30,000,000 M USD)
+        self.assertAlmostEqual(fm.normalize_to_billions_usd(30_000_000.0), 30_000.0, places=3)
+        # Billions USD stays Billions USD (FRED GDP ~30,000 B USD, TLAACBW027SBOG ~24,000 B USD)
+        self.assertAlmostEqual(fm.normalize_to_billions_usd(24_000.0), 24_000.0, places=3)
+        # Trillions USD -> Billions USD
+        self.assertAlmostEqual(fm.normalize_to_billions_usd(24.0), 24_000.0, places=3)
+
+    def test_reserves_ratio_unit_plausibility_pass_and_fail(self) -> None:
+        wres = [{"date": "2026-12-10", "value": 3.20}]  # 3.20 T USD = 3200 B USD
+        bank_assets_b = [{"date": "2026-12-09", "value": 24_000.0}]  # 24,000 B USD -> 13.33%
+        res = fm.compute_reserves_ratio_series(
+            wres,
+            bank_assets_b,
+            label="RESERVES_BANK_ASSETS_RATIO",
+            min_bound_pct=5.0,
+            max_bound_pct=30.0,
+            max_denom_lag_days=21,
+        )
+        self.assertEqual(len(res), 1)
+        self.assertAlmostEqual(res[0]["value"], 13.33, places=2)
+
+        # GDP in Millions USD (30,000,000 M USD) normalized -> 3200 / 30000 = 10.67%
+        gdp_m = [{"date": "2026-10-01", "value": 30_000_000.0}]
+        res_gdp = fm.compute_reserves_ratio_series(
+            wres,
+            gdp_m,
+            label="RESERVES_GDP_RATIO",
+            min_bound_pct=3.0,
+            max_bound_pct=25.0,
+            max_denom_lag_days=180,
+        )
+        self.assertAlmostEqual(res_gdp[0]["value"], 10.67, places=2)
+
+        # Corrupted denominator (e.g., 10x scale bug -> 133.3% > 30%) MUST raise ValueError
+        bad_denom = [{"date": "2026-12-09", "value": 2_400.0}]
+        with self.assertRaises(ValueError):
+            fm.compute_reserves_ratio_series(
+                wres,
+                bad_denom,
+                label="RESERVES_BANK_ASSETS_RATIO",
+                min_bound_pct=5.0,
+                max_bound_pct=30.0,
+                max_denom_lag_days=21,
+            )
+
+
+class TestFredMissingValuesAndCpSpread(unittest.TestCase):
+    def test_fred_dot_and_empty_skipped_without_truncating_cp_tbill(self) -> None:
+        self.assertIsNone(fm.safe_float("."))
+        self.assertIsNone(fm.safe_float(""))
+        self.assertIsNone(fm.safe_float("NaN"))
+        self.assertEqual(fm.safe_float("4.35"), 4.35)
+
+        mock_fred_json = json.dumps(
+            {
+                "observations": [
+                    {"date": "2026-12-10", "value": "4.55"},
+                    {"date": "2026-12-11", "value": "."},
+                    {"date": "2026-12-14", "value": ""},
+                    {"date": "2026-12-15", "value": "4.60"},
+                    {"date": "2026-12-16", "value": "4.62"},
+                ]
+            }
+        ).encode("utf-8")
+
+        with mock.patch.object(fm, "http_get", return_value=mock_fred_json):
+            cp_pts = fm.fetch_fred_api_series("DCPF3M", "fake_key", "2026-01-01")
+
+        # Only valid days kept; "." and "" skipped cleanly
+        self.assertEqual([d for d, _ in cp_pts], ["2026-12-10", "2026-12-15", "2026-12-16"])
+
+        tbill_pts = [
+            ("2026-12-10", 4.30),
+            ("2026-12-11", 4.31),
+            ("2026-12-14", 4.32),
+            ("2026-12-15", 4.33),
+            ("2026-12-16", 4.34),
+        ]
+        spread = fm.compute_cp_tbill_spread(cp_pts, tbill_pts, max_lag_days=3)
+        # Curve continues past missing days (not truncated at 2026-12-11!)
+        self.assertEqual([p["date"] for p in spread], ["2026-12-10", "2026-12-15", "2026-12-16"])
+        self.assertAlmostEqual(spread[0]["value"], 25.0, places=1)
+        self.assertAlmostEqual(spread[-1]["value"], 28.0, places=1)
+
+
+class Test20YScalarsAnd5YTruncation(unittest.TestCase):
+    def test_20y_stats_under_10y_guard_and_5y_history_truncation(self) -> None:
+        # Short history (<10y span): MUST return (None, None, None)
+        short_hist = [
+            {"date": (datetime.date(2020, 1, 1) + datetime.timedelta(days=30 * i)).isoformat(), "value": 2.0 + i * 0.05}
+            for i in range(60)
+        ]
+        self.assertEqual(fm.compute_20y_stats(short_hist), (None, None, None))
+
+        # Full 20Y history (2006..2026): computes scalar p20 & z20, while build_series_v2 truncates history to 5Y
+        long_hist = []
+        d = datetime.date(2006, 1, 15)
+        for i in range(250):
+            long_hist.append({"date": d.isoformat(), "value": 2.0 + (i % 20) * 0.1})
+            yr = d.year + (d.month // 12)
+            mo = (d.month % 12) + 1
+            d = datetime.date(yr, mo, 15)
+        long_hist[-1]["value"] = 5.0  # Extreme high latest point
+
+        p20, z20, yrs = fm.compute_20y_stats(long_hist)
+        self.assertIsNotNone(p20)
+        self.assertIsNotNone(z20)
+        self.assertGreaterEqual(p20, 99.0)
+        self.assertGreater(z20, 2.0)
+        self.assertGreaterEqual(yrs, 19.0)
+
+        s = fm.build_series_v2(
+            series_id="DFII10",
+            name="10Y Real Yield",
+            en_name="10Y TIPS",
+            pillar="markets",
+            tier="market",
+            priority="primary",
+            unit="%",
+            delta_unit="bps",
+            frequency="daily",
+            source="FRED",
+            source_series="DFII10",
+            direction_semantics="higher_is_tighter",
+            description="test",
+            thresholds=[],
+            history=long_hist,
+            long_history=long_hist,
+        )
+        # Serialized history MUST be truncated to <= 5Y cutoff (no 2006..2019 leakage)
+        self.assertGreaterEqual(s["history"][0]["date"], fm.HISTORY_CUTOFF_5Y)
+        self.assertEqual(s["latest"]["percentile_20y"], p20)
+        self.assertEqual(s["latest"]["zscore_20y"], z20)
+        self.assertEqual(s["latest"]["regime_basis"], "20y_structural")
+
+
+class TestRegimeAndDivergenceRadar(unittest.TestCase):
+    def _build_regime_inputs(
+        self,
+        *,
+        core_pce: float,
+        core_pce_3m: float,
+        sahm: float,
+        unrate: float,
+        gdp: float,
+        rrsfs_yoy: float,
+    ) -> tuple[dict, dict, dict]:
+        dates = [f"2026-{m:02d}-01" for m in range(1, 13)]
+        inf_pce = fm.build_series_v2(
+            series_id="PCE_CORE_YOY",
+            name="Core PCE",
+            en_name="Core PCE",
+            pillar="inflation",
+            tier="coincident",
+            priority="primary",
+            unit="%",
+            delta_unit="pp",
+            frequency="monthly",
+            source="BEA",
+            source_series="PCEPILFE",
+            direction_semantics="higher_is_hotter",
+            description="test",
+            thresholds=[],
+            history=[{"date": d, "value": core_pce} for d in dates],
+            history_3m_ann=[{"date": d, "value": core_pce_3m} for d in dates],
+        )
+        inf_cpi = fm.build_series_v2(
+            series_id="CPI_CORE_YOY",
+            name="Core CPI",
+            en_name="Core CPI",
+            pillar="inflation",
+            tier="coincident",
+            priority="primary",
+            unit="%",
+            delta_unit="pp",
+            frequency="monthly",
+            source="BLS",
+            source_series="CUSR0000SA0L1E",
+            direction_semantics="higher_is_hotter",
+            description="test",
+            thresholds=[],
+            history=[{"date": d, "value": core_pce} for d in dates],
+            history_3m_ann=[{"date": d, "value": core_pce_3m} for d in dates],
+        )
+        empty = {"history": [], "latest": {}}
+        inflation_series = {
+            "PCE_CORE_YOY": inf_pce,
+            "CPI_CORE_YOY": inf_cpi,
+            "TRIMMED_PCE": empty,
+            "MEDIAN_CPI": empty,
+        }
+        labor_series = {
+            "SAHMREALTIME": {"history": [{"date": d, "value": sahm} for d in dates], "latest": {"value": sahm}},
+            "UNRATE": {"history": [{"date": d, "value": unrate} for d in dates], "latest": {"value": unrate}},
+            "CCSA": {"history": [], "latest": {}},
+        }
+        growth_series = {
+            "GDP_REAL_QOQ_SAAR": {"history": [{"date": d, "value": gdp} for d in dates], "latest": {"value": gdp}},
+            "GDPNOW": {"history": [{"date": d, "value": gdp + 0.8} for d in dates], "latest": {"value": gdp + 0.8}},
+            "RRSFS": {
+                "history": [{"date": d, "value": rrsfs_yoy} for d in dates],
+                "latest": {"value": rrsfs_yoy, "yoy": rrsfs_yoy, "ann_3m": rrsfs_yoy + 0.9},
+            },
+            "INDPRO": {"history": [{"date": d, "value": 100.0 + i * 0.3} for i, d in enumerate(dates)], "latest": {}},
+        }
+        return inflation_series, labor_series, growth_series
+
+    def test_four_quadrants_and_second_derivative_momentum(self) -> None:
+        # Goldilocks: strong growth + tame inflation (2.1%, 3M 1.7% -> falling momentum -0.4pp)
+        inf_s, lab_s, gr_s = self._build_regime_inputs(
+            core_pce=2.1, core_pce_3m=1.7, sahm=0.10, unrate=3.9, gdp=2.8, rrsfs_yoy=2.0
+        )
+        reg = fm.compute_regime_model(inf_s, lab_s, gr_s, "2026-12-18")
+        self.assertEqual(reg["quadrant"], "goldilocks")
+        self.assertGreater(reg["growth_score"], 0)
+        self.assertLess(reg["inflation_score"], 20)
+        self.assertAlmostEqual(reg["inflation_momentum_delta"], -0.40, places=2)
+        self.assertEqual(reg["inflation_momentum_label"], "边际回落")
+        self.assertEqual(reg["growth_momentum_label"], "边际加速")
+
+        # Stagflation: contraction growth (Sahm 0.65, UNRATE 5.5, GDP -0.5) + hot sticky inflation (3.4%, 3M 3.9%)
+        inf_s2, lab_s2, gr_s2 = self._build_regime_inputs(
+            core_pce=3.4, core_pce_3m=3.9, sahm=0.65, unrate=5.5, gdp=-0.5, rrsfs_yoy=-1.5
+        )
+        reg2 = fm.compute_regime_model(inf_s2, lab_s2, gr_s2, "2026-12-18")
+        self.assertEqual(reg2["quadrant"], "stagflation")
+        self.assertLess(reg2["growth_score"], 0)
+        self.assertGreaterEqual(reg2["inflation_score"], 20)
+        self.assertEqual(reg2["inflation_momentum_label"], "加速上行")
+
+    def test_divergence_radar_strict_5d_threshold_and_zero_alert_quiet_state(self) -> None:
+        # Build neutral aligned datasets -> MUST produce 0 triggered alerts
+        neutral_30 = [1.0 + (i % 5) * 0.05 for i in range(30)]
+        markets_series = {
+            "BAMLH0A0HYM2": _make_daily_series("BAMLH0A0HYM2", [3.2 + (i % 4) * 0.05 for i in range(30)]),
+            "DGS10": _make_daily_series("DGS10", [4.0 + (i % 4) * 0.05 for i in range(30)]),
+            "ACM_TP10": _make_daily_series("ACM_TP10", [0.4 + (i % 4) * 0.03 for i in range(30)]),
+            "RESERVES_BANK_ASSETS_RATIO": _make_daily_series("RESERVES_BANK_ASSETS_RATIO", [14.0] * 30),
+            "RESERVES_GDP_RATIO": _make_daily_series("RESERVES_GDP_RATIO", [11.5] * 30),
+            "WRESBAL": _make_daily_series("WRESBAL", [3.3] * 30, unit="T USD"),
+            "SOFR_IORB_SPREAD": _make_daily_series("SOFR_IORB_SPREAD", [-4.0] * 30, unit="bps"),
+        }
+        desk_series = {
+            "IWM_SPY_RATIO": _make_daily_series("IWM_SPY_RATIO", neutral_30, unit="ratio", pillar="desk"),
+            "RSP_SPY_RATIO": _make_daily_series("RSP_SPY_RATIO", neutral_30, unit="ratio", pillar="desk"),
+            "COPPER_GOLD_RATIO": _make_daily_series("COPPER_GOLD_RATIO", neutral_30, unit="ratio", pillar="desk"),
+            "VIX_VIX3M_RATIO": _make_daily_series("VIX_VIX3M_RATIO", [0.88] * 30, unit="ratio", pillar="desk"),
+            "MOVE": _make_daily_series("MOVE", [85.0] * 30, unit="pts", pillar="desk"),
+        }
+        inflation_series = {
+            "PCE_CORE_YOY": _make_daily_series("PCE_CORE_YOY", [2.4] * 30, pillar="inflation"),
+            "CPI_CORE_YOY": _make_daily_series("CPI_CORE_YOY", [2.5] * 30, pillar="inflation"),
+            "WTI_CRUDE": _make_daily_series("WTI_CRUDE", [70.0 + (i % 5) for i in range(30)], unit="USD/bbl", pillar="inflation"),
+            "PPI_YOY": _make_daily_series("PPI_YOY", [2.2] * 30, pillar="inflation"),
+            "T5YIE": _make_daily_series("T5YIE", [2.2] * 30, pillar="inflation"),
+            "EXPINF1YR": _make_daily_series("EXPINF1YR", [2.3] * 30, pillar="inflation"),
+        }
+        growth_series = {
+            "GDP_REAL_QOQ_SAAR": {"latest": {"value": 2.4}},
+            "RRSFS": {"latest": {"yoy": 1.5}},
+        }
+        mip_quiet = {
+            "sep_compare_horizon": "2027",
+            "sep_compare_median": 3.50,
+            "market_compare_rate": 3.45,
+            "market_compare_contract": "ZQF28.CBT",
+            "market_vs_sep_gap_bps": -5.0,
+        }
+        divs_q, sum_q = fm.compute_divergence_radar(
+            markets_series=markets_series,
+            desk_series=desk_series,
+            inflation_series=inflation_series,
+            growth_series=growth_series,
+            market_implied_path=mip_quiet,
+            mkt_sep_gap_streak=0,
+            fed_speakers_doc={"summary": {"weighted_stance_score": 0.1}},
+            gr_score=20.0,
+        )
+        self.assertEqual(len(divs_q), 5)
+        self.assertEqual(sum_q["triggered_count"], 0)
+
+        # Pair 1 with >=40bp gap for ONLY 4 days -> MUST stay mild_split (not divergence!)
+        mip_4d = {**mip_quiet, "market_compare_rate": 2.95, "market_vs_sep_gap_bps": -55.0}
+        divs_4d, sum_4d = fm.compute_divergence_radar(
+            markets_series=markets_series,
+            desk_series=desk_series,
+            inflation_series=inflation_series,
+            growth_series=growth_series,
+            market_implied_path=mip_4d,
+            mkt_sep_gap_streak=4,
+            fed_speakers_doc={"summary": {"weighted_stance_score": 0.5}},
+            gr_score=20.0,
+        )
+        self.assertEqual(divs_4d[0]["status"], "mild_split")
+        self.assertEqual(sum_4d["triggered_count"], 0)
+
+        # Pair 1 with >=40bp gap for 5 days -> MUST trigger divergence!
+        divs_5d, sum_5d = fm.compute_divergence_radar(
+            markets_series=markets_series,
+            desk_series=desk_series,
+            inflation_series=inflation_series,
+            growth_series=growth_series,
+            market_implied_path=mip_4d,
+            mkt_sep_gap_streak=5,
+            fed_speakers_doc={"summary": {"weighted_stance_score": 0.5}},
+            gr_score=20.0,
+        )
+        self.assertEqual(divs_5d[0]["status"], "divergence")
+        self.assertEqual(sum_5d["triggered_count"], 1)
+
+
+class TestNegativeZeroFreshnessAndNewModels(unittest.TestCase):
+    def test_negative_zero_sanitization(self) -> None:
+        v1 = fm.clean_zero(-0.0001, 2)
+        v2 = fm.clean_zero(-0.0)
+        v3 = fm.rnum(-0.0004, 2)
+        for v in (v1, v2, v3):
+            self.assertEqual(v, 0.0)
+            self.assertGreater(math.copysign(1.0, v), 0.0)
+
+    def test_freshness_sla_classification(self) -> None:
+        ref = datetime.date(2026, 12, 19)  # Saturday
+        # Weekend daily lag (Friday = 1d ago, or holiday Monday = 4d ago) MUST stay 'live'
+        self.assertEqual(fm.compute_freshness_meta("2026-12-18", "daily", ref_date=ref)[0], "live")
+        self.assertEqual(fm.compute_freshness_meta("2026-12-15", "daily", ref_date=ref)[0], "live")
+        # Daily > 7d -> stale
+        self.assertEqual(fm.compute_freshness_meta("2026-12-10", "daily", ref_date=ref)[0], "stale")
+        # Weekly <= 18d -> live; > 18d -> stale
+        self.assertEqual(fm.compute_freshness_meta("2026-12-05", "weekly", ref_date=ref)[0], "live")
+        self.assertEqual(fm.compute_freshness_meta("2026-11-28", "weekly", ref_date=ref)[0], "stale")
+        # Monthly <= 65d -> live; > 65d -> stale
+        self.assertEqual(fm.compute_freshness_meta("2026-10-20", "monthly", ref_date=ref)[0], "live")
+        self.assertEqual(fm.compute_freshness_meta("2026-10-01", "monthly", ref_date=ref)[0], "stale")
+        # Quarterly <= 140d -> live; > 140d -> stale
+        self.assertEqual(fm.compute_freshness_meta("2026-08-15", "quarterly", ref_date=ref)[0], "live")
+        self.assertEqual(fm.compute_freshness_meta("2026-07-01", "quarterly", ref_date=ref)[0], "stale")
+        # Cache & fallback flags
+        self.assertEqual(fm.compute_freshness_meta("2026-12-18", "daily", ref_date=ref, used_cache=True)[0], "cached")
+        self.assertEqual(fm.compute_freshness_meta("2026-12-18", "daily", ref_date=ref, used_fallback=True)[0], "fallback")
+
+    def test_spy_vol_cone_calculation(self) -> None:
+        # 260 synthetic trading days with alternating returns
+        pts = []
+        px = 500.0
+        d = datetime.date(2025, 11, 1)
+        for i in range(260):
+            while d.weekday() >= 5:
+                d += datetime.timedelta(days=1)
+            ret = 0.008 if i % 2 == 0 else -0.007
+            px *= math.exp(ret)
+            pts.append((d.isoformat(), round(px, 2)))
+            d += datetime.timedelta(days=1)
+        cone = fm.compute_spy_vol_cone(pts, vix9d_val=15.0, vix_val=16.5, vix3m_val=18.0, ref_date=d)
+        self.assertEqual(cone["status"], "ok")
+        self.assertEqual([w["window"] for w in cone["windows"]], ["10D", "20D", "60D", "120D"])
+        for w in cone["windows"]:
+            self.assertLessEqual(w["min"], w["p25"])
+            self.assertLessEqual(w["p25"], w["median"])
+            self.assertLessEqual(w["median"], w["p75"])
+            self.assertLessEqual(w["p75"], w["max"])
+        self.assertIsNotNone(cone["windows"][1]["iv_minus_rv"])
+        self.assertIsNone(cone["windows"][3]["iv"])
+
+    def test_eia_seasonal_inventory_and_dtcc_cdx_parser(self) -> None:
+        # 6 years of synthetic weekly crude inventories (2021..2026)
+        pts = []
+        d = datetime.date(2021, 1, 8)
+        while d <= datetime.date(2026, 12, 11):
+            base = 440.0 if d.year < 2026 else 420.0
+            pts.append((d.isoformat(), base + (d.month * 0.5)))
+            d += datetime.timedelta(days=7)
+        inv = fm.compute_seasonal_inventory(
+            pts,
+            code="WCESTUS1",
+            name="Crude",
+            en_name="Crude",
+            source_url="https://www.eia.gov/dnav/pet/hist_xls/WCESTUS1w.xls",
+            ref_date=datetime.date(2026, 12, 18),
+        )
+        self.assertEqual(inv["status"], "ok")
+        self.assertEqual(len(inv["recent_52w"]), 52)
+        self.assertEqual(inv["baseline_years"], [2021, 2022, 2023, 2024, 2025])
+        self.assertLess(inv["vs_5y_avg_mbbl"], 0.0)  # 420 < 440
+
+        # DTCC CFTC CSV parser: notional-weighted mean + outlier filtering + tranche exclusion
+        csv_sample = "\n".join(
+            [
+                "Action type,Event type,Expiration Date,Notional amount-Leg 1,Spread-Leg 1,Spread notation-Leg 1,UPI FISN,UPI Underlier Name",
+                "NEWT,TRAD,2031-12-20,\"30,000,000\",0.0060,3,NA/CDS Corp Idx,CDX.NA.IG",
+                "NEWT,TRAD,2031-12-20,\"70,000,000+\",0.0062,3,NA/CDS Corp Idx,CDX.NA.IG",
+                "NEWT,TRAD,2031-12-20,\"10,000,000\",6.5000,3,NA/CDS Corp Idx,CDX.NA.IG",  # Misreported outlier (65000bp) -> dropped
+                "NEWT,TRAD,2031-12-20,\"50,000,000\",0.0105,3,NA/CDS Corp Idx,CDX.NA.HY",
+                "NEWT,TRAD,2031-12-20,\"50,000,000\",105.50,1,NA/CDS Corp Idx,CDX.NA.HY",
+                "NEWT,TRAD,2031-12-20,\"90,000,000\",0.0500,3,NA/CDS Corp Idx Tra,CDX.NA.HY",  # Tranche -> ignored
+            ]
+        )
+        parsed = fm.parse_dtcc_cdx_csv(csv_sample, "2026-12-17")
+        self.assertIn("CDX.NA.IG", parsed)
+        self.assertIn("CDX.NA.HY", parsed)
+        # (30M * 60 + 70M * 62) / 100M = 61.40 bp
+        self.assertAlmostEqual(parsed["CDX.NA.IG"]["value"], 61.4, places=2)
+        self.assertEqual(parsed["CDX.NA.IG"]["trades"], 2)
+        # (50M * 105.0 + 50M * 105.5) / 100M = 105.25 pts
+        self.assertAlmostEqual(parsed["CDX.NA.HY"]["value"], 105.25, places=2)
+
+
+class TestPublishCircuitBreaker(unittest.TestCase):
+    def test_strict_gate_blocks_degraded_series_and_non_compact_json(self) -> None:
+        data_src = os.path.join(ROOT_DIR, "data")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for fname in os.listdir(data_src):
+                if fname.endswith(".json"):
+                    shutil.copy2(os.path.join(data_src, fname), os.path.join(tmpdir, fname))
+
+            # 1) Simulate catastrophic series availability crash: mark 20 series unavailable in markets-liquidity.json
+            mkt_path = os.path.join(tmpdir, "markets-liquidity.json")
+            with open(mkt_path, "r", encoding="utf-8") as f:
+                mkt_doc = json.load(f)
+            broken = 0
+            for k, s in mkt_doc["series"].items():
+                if k == "T5YIFR":  # shared with inflation.json
+                    continue
+                if broken < 20:
+                    s["status"] = "unavailable"
+                    s["latest"]["value"] = None
+                    s["latest"]["date"] = None
+                    s["history"] = []
+                    broken += 1
+            with open(mkt_path, "w", encoding="utf-8") as f:
+                json.dump(mkt_doc, f, ensure_ascii=False, separators=(",", ":"))
+
+            # Update manifest coverage_summary so only the circuit breaker trips (not just manifest mismatch)
+            man_path = os.path.join(tmpdir, "manifest.json")
+            with open(man_path, "r", encoding="utf-8") as f:
+                man_doc = json.load(f)
+            man_doc["coverage_summary"]["ok"] = max(0, man_doc["coverage_summary"]["ok"] - 20)
+            man_doc["coverage_summary"]["unavailable"] += 20
+            with open(man_path, "w", encoding="utf-8") as f:
+                json.dump(man_doc, f, ensure_ascii=False, separators=(",", ":"))
+
+            v_drop = vd.Validator(data_dir=tmpdir, strict_gate=True, min_ok=55, min_ok_ratio=0.85)
+            rc_drop = v_drop.validate_all()
+            self.assertNotEqual(rc_drop, 0)
+            self.assertTrue(any("[STRICT-GATE]" in e for e in v_drop.errors))
+
+            # 2) Simulate non-compact pretty-printed JSON -> strict gate MUST fail
+            shutil.copy2(os.path.join(data_src, "markets-liquidity.json"), mkt_path)
+            shutil.copy2(os.path.join(data_src, "manifest.json"), man_path)
+            ov_path = os.path.join(tmpdir, "overview.json")
+            with open(ov_path, "r", encoding="utf-8") as f:
+                ov_doc = json.load(f)
+            with open(ov_path, "w", encoding="utf-8") as f:
+                json.dump(ov_doc, f, ensure_ascii=False, indent=2)
+
+            v_pretty = vd.Validator(data_dir=tmpdir, strict_gate=True)
+            rc_pretty = v_pretty.validate_all()
+            self.assertNotEqual(rc_pretty, 0)
+            self.assertTrue(any("single-line compact" in e for e in v_pretty.errors))
+
+
+if __name__ == "__main__":
+    unittest.main()

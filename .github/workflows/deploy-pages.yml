@@ -33,9 +33,9 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Validate data before publishing
+      - name: Validate data before publishing (strict publish circuit breaker)
         run: |
-          python scripts/validate_data.py
+          python scripts/validate_data.py --strict-gate
 
       - name: Assemble static site artifact
         run: |
@@ -50,6 +50,7 @@ jobs:
               ".gitignore",
               "_site",
               "scripts",
+              "tests",
               "docs",
               "AGENTS.md",
               "README.md",

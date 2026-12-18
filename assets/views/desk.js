@@ -13,6 +13,7 @@ import {
   formatSeriesDelta,
   inferSeriesTone,
   buildObjectiveTag,
+  renderProvenanceBadge,
   readingGuideHTML,
   kpiRibbonItem
 } from '../core.js';
@@ -91,6 +92,11 @@ export function renderDeskView(root) {
   const igOas = getSeries('desk', 'BAMLC0A0CM');
 
   const volSnap = Array.isArray(desk.vol_curve_snapshot) ? desk.vol_curve_snapshot : [];
+  const volCone = desk.vol_cone || null;
+  const cdxCredit = desk.cdx_credit || null;
+  const cdxIg = cdxCredit && cdxCredit.indices ? cdxCredit.indices.CDX_IG_5Y : null;
+  const cdxHy = cdxCredit && cdxCredit.indices ? cdxCredit.indices.CDX_HY_5Y : null;
+  const hasCdx = Boolean((cdxIg && cdxIg.status === 'ok') || (cdxHy && cdxHy.status === 'ok'));
   const cotList = Array.isArray(desk.cot_positioning) ? desk.cot_positioning : [];
 
   // Term structure badge (Contango vs Backwardation)
@@ -166,7 +172,7 @@ export function renderDeskView(root) {
     '<article class="broadsheet-col">' +
     '<div class="broadsheet-col-head">' +
     '<h4 class="broadsheet-col-title">VIX / VIX3M 期限结构</h4>' +
-    '<span class="series-code">30D / 3M</span>' +
+    '<div class="card-head-badges">' + renderProvenanceBadge(r3m) + '<span class="series-code">30D / 3M</span></div>' +
     '</div>' +
     '<div class="metric-primary-row">' +
     '<span class="metric-value-lg tabular">' + renderSeriesValue(r3m, { decimals: 3 }) + '</span>' +
@@ -184,7 +190,7 @@ export function renderDeskView(root) {
     '<article class="broadsheet-col">' +
     '<div class="broadsheet-col-head">' +
     '<h4 class="broadsheet-col-title">VIX9D / VIX 短期事件溢价</h4>' +
-    '<span class="series-code">9D / 30D</span>' +
+    '<div class="card-head-badges">' + renderProvenanceBadge(r9d) + '<span class="series-code">9D / 30D</span></div>' +
     '</div>' +
     '<div class="metric-primary-row">' +
     '<span class="metric-value-lg tabular">' + renderSeriesValue(r9d, { decimals: 3 }) + '</span>' +
@@ -202,7 +208,7 @@ export function renderDeskView(root) {
     '<article class="broadsheet-col">' +
     '<div class="broadsheet-col-head">' +
     '<h4 class="broadsheet-col-title">VVIX / SKEW 尾险温度</h4>' +
-    '<span class="series-code">CBOE TAIL</span>' +
+    '<div class="card-head-badges">' + renderProvenanceBadge(vvix) + '<span class="series-code">CBOE TAIL</span></div>' +
     '</div>' +
     '<div class="metric-primary-row">' +
     '<span class="metric-value-lg tabular">' + renderSeriesValue(vvix) + '</span>' +
@@ -220,7 +226,7 @@ export function renderDeskView(root) {
     '<article class="broadsheet-col">' +
     '<div class="broadsheet-col-head">' +
     '<h4 class="broadsheet-col-title">MOVE 美债波动率</h4>' +
-    '<span class="series-code">BOND VOL</span>' +
+    '<div class="card-head-badges">' + renderProvenanceBadge(move) + '<span class="series-code">BOND VOL</span></div>' +
     '</div>' +
     '<div class="metric-primary-row">' +
     '<span class="metric-value-lg tabular">' + renderSeriesValue(move) + '</span>' +
@@ -277,6 +283,7 @@ export function renderDeskView(root) {
     '<div class="chart-host" id="chart-desk-vol-right"></div>' +
     '</div>' +
     '</div>' +
+    renderSpyVolConeSheetHTML(volCone) +
     '</section>' +
 
     // SECTION 2: CFTC COT Institutional Futures Positioning
@@ -332,22 +339,34 @@ export function renderDeskView(root) {
     '<div class="chart-host" id="chart-desk-cu-au"></div>' +
     C.renderPercentileBarHTML(cuAu && cuAu.latest ? cuAu.latest.percentile_5y : null, cuAu && cuAu.latest ? cuAu.latest.percentile_3y : null, inferSeriesTone(cuAu)) +
     '</div>' +
-    // Panel 4: Credit Stratification (IG OAS vs HY OAS) & USD/JPY Carry
+    // Panel 4: Credit Stratification (IG OAS vs HY OAS), CFTC 5Y CDX & USD/JPY Carry
     '<div class="data-sheet">' +
     '<div class="sheet-header">' +
     '<div class="sheet-title-group">' +
-    '<h4 class="sheet-title" id="desk-credit-title">' + (state.deskCreditTab === 'oas' ? '信用利差分层（IG OAS vs HY OAS）' : '美日套息汇率（USD / JPY）') + '</h4>' +
-    '<p class="sheet-subtitle tabular">' + (state.deskCreditTab === 'oas' ? '投资级 vs 高收益级风险定价分层' : '联动 CFTC 6J 日元期货头寸监测套息平仓') + '</p>' +
+    '<h4 class="sheet-title" id="desk-credit-title">' + getDeskCreditTitle() + '</h4>' +
+    '<p class="sheet-subtitle tabular" id="desk-credit-sub">' + getDeskCreditSub() + '</p>' +
     '</div>' +
+    '<div class="card-head-badges">' +
+    renderProvenanceBadge(state.deskCreditTab === 'usdjpy' ? dexjpus : state.deskCreditTab === 'cdx' ? cdxCredit : igOas) +
     '<div class="segmented-control" id="desk-credit-ctrl">' +
     '<button type="button" class="seg-btn' + (state.deskCreditTab === 'oas' ? ' is-active' : '') + '" data-desk-credit="oas">IG vs HY OAS</button>' +
+    (hasCdx ? '<button type="button" class="seg-btn' + (state.deskCreditTab === 'cdx' ? ' is-active' : '') + '" data-desk-credit="cdx">CFTC 5Y CDX</button>' : '') +
     '<button type="button" class="seg-btn' + (state.deskCreditTab === 'usdjpy' ? ' is-active' : '') + '" data-desk-credit="usdjpy">USD / JPY</button>' +
     '</div>' +
     '</div>' +
-    readingGuideHTML('高收益债利差（HY OAS）率先反映低评级企业违约风险，投资级利差（IG OAS）走阔则标志系统性信用收紧；切换 USD/JPY 可对照上方 6J 日元期货空头拥挤度。') +
+    '</div>' +
+    readingGuideHTML('高收益债利差（HY OAS）率先反映低评级企业违约风险，投资级利差（IG OAS）走阔标志系统性信用收紧；切换 CFTC 5Y CDX 可核验 DTCC 互换仓库主力掉期真实成交（IG bp / HY pts），切换 USD/JPY 可对照上方 6J 日元期货空头拥挤度。') +
     '<div class="kpi-ribbon">' +
     kpiRibbonItem('高收益 HY OAS', renderSeriesValue(hyOas), formatSeriesDelta(hyOas), inferSeriesTone(hyOas)) +
     kpiRibbonItem('投资级 IG OAS', renderSeriesValue(igOas), isSeriesAvailable(igOas) ? formatSeriesDelta(igOas) : '待 FRED Key', inferSeriesTone(igOas)) +
+    (hasCdx
+      ? kpiRibbonItem(
+          '5Y CDX IG / HY',
+          escapeHtml((cdxIg && isNum(cdxIg.value) ? cdxIg.value.toFixed(1) + 'bp' : 'N/A') + ' · ' + (cdxHy && isNum(cdxHy.value) ? cdxHy.value.toFixed(2) : 'N/A')),
+          'DTCC SDR ' + escapeHtml((cdxCredit && cdxCredit.as_of_date) ? cdxCredit.as_of_date.slice(5) : ''),
+          'anchor'
+        )
+      : '') +
     kpiRibbonItem('USD / JPY 汇率', renderSeriesValue(dexjpus), isSeriesAvailable(dexjpus) ? formatSeriesDelta(dexjpus) : '待 FRED Key', 'anchor') +
     '</div>' +
     '<div class="chart-host" id="chart-desk-credit-fx"></div>' +
@@ -421,6 +440,78 @@ function renderDeskCotCardHTML(cot) {
   );
 }
 
+function getDeskCreditTitle() {
+  if (state.deskCreditTab === 'usdjpy') return '美日套息汇率（USD / JPY）';
+  if (state.deskCreditTab === 'cdx') return 'CFTC 5Y CDX 信用指数掉期（IG bp / HY pts）';
+  return '信用利差分层（IG OAS vs HY OAS）';
+}
+
+function getDeskCreditSub() {
+  if (state.deskCreditTab === 'usdjpy') return '联动 CFTC 6J 日元期货头寸监测套息平仓';
+  if (state.deskCreditTab === 'cdx') return 'DTCC 互换数据仓库（SDR）5Y 主力合约新成交加权均价';
+  return '投资级 vs 高收益级风险定价分层';
+}
+
+function renderSpyVolConeSheetHTML(volCone) {
+  const wins = volCone && Array.isArray(volCone.windows) ? volCone.windows : [];
+  const w20 = wins.find((w) => w.window === '20D');
+  const vrp20 = w20 && isNum(w20.iv_minus_rv) ? toNum(w20.iv_minus_rv) : null;
+  const coneStamp = vrp20 === null
+    ? '<span class="status-stamp is-neutral">VRP 待同步</span>'
+    : vrp20 >= 2.0
+      ? '<span class="status-stamp is-hot tabular">20D VRP ' + escapeHtml(formatSignedDelta(vrp20, ' pts', 2)) + ' · IV 相对 RV 偏贵</span>'
+      : vrp20 <= -2.0
+        ? '<span class="status-stamp is-cool tabular">20D VRP ' + escapeHtml(formatSignedDelta(vrp20, ' pts', 2)) + ' · IV 相对 RV 偏便宜</span>'
+        : '<span class="status-stamp is-anchor tabular">20D VRP ' + escapeHtml(formatSignedDelta(vrp20, ' pts', 2)) + ' · 隐含与实现接近</span>';
+
+  const boxesHtml = wins.map((w) => {
+    const hasVrp = isNum(w.iv_minus_rv);
+    const vrpVal = hasVrp ? toNum(w.iv_minus_rv) : null;
+    const pillCls = !hasVrp ? 'is-neutral' : (vrpVal >= 0 ? 'is-rich' : 'is-cheap');
+    const pillTxt = !hasVrp
+      ? '无 6M 官方 IV 对照'
+      : 'VRP ' + formatSignedDelta(vrpVal, ' pts', 2) + (vrpVal >= 0 ? ' 偏贵' : ' 偏便宜');
+    return (
+      '<div class="vrp-window-box">' +
+      '<div class="vrp-window-head">' +
+      '<span class="vrp-window-label tabular">' + escapeHtml(w.window) + ' 窗口</span>' +
+      '<span class="vrp-window-pct tabular">5Y ' + Math.round(toNum(w.current_rv_pct)) + '% 分位</span>' +
+      '</div>' +
+      '<div class="vrp-window-vals tabular">' +
+      '<span>RV <strong>' + toNum(w.current_rv).toFixed(2) + '</strong></span>' +
+      '<span>' + (isNum(w.iv) ? escapeHtml(w.iv_source || 'IV') + ' <strong class="tone-hot">' + toNum(w.iv).toFixed(2) + '</strong>' : '中位 ' + toNum(w.median).toFixed(1)) + '</span>' +
+      '</div>' +
+      '<span class="vrp-pill tabular ' + pillCls + '">' + escapeHtml(pillTxt) + '</span>' +
+      '</div>'
+    );
+  }).join('');
+
+  return (
+    '<div class="data-sheet vol-cone-sheet" id="card-desk-vol-cone">' +
+    '<div class="sheet-header">' +
+    '<div class="sheet-title-group">' +
+    '<h4 class="sheet-title">SPY 波动率锥（5Y RV 分位通道 vs 当前 IV 定位）</h4>' +
+    '<p class="sheet-subtitle tabular">截至 ' + escapeHtml((volCone && volCone.as_of_date) || 'N/A') + ' · 5 年滚动实现波动率（年化 √252）对照 CBOE VIX9D / VIX / VIX3M</p>' +
+    '</div>' +
+    '<div class="card-head-badges">' +
+    renderProvenanceBadge(volCone) +
+    coneStamp +
+    '</div>' +
+    '</div>' +
+    readingGuideHTML('灰带为 SPY 过去 5 年各期限实现波动率（RV）的 P25–P75 四分位通道，浅灰虚线为 5Y 极值包络，深藏青折线为当前实现波动 RV，砖红菱形为当前期权隐含波动 IV。VRP = IV − RV 为正代表期权偏贵（卖波占优），为负代表期权相对已实现波动偏便宜（买保划算）。') +
+    '<div class="vol-cone-legend">' +
+    '<span class="vol-cone-legend-item"><i class="vc-swatch-outer"></i>5Y Min–Max 包络</span>' +
+    '<span class="vol-cone-legend-item"><i class="vc-swatch-band"></i>5Y P25–P75 核心通道</span>' +
+    '<span class="vol-cone-legend-item"><i class="vc-swatch-line is-dashed"></i>5Y 中位数</span>' +
+    '<span class="vol-cone-legend-item"><i class="vc-swatch-line"></i>当前实现波动 RV (SPY)</span>' +
+    '<span class="vol-cone-legend-item"><i class="vc-swatch-diamond"></i>当前隐含波动 IV (VIX9D / VIX / VIX3M)</span>' +
+    '</div>' +
+    '<div class="chart-host" id="chart-desk-vol-cone"></div>' +
+    (boxesHtml ? '<div class="vol-cone-vrp-strip">' + boxesHtml + '</div>' : '') +
+    '</div>'
+  );
+}
+
 function renderCrossAssetRatioSheet(title, chartId, s, guide) {
   const tag = buildObjectiveTag(s);
   const dec = inferDecimals(s);
@@ -431,7 +522,10 @@ function renderCrossAssetRatioSheet(title, chartId, s, guide) {
     '<h4 class="sheet-title">' + escapeHtml(title) + '</h4>' +
     '<p class="sheet-subtitle tabular">最新：' + escapeHtml((s && s.latest && s.latest.date) || 'N/A') + ' · ' + escapeHtml((s && s.source_series) || '') + '</p>' +
     '</div>' +
+    '<div class="card-head-badges">' +
+    renderProvenanceBadge(s) +
     '<span class="status-stamp is-' + tag.tone + '">' + escapeHtml(tag.text) + '</span>' +
+    '</div>' +
     '</div>' +
     readingGuideHTML(guide) +
     '<div class="metric-primary-row">' +
@@ -512,12 +606,10 @@ function bindDeskInteractions(desk) {
       state.deskCreditTab = btn.dataset.deskCredit;
       creditCtrl.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('is-active', b === btn));
       const titleEl = document.getElementById('desk-credit-title');
-      if (titleEl) {
-        titleEl.textContent = state.deskCreditTab === 'oas'
-          ? '信用利差分层（IG OAS vs HY OAS）'
-          : '美日套息汇率（USD / JPY）';
-      }
-      drawDeskCreditFxChart();
+      if (titleEl) titleEl.textContent = getDeskCreditTitle();
+      const subEl = document.getElementById('desk-credit-sub');
+      if (subEl) subEl.textContent = getDeskCreditSub();
+      drawDeskCreditFxChart(desk);
     });
   }
 }
@@ -702,10 +794,50 @@ function drawDeskCuAuChart() {
   });
 }
 
-function drawDeskCreditFxChart() {
+function drawDeskCreditFxChart(desk) {
   const host = document.getElementById('chart-desk-credit-fx');
   if (!host) return;
-  if (state.deskCreditTab === 'usdjpy') {
+  const deskData = desk || state.data.desk || {};
+  if (state.deskCreditTab === 'cdx') {
+    const cdx = deskData.cdx_credit || {};
+    const ig = cdx.indices && cdx.indices.CDX_IG_5Y;
+    const hy = cdx.indices && cdx.indices.CDX_HY_5Y;
+    const series = [];
+    if (ig && Array.isArray(ig.history) && ig.history.length >= 2) {
+      series.push({
+        key: 'CDX_IG_5Y',
+        name: 'CDX.NA.IG 5Y 利差 (左轴 bp)',
+        data: ig.history,
+        color: C.COLORS.navy,
+        axis: 'left',
+        unit: 'bps',
+        decimals: 1
+      });
+    }
+    if (hy && Array.isArray(hy.history) && hy.history.length >= 2) {
+      series.push({
+        key: 'CDX_HY_5Y',
+        name: 'CDX.NA.HY 5Y 价格 (右轴 pts)',
+        data: hy.history,
+        color: C.COLORS.vermilion,
+        dash: '4 3',
+        axis: 'right',
+        unit: 'pts',
+        decimals: 2
+      });
+    }
+    C.renderLineChart(host, {
+      windowKey: 'MAX',
+      height: 215,
+      leftUnit: 'bps',
+      leftDecimals: 1,
+      rightUnit: 'pts',
+      rightDecimals: 1,
+      series,
+      emptyTitle: 'CFTC 5Y CDX 掉期数据暂不可用',
+      emptySub: '待 DTCC CFTC SDR 官方每日成交报告同步。'
+    });
+  } else if (state.deskCreditTab === 'usdjpy') {
     const fx = getSeries('desk', 'DEXJPUS');
     C.renderLineChart(host, {
       windowKey: state.timeWindow,
@@ -769,6 +901,13 @@ function drawDeskCharts(desk) {
     C.renderVolCurveChart(volCurveHost, {
       points: Array.isArray(desk.vol_curve_snapshot) ? desk.vol_curve_snapshot : [],
       height: 126
+    });
+  }
+  const volConeHost = document.getElementById('chart-desk-vol-cone');
+  if (volConeHost) {
+    C.renderVolConeChart(volConeHost, {
+      windows: desk.vol_cone && Array.isArray(desk.vol_cone.windows) ? desk.vol_cone.windows : [],
+      height: 255
     });
   }
   drawDeskVolLeftChart();

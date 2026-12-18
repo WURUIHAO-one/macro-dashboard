@@ -2291,6 +2291,499 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
     });
   }
 
+  // =========================================================================
+  // 11. SPY 5Y Realized Volatility Cone vs Current Implied Vol (v4.1)
+  // =========================================================================
+  function renderVolConeChart(container, config) {
+    const rawWins = Array.isArray(config.windows) ? config.windows : [];
+    const wins = rawWins.filter((w) => w && isNum(w.min) && isNum(w.max) && isNum(w.current_rv));
+    if (wins.length < 2) {
+      renderEmptyState(container, config.emptyTitle || 'SPY 波动率锥暂不可用', config.emptySub || '待 Yahoo SPY 5 年日频收盘与 CBOE 波动率序列同步。');
+      return;
+    }
+
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const w of wins) {
+      const vals = [w.min, w.p25, w.median, w.p75, w.max, w.current_rv, isNum(w.iv) ? w.iv : null].filter(isNum).map(toNum);
+      for (const v of vals) {
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+      }
+    }
+    const span = Math.max(8, hi - lo);
+    const domain = niceTicks(Math.max(0, lo - span * 0.08), hi + span * 0.12, 5);
+    const chartHeight = config.height || 265;
+
+    observeResponsive(container, (measuredW) => {
+      const width = Math.max(300, measuredW || 680);
+      const height = chartHeight;
+      const isNarrow = width < 440;
+      const padLeft = isNarrow ? 40 : 48;
+      const padRight = isNarrow ? 26 : 38;
+      const padTop = 26;
+      const padBottom = 34;
+      const plotW = Math.max(120, width - padLeft - padRight);
+      const plotH = Math.max(100, height - padTop - padBottom);
+
+      const xPos = (idx) => padLeft + (wins.length === 1 ? plotW / 2 : (idx / (wins.length - 1)) * plotW);
+      const yScale = (v) => padTop + plotH - ((v - domain.min) / (domain.max - domain.min || 1)) * plotH;
+
+      const svg = svgEl('svg', {
+        class: 'chart-svg vol-cone-svg',
+        viewBox: `0 0 ${width} ${height}`,
+        width,
+        height,
+        role: 'img',
+        'aria-label': config.ariaLabel || 'SPY 5年实现波动率锥与当前隐含波动率定位图'
+      });
+      guardSvgSelection(svg);
+
+      // Horizontal grid & Y ticks
+      for (const tick of domain.ticks) {
+        const y = yScale(tick);
+        if (y < padTop - 2 || y > padTop + plotH + 2) continue;
+        svg.appendChild(svgEl('line', {
+          x1: padLeft,
+          x2: padLeft + plotW,
+          y1: y,
+          y2: y,
+          stroke: COLORS.grid,
+          'stroke-width': 1
+        }));
+        svg.appendChild(svgEl('text', {
+          x: padLeft - 7,
+          y: y + 3.5,
+          'text-anchor': 'end',
+          fill: COLORS.muted,
+          'font-size': 11,
+          class: 'tabular'
+        }, tick.toFixed(0)));
+      }
+
+      const coords = wins.map((w, idx) => ({
+        ...w,
+        x: xPos(idx),
+        yMin: yScale(toNum(w.min)),
+        yP25: yScale(toNum(w.p25)),
+        yMed: yScale(toNum(w.median)),
+        yP75: yScale(toNum(w.p75)),
+        yMax: yScale(toNum(w.max)),
+        yRv: yScale(toNum(w.current_rv)),
+        yIv: isNum(w.iv) ? yScale(toNum(w.iv)) : null
+      }));
+
+      // 1) Outer Min-Max envelope band (very light paper gray)
+      const outerPath =
+        coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.yMax.toFixed(1)}`).join(' ') +
+        ' ' +
+        coords.slice().reverse().map((c) => `L ${c.x.toFixed(1)} ${c.yMin.toFixed(1)}`).join(' ') +
+        ' Z';
+      svg.appendChild(svgEl('path', {
+        d: outerPath,
+        fill: '#9C948A',
+        'fill-opacity': 0.09
+      }));
+      // Subtle top/bottom Min-Max outline
+      svg.appendChild(svgEl('path', {
+        d: coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.yMax.toFixed(1)}`).join(' '),
+        fill: 'none',
+        stroke: COLORS.rule,
+        'stroke-width': 1,
+        'stroke-dasharray': '2 3'
+      }));
+      svg.appendChild(svgEl('path', {
+        d: coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.yMin.toFixed(1)}`).join(' '),
+        fill: 'none',
+        stroke: COLORS.rule,
+        'stroke-width': 1,
+        'stroke-dasharray': '2 3'
+      }));
+
+      // 2) Core P25-P75 interquartile cone band (editorial gray)
+      const iqrPath =
+        coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.yP75.toFixed(1)}`).join(' ') +
+        ' ' +
+        coords.slice().reverse().map((c) => `L ${c.x.toFixed(1)} ${c.yP25.toFixed(1)}`).join(' ') +
+        ' Z';
+      svg.appendChild(svgEl('path', {
+        d: iqrPath,
+        fill: '#7E776E',
+        'fill-opacity': 0.2
+      }));
+      svg.appendChild(svgEl('path', {
+        d: coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.yP75.toFixed(1)}`).join(' '),
+        fill: 'none',
+        stroke: '#A49B90',
+        'stroke-width': 1.1
+      }));
+      svg.appendChild(svgEl('path', {
+        d: coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.yP25.toFixed(1)}`).join(' '),
+        fill: 'none',
+        stroke: '#A49B90',
+        'stroke-width': 1.1
+      }));
+
+      // 3) 5Y Median dashed line
+      svg.appendChild(svgEl('path', {
+        d: coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.yMed.toFixed(1)}`).join(' '),
+        fill: 'none',
+        stroke: COLORS.slate,
+        'stroke-width': 1.5,
+        'stroke-dasharray': '5 4'
+      }));
+
+      // 4) Vertical guides & X-axis labels
+      for (const c of coords) {
+        svg.appendChild(svgEl('line', {
+          x1: c.x,
+          x2: c.x,
+          y1: c.yMax,
+          y2: padTop + plotH,
+          stroke: COLORS.rule,
+          'stroke-width': 1,
+          'stroke-dasharray': '2 3',
+          opacity: 0.7
+        }));
+        svg.appendChild(svgEl('text', {
+          x: c.x,
+          y: height - 10,
+          'text-anchor': 'middle',
+          fill: COLORS.ink,
+          'font-size': 11.5,
+          'font-weight': 700,
+          class: 'tabular'
+        }, c.window));
+      }
+
+      // 5) Current Realized Vol (RV) solid navy polyline
+      svg.appendChild(svgEl('path', {
+        d: coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.yRv.toFixed(1)}`).join(' '),
+        fill: 'none',
+        stroke: COLORS.navy,
+        'stroke-width': 2.5,
+        'stroke-linejoin': 'round',
+        'stroke-linecap': 'round'
+      }));
+
+      // 6) Current Implied Vol (IV) dashed vermilion connector across tenors with IV
+      const ivCoords = coords.filter((c) => c.yIv !== null);
+      if (ivCoords.length >= 2) {
+        svg.appendChild(svgEl('path', {
+          d: ivCoords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.yIv.toFixed(1)}`).join(' '),
+          fill: 'none',
+          stroke: COLORS.vermilion,
+          'stroke-width': 2,
+          'stroke-dasharray': '4 3',
+          'stroke-linejoin': 'round'
+        }));
+      }
+
+      // 7) Nodes, labels & interactive hit targets
+      coords.forEach((c) => {
+        // RV node (Navy circle)
+        svg.appendChild(svgEl('circle', {
+          cx: c.x,
+          cy: c.yRv,
+          r: 4.8,
+          fill: COLORS.navy,
+          stroke: COLORS.surface,
+          'stroke-width': 2
+        }));
+
+        // Smart label placement to avoid RV/IV text collision
+        const ivExists = c.yIv !== null;
+        const rvAbove = !ivExists || c.yRv <= c.yIv;
+        svg.appendChild(svgEl('text', {
+          x: c.x,
+          y: rvAbove ? Math.max(13, c.yRv - 9) : Math.min(padTop + plotH - 4, c.yRv + 16),
+          'text-anchor': 'middle',
+          fill: COLORS.navy,
+          'font-size': 10.8,
+          'font-weight': 700,
+          class: 'tabular chart-threshold-label'
+        }, `RV ${toNum(c.current_rv).toFixed(1)}`));
+
+        if (ivExists) {
+          // IV node (Vermilion diamond / dot)
+          const r = 5.4;
+          svg.appendChild(svgEl('polygon', {
+            points: `${c.x},${c.yIv - r} ${c.x + r},${c.yIv} ${c.x},${c.yIv + r} ${c.x - r},${c.yIv}`,
+            fill: COLORS.vermilion,
+            stroke: COLORS.surface,
+            'stroke-width': 1.6
+          }));
+          const ivLabelY = rvAbove ? Math.min(padTop + plotH - 4, c.yIv + 16) : Math.max(13, c.yIv - 10);
+          svg.appendChild(svgEl('text', {
+            x: c.x,
+            y: ivLabelY,
+            'text-anchor': 'middle',
+            fill: COLORS.vermilion,
+            'font-size': 10.8,
+            'font-weight': 700,
+            class: 'tabular chart-threshold-label'
+          }, `IV ${toNum(c.iv).toFixed(1)}`));
+        }
+
+        // Interactive vertical strip hit target
+        const hitW = plotW / Math.max(1, coords.length);
+        const hit = svgEl('rect', {
+          x: Math.max(padLeft, c.x - hitW / 2),
+          y: padTop,
+          width: hitW,
+          height: plotH,
+          fill: 'transparent',
+          style: 'cursor:crosshair'
+        });
+        const onEnter = (ev) => {
+          const ptEv = getEventPoint(ev);
+          if (!ptEv) return;
+          const vrpStr = isNum(c.iv_minus_rv)
+            ? formatSignedDelta(c.iv_minus_rv, ' pts', 2) + (toNum(c.iv_minus_rv) >= 0 ? ' (IV偏贵)' : ' (IV偏便宜)')
+            : 'N/A';
+          const html =
+            '<div class="tt-date tabular"><span>SPY ' + escapeHtml(c.window) + ' 波动率锥</span><span>5Y 分位 ' + Math.round(toNum(c.current_rv_pct)) + '%</span></div>' +
+            '<div class="tt-row"><span class="tt-label"><span class="tt-dot" style="background:' + COLORS.navy + '"></span>当前实现波动 RV</span><span class="tt-val tabular">' + toNum(c.current_rv).toFixed(2) + '</span></div>' +
+            (isNum(c.iv)
+              ? '<div class="tt-row"><span class="tt-label"><span class="tt-dot" style="background:' + COLORS.vermilion + '"></span>当前隐含波动 (' + escapeHtml(c.iv_source || 'IV') + ')</span><span class="tt-val tabular">' + toNum(c.iv).toFixed(2) + '</span></div>'
+              : '') +
+            '<div class="tt-row"><span class="tt-label">5Y P25 / 中位 / P75</span><span class="tt-val tabular">' + toNum(c.p25).toFixed(1) + ' / ' + toNum(c.median).toFixed(1) + ' / ' + toNum(c.p75).toFixed(1) + '</span></div>' +
+            '<div class="tt-row"><span class="tt-label">5Y Min – Max</span><span class="tt-val tabular">' + toNum(c.min).toFixed(1) + ' – ' + toNum(c.max).toFixed(1) + '</span></div>' +
+            (isNum(c.iv_minus_rv)
+              ? '<div class="tt-threshold tabular">波动率风险溢价 (IV − RV)：' + escapeHtml(vrpStr) + '</div>'
+              : '');
+          setActiveHoverDismiss(hideTooltip);
+          showTooltip(ptEv.clientX, ptEv.clientY, html);
+        };
+        hit.addEventListener('mousemove', onEnter);
+        hit.addEventListener('mouseleave', hideTooltip);
+        hit.addEventListener('touchstart', onEnter, { passive: true });
+        hit.addEventListener('touchend', hideTooltip, { passive: true });
+        hit.addEventListener('touchcancel', hideTooltip, { passive: true });
+        hit.addEventListener('pointercancel', hideTooltip, { passive: true });
+        svg.appendChild(hit);
+      });
+
+      container.innerHTML = '';
+      container.appendChild(svg);
+    });
+  }
+
+  // =========================================================================
+  // 12. 5Y Seasonal Envelope Band Chart (EIA Weekly Crude / Gasoline Stocks)
+  // =========================================================================
+  function renderSeasonalBandChart(container, config) {
+    const raw = Array.isArray(config.data) ? config.data : [];
+    const pts = raw
+      .filter((p) => p && p.date && isNum(p.value))
+      .map((p) => ({
+        date: String(p.date),
+        week: p.week,
+        value: toNum(p.value),
+        min5: isNum(p.min_5y) ? toNum(p.min_5y) : null,
+        avg5: isNum(p.avg_5y) ? toNum(p.avg_5y) : null,
+        max5: isNum(p.max_5y) ? toNum(p.max_5y) : null
+      }));
+    if (pts.length < 4) {
+      renderEmptyState(container, config.emptyTitle || 'EIA 季节性库存暂不可用', config.emptySub || '待 EIA 官方周度库存直链同步。');
+      return;
+    }
+
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const p of pts) {
+      for (const v of [p.value, p.min5, p.avg5, p.max5]) {
+        if (v !== null) {
+          if (v < lo) lo = v;
+          if (v > hi) hi = v;
+        }
+      }
+    }
+    const span = Math.max(5, hi - lo);
+    const domain = niceTicks(lo - span * 0.08, hi + span * 0.08, 5);
+    const lineCol = config.color || COLORS.navy;
+    const unit = config.unit || 'M bbl';
+    const chartHeight = config.height || 230;
+
+    observeResponsive(container, (measuredW) => {
+      const width = Math.max(290, measuredW || 560);
+      const height = chartHeight;
+      const isNarrow = width < 420;
+      const padLeft = isNarrow ? 44 : 52;
+      const padRight = 14;
+      const padTop = 16;
+      const padBottom = 28;
+      const plotW = Math.max(100, width - padLeft - padRight);
+      const plotH = Math.max(80, height - padTop - padBottom);
+
+      const xPos = (idx) => padLeft + (pts.length === 1 ? plotW / 2 : (idx / (pts.length - 1)) * plotW);
+      const yScale = (v) => padTop + plotH - ((v - domain.min) / (domain.max - domain.min || 1)) * plotH;
+
+      const svg = svgEl('svg', {
+        class: 'chart-svg',
+        viewBox: `0 0 ${width} ${height}`,
+        width,
+        height,
+        role: 'img',
+        'aria-label': config.ariaLabel || 'EIA 5年季节性库存通道图'
+      });
+      guardSvgSelection(svg);
+
+      // Grid + Y ticks
+      for (const tick of domain.ticks) {
+        const y = yScale(tick);
+        if (y < padTop - 2 || y > padTop + plotH + 2) continue;
+        svg.appendChild(svgEl('line', {
+          x1: padLeft,
+          x2: padLeft + plotW,
+          y1: y,
+          y2: y,
+          stroke: COLORS.grid,
+          'stroke-width': 1
+        }));
+        svg.appendChild(svgEl('text', {
+          x: padLeft - 6,
+          y: y + 3.5,
+          'text-anchor': 'end',
+          fill: COLORS.muted,
+          'font-size': 10.5,
+          class: 'tabular'
+        }, Math.round(tick) + 'M'));
+      }
+
+      // 5Y Min-Max Shaded Band
+      const bandPts = pts.map((p, i) => ({ x: xPos(i), min5: p.min5, max5: p.max5 })).filter((p) => p.min5 !== null && p.max5 !== null);
+      if (bandPts.length >= 2) {
+        const bandD =
+          bandPts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${yScale(p.max5).toFixed(1)}`).join(' ') +
+          ' ' +
+          bandPts.slice().reverse().map((p) => `L ${p.x.toFixed(1)} ${yScale(p.min5).toFixed(1)}`).join(' ') +
+          ' Z';
+        svg.appendChild(svgEl('path', {
+          d: bandD,
+          fill: '#8E867C',
+          'fill-opacity': 0.18
+        }));
+      }
+
+      // 5Y Avg Dashed Line
+      const avgPts = pts.map((p, i) => ({ x: xPos(i), avg5: p.avg5 })).filter((p) => p.avg5 !== null);
+      if (avgPts.length >= 2) {
+        svg.appendChild(svgEl('path', {
+          d: avgPts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${yScale(p.avg5).toFixed(1)}`).join(' '),
+          fill: 'none',
+          stroke: COLORS.slate,
+          'stroke-width': 1.4,
+          'stroke-dasharray': '4 3'
+        }));
+      }
+
+      // Actual Inventory Solid Line
+      const actD = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${xPos(i).toFixed(1)} ${yScale(p.value).toFixed(1)}`).join(' ');
+      svg.appendChild(svgEl('path', {
+        d: actD,
+        fill: 'none',
+        stroke: lineCol,
+        'stroke-width': 2.2,
+        'stroke-linejoin': 'round',
+        'stroke-linecap': 'round'
+      }));
+      const lastIdx = pts.length - 1;
+      svg.appendChild(svgEl('circle', {
+        cx: xPos(lastIdx),
+        cy: yScale(pts[lastIdx].value),
+        r: 3.6,
+        fill: lineCol,
+        stroke: COLORS.surface,
+        'stroke-width': 1.6
+      }));
+
+      // X axis labels
+      const tickCount = isNarrow ? 4 : 5;
+      for (let ti = 0; ti < tickCount; ti++) {
+        const idx = Math.round((ti / (tickCount - 1)) * (pts.length - 1));
+        const x = xPos(idx);
+        svg.appendChild(svgEl('text', {
+          x,
+          y: height - 7,
+          'text-anchor': ti === 0 ? 'start' : ti === tickCount - 1 ? 'end' : 'middle',
+          fill: COLORS.muted,
+          'font-size': 10.5,
+          class: 'tabular'
+        }, pts[idx].date.slice(2, 7)));
+      }
+
+      // Hover crosshair + tooltip
+      const hoverLayer = svgEl('g', { style: 'display:none' });
+      const chLine = svgEl('line', {
+        x1: padLeft,
+        x2: padLeft,
+        y1: padTop,
+        y2: padTop + plotH,
+        stroke: COLORS.ink,
+        'stroke-width': 1,
+        'stroke-dasharray': '3 3',
+        opacity: 0.6
+      });
+      const chDot = svgEl('circle', { r: 4.5, fill: lineCol, stroke: COLORS.surface, 'stroke-width': 2 });
+      hoverLayer.appendChild(chLine);
+      hoverLayer.appendChild(chDot);
+      svg.appendChild(hoverLayer);
+
+      const overlay = svgEl('rect', {
+        x: padLeft,
+        y: padTop,
+        width: plotW,
+        height: plotH,
+        fill: 'transparent',
+        style: 'cursor:crosshair'
+      });
+      function onMove(ev) {
+        const ptEv = getEventPoint(ev);
+        if (!ptEv) return;
+        const rect = svg.getBoundingClientRect();
+        if (!rect.width) return;
+        const relX = ((ptEv.clientX - rect.left) / rect.width) * width;
+        const frac = Math.max(0, Math.min(1, (relX - padLeft) / plotW));
+        const idx = Math.round(frac * (pts.length - 1));
+        const p = pts[idx];
+        const cx = xPos(idx);
+        hoverLayer.style.display = '';
+        chLine.setAttribute('x1', cx);
+        chLine.setAttribute('x2', cx);
+        chDot.setAttribute('cx', cx);
+        chDot.setAttribute('cy', yScale(p.value));
+
+        const diffM = p.avg5 !== null ? p.value - p.avg5 : null;
+        const diffPct = (p.avg5 !== null && p.avg5 > 0) ? ((p.value / p.avg5 - 1) * 100) : null;
+        const html =
+          '<div class="tt-date tabular"><span>' + escapeHtml(p.date) + '</span><span>第 ' + escapeHtml(p.week) + ' 周</span></div>' +
+          '<div class="tt-row"><span class="tt-label"><span class="tt-dot" style="background:' + lineCol + '"></span>实际库存</span><span class="tt-val tabular">' + p.value.toFixed(2) + ' ' + escapeHtml(unit) + '</span></div>' +
+          (p.avg5 !== null ? '<div class="tt-row"><span class="tt-label">5Y 同期均值</span><span class="tt-val tabular">' + p.avg5.toFixed(2) + ' ' + escapeHtml(unit) + '</span></div>' : '') +
+          (p.min5 !== null && p.max5 !== null ? '<div class="tt-row"><span class="tt-label">5Y 同期区间</span><span class="tt-val tabular">' + p.min5.toFixed(1) + ' – ' + p.max5.toFixed(1) + 'M</span></div>' : '') +
+          (diffM !== null ? '<div class="tt-threshold tabular">偏离 5Y 均值：' + escapeHtml(formatSignedDelta(diffM, 'M', 2)) + ' (' + escapeHtml(formatSignedDelta(diffPct, '%', 2)) + ')</div>' : '');
+        setActiveHoverDismiss(onLeave);
+        showTooltip(ptEv.clientX, ptEv.clientY, html);
+      }
+      function onLeave() {
+        hoverLayer.style.display = 'none';
+        if (activeHoverDismiss === onLeave) activeHoverDismiss = null;
+        hideTooltip();
+      }
+      overlay.addEventListener('mousemove', onMove);
+      overlay.addEventListener('mouseleave', onLeave);
+      overlay.addEventListener('touchstart', onMove, { passive: true });
+      overlay.addEventListener('touchmove', onMove, { passive: true });
+      overlay.addEventListener('touchend', onLeave, { passive: true });
+      overlay.addEventListener('touchcancel', onLeave, { passive: true });
+      overlay.addEventListener('pointercancel', onLeave, { passive: true });
+      svg.appendChild(overlay);
+
+      container.innerHTML = '';
+      container.appendChild(svg);
+    });
+  }
+
   export {
     COLORS,
     BREAKDOWN_PALETTE,
@@ -2311,6 +2804,8 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
     renderMiniStanceSVG,
     renderInlineSparklineSVG,
     renderVolCurveChart,
+    renderVolConeChart,
+    renderSeasonalBandChart,
     hideTooltip
   };
 
@@ -2334,6 +2829,8 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
     renderMiniStanceSVG,
     renderInlineSparklineSVG,
     renderVolCurveChart,
+    renderVolConeChart,
+    renderSeasonalBandChart,
     hideTooltip
   };
 

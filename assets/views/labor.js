@@ -13,6 +13,7 @@ import {
   inferDecimals,
   formatSeriesDelta,
   buildObjectiveTag,
+  renderProvenanceBadge,
   readingGuideHTML
 } from '../core.js';
 
@@ -208,7 +209,10 @@ function renderLaborKpiCol(title, sub, s, extraS, extraLabel) {
 
   return (
     '<article class="broadsheet-col">' +
+    '<div class="broadsheet-col-head">' +
     '<h4 class="broadsheet-col-title">' + escapeHtml(title) + '</h4>' +
+    renderProvenanceBadge(s) +
+    '</div>' +
     '<div class="metric-label-sub">' + escapeHtml(sub) + '</div>' +
     '<div class="metric-primary-row">' +
     '<span class="metric-value-lg tabular">' + escapeHtml(valStr) + '</span>' +

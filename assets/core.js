@@ -67,11 +67,14 @@ export const SOURCE_DISPLAY_NAMES = {
   Fed_PRATES_IORB: '美联储 IORB 准备金利率',
   NYFed_ACM_TermPremia: '纽约联储 ACM 期限溢价',
   EIA_WTI_Crude: 'EIA WTI 原油现货',
+  EIA_Crude_Stocks: 'EIA 商业原油周度库存（不含 SPR）',
+  EIA_Gasoline_Stocks: 'EIA 汽油周度总库存',
   CBOE_VIX: 'CBOE VIX 波动率指数',
   CBOE_VolSurface: 'CBOE 波动率期限曲面',
   Yahoo_CrossAsset_MOVE: 'Yahoo 跨资产与 MOVE',
   Yahoo_ZQ_FedFundsFutures: 'CME 30天联邦基金期货 (ZQ*.CBT)',
   CFTC_COT_TFF: 'CFTC COT 机构期货持仓',
+  DTCC_CFTC_CDX: 'DTCC CFTC 5Y CDX 信用指数掉期',
   ChicagoFed_NFCI: '芝加哥联储 NFCI 金融条件',
   ClevelandFed_MedianCPI: '克利夫兰联储中位数 CPI',
   ClevelandFed_Nowcast: '克利夫兰联储通胀 Nowcast',
@@ -420,6 +423,44 @@ export function buildObjectiveTag(s) {
     return { text: `近 5 年 ${p}% 分位`, tone: p >= 80 ? 'hot' : p <= 20 ? 'cool' : 'anchor' };
   }
   return { text: s.latest.date ? `截至 ${s.latest.date}` : '已更新', tone: 'anchor' };
+}
+
+export function renderProvenanceBadge(seriesOrMeta) {
+  if (!seriesOrMeta || typeof seriesOrMeta !== 'object') return '';
+  const fresh = String(seriesOrMeta.freshness || '').toLowerCase();
+  // Normal fresh live series render NOTHING to keep broadsheet cards 100% clean
+  if (!fresh || fresh === 'live') return '';
+
+  const rawDate =
+    (seriesOrMeta.latest && seriesOrMeta.latest.date) ||
+    seriesOrMeta.as_of_date ||
+    seriesOrMeta.latest_date ||
+    seriesOrMeta.updated_date ||
+    '';
+  const mmdd = /^\d{4}-\d{2}-\d{2}/.test(String(rawDate)) ? String(rawDate).slice(5, 10) : '';
+  const note = String(seriesOrMeta.freshness_note || '');
+
+  let label = '';
+  let cls = 'is-cached';
+  if (fresh === 'fallback') {
+    label = 'Fallback';
+    cls = 'is-fallback';
+  } else if (fresh === 'cached') {
+    label = mmdd ? `Cached ${mmdd}` : 'Cached';
+    cls = 'is-cached';
+  } else if (fresh === 'stale') {
+    label = mmdd ? `Stale ${mmdd}` : 'Stale';
+    cls = 'is-stale';
+  } else {
+    return '';
+  }
+
+  const titleText = note || `${label}${rawDate ? ` (${rawDate})` : ''}`;
+  return (
+    '<span class="prov-badge ' + cls + '" data-freshness="' + escapeHtml(fresh) + '" title="' + escapeHtml(titleText) + '">' +
+    escapeHtml(label) +
+    '</span>'
+  );
 }
 
 export function readingGuideHTML(text) {
