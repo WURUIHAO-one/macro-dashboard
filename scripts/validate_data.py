@@ -441,6 +441,39 @@ class Validator:
             if key not in doc or not isinstance(doc[key], dict):
                 self.err(f"inflation.json: missing or invalid '{key}'")
 
+        def check_bd_histories(obj: Any, ctx: str) -> None:
+            if not isinstance(obj, dict):
+                return
+            for hk in ("history", "history_mom", "history_3m_ann"):
+                if hk in obj:
+                    self.validate_history_list(obj.get(hk), f"{ctx}.{hk}")
+
+        cpi_bd = doc.get("cpi_breakdown")
+        if isinstance(cpi_bd, dict) and isinstance(cpi_bd.get("tree"), dict):
+            def walk_cpi(node: Any, ctx: str) -> None:
+                if not isinstance(node, dict):
+                    return
+                check_bd_histories(node, ctx)
+                for idx, ch in enumerate(node.get("children", []) or []):
+                    cid = ch.get("id", idx) if isinstance(ch, dict) else idx
+                    walk_cpi(ch, f"{ctx}.children[{cid}]")
+            walk_cpi(cpi_bd["tree"], "inflation.json.cpi_breakdown.tree")
+
+        pce_bd = doc.get("pce_breakdown")
+        if isinstance(pce_bd, dict):
+            check_bd_histories(pce_bd.get("supercore"), "inflation.json.pce_breakdown.supercore")
+            for idx, it in enumerate(pce_bd.get("items", []) or []):
+                iid = it.get("id", idx) if isinstance(it, dict) else idx
+                check_bd_histories(it, f"inflation.json.pce_breakdown.items[{iid}]")
+
+        ppi_bd = doc.get("ppi_breakdown")
+        if isinstance(ppi_bd, dict):
+            check_bd_histories(ppi_bd.get("core_bls"), "inflation.json.ppi_breakdown.core_bls")
+            check_bd_histories(ppi_bd.get("core_wallstreet"), "inflation.json.ppi_breakdown.core_wallstreet")
+            for idx, it in enumerate(ppi_bd.get("items", []) or []):
+                iid = it.get("id", idx) if isinstance(it, dict) else idx
+                check_bd_histories(it, f"inflation.json.ppi_breakdown.items[{iid}]")
+
     def _validate_labor(self, doc: Any) -> None:
         if not isinstance(doc, dict):
             return

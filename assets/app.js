@@ -32,6 +32,12 @@
     inflationMetric: 'yoy', // 'yoy' | 'mom' | 'ann_3m'
     inflationHidden: new Set(),
     breakdownTab: 'cpi', // 'cpi' | 'pce' | 'ppi'
+    breakdownSelected: {
+      cpi: null,
+      pce: null,
+      ppi: null
+    },
+    breakdownNotice: '',
     expandedNodes: new Set(),
     laborChartTab: 'nfp', // 'nfp' | 'unrate' | 'ahe'
     calTier: 'all', // 'all' | '1' | '2'
@@ -2243,10 +2249,10 @@
       '</div>' +
       '</section>' +
 
-      // Hierarchical Breakdown Table (CPI / PCE / PPI)
-      '<section class="editorial-section">' +
+      // Hierarchical Breakdown Table + Interactive Comparison Chart (CPI / PCE / PPI)
+      '<section class="editorial-section" id="section-inflation-breakdown">' +
       '<div class="section-bar">' +
-      '<h3 class="section-title">分项层级拆解表</h3>' +
+      '<h3 class="section-title">分项层级拆解与走势对比</h3>' +
       '<div class="section-controls">' +
       '<div class="segmented-control" id="bd-tab-ctrl">' +
       '<button type="button" class="seg-btn' + (state.breakdownTab === 'cpi' ? ' is-active' : '') + '" data-bd="cpi">CPI 分项</button>' +
@@ -2257,15 +2263,28 @@
       '</div>' +
       '</div>' +
       '<div class="data-sheet">' +
-      readingGuideHTML('点击带箭头的父级分项展开下属子项（如住房、核心商品与核心服务），数值严格按正负与热度规则自动着色，不预设任何硬编码缺值标记。') +
-      '<div id="inflation-breakdown-host">' +
-      renderBreakdownTreeHTML(inf[state.breakdownTab + '_breakdown'], state.breakdownTab) +
+      readingGuideHTML('默认勾选最具结构代表性的 4 条主线（高波动能源/汽油/二手车默认隐藏，以免压扁纵轴）；点击表格每行左侧色点或图例可自由叠加/移除曲线（最多 6 条），点击展开箭头查看下属细分项与曲线开关互不干扰。') +
+      '<div class="bd-chart-panel">' +
+      '<div class="bd-chart-toolbar">' +
+      '<div class="bd-chart-heading">' +
+      '<h4 class="bd-chart-title" id="bd-chart-title">分项走势对比</h4>' +
+      '<span class="bd-chart-count tabular" id="bd-chart-count">已选 0/6</span>' +
       '</div>' +
+      '<div class="bd-chart-actions">' +
+      '<span class="bd-chart-notice" id="bd-chart-notice" hidden></span>' +
+      '<button type="button" class="btn-outline btn-xs" id="btn-reset-bd-chart">重置默认</button>' +
+      '</div>' +
+      '</div>' +
+      '<div class="chart-legend bd-chart-legend" id="legend-inflation-breakdown"></div>' +
+      '<div class="chart-host bd-chart-host" id="chart-inflation-breakdown"></div>' +
+      '</div>' +
+      '<div id="inflation-breakdown-host"></div>' +
       '</div>' +
       '</section>';
 
     bindInflationInteractions(inf);
     drawInflationCharts(medCpi, trimPce);
+    updateInflationBreakdown(inf);
   }
 
   function renderStickyCardHTML(title, key, s, guide) {
@@ -2407,6 +2426,71 @@
     }
   }
 
+  const BREAKDOWN_MAX_SERIES = 6;
+  const BREAKDOWN_DEFAULTS = {
+    cpi: ['all_items', 'core_services', 'core_goods', 'food'],
+    pce: ['pce_supercore', 'pce_services', 'pce_goods', 'pce_housing'],
+    ppi: ['ppi_core_bls', 'ppi_goods', 'ppi_core_goods', 'ppi_services']
+  };
+  const BREAKDOWN_TAB_NAMES = {
+    cpi: 'CPI 分项',
+    pce: 'PCE 分项',
+    ppi: 'PPI 分项'
+  };
+
+  function pickBreakdownNodeHistory(node, mode) {
+    if (!node) return [];
+    if (mode === 'mom') return Array.isArray(node.history_mom) ? node.history_mom : [];
+    if (mode === 'ann_3m') return Array.isArray(node.history_3m_ann) ? node.history_3m_ann : [];
+    return Array.isArray(node.history) ? node.history : [];
+  }
+
+  function hasAnyBreakdownHistory(node) {
+    return Boolean(
+      node && (
+        (Array.isArray(node.history) && node.history.length >= 2) ||
+        (Array.isArray(node.history_mom) && node.history_mom.length >= 2) ||
+        (Array.isArray(node.history_3m_ann) && node.history_3m_ann.length >= 2)
+      )
+    );
+  }
+
+  function flattenBreakdownNodes(nodes) {
+    const out = [];
+    const walk = (n) => {
+      out.push(n);
+      if (Array.isArray(n.children)) n.children.forEach(walk);
+    };
+    (nodes || []).forEach(walk);
+    return out;
+  }
+
+  function getDefaultBreakdownSelection(tabKey, allNodes) {
+    const byId = new Map(allNodes.map((n) => [n.id, n]));
+    const preferred = (BREAKDOWN_DEFAULTS[tabKey] || []).filter((id) => hasAnyBreakdownHistory(byId.get(id)));
+    if (preferred.length > 0) return preferred.slice(0, BREAKDOWN_MAX_SERIES);
+    return allNodes.filter(hasAnyBreakdownHistory).slice(0, 4).map((n) => n.id);
+  }
+
+  function getBreakdownSelectedIds(tabKey, allNodes) {
+    const byId = new Map(allNodes.map((n) => [n.id, n]));
+    if (!Array.isArray(state.breakdownSelected[tabKey])) {
+      state.breakdownSelected[tabKey] = getDefaultBreakdownSelection(tabKey, allNodes);
+    } else {
+      state.breakdownSelected[tabKey] = state.breakdownSelected[tabKey].filter((id) => byId.has(id));
+    }
+    return state.breakdownSelected[tabKey];
+  }
+
+  function getBreakdownColorMap(selectedIds) {
+    const palette = C.BREAKDOWN_PALETTE || [C.COLORS.navy, C.COLORS.vermilion, C.COLORS.pine, C.COLORS.ochre];
+    const map = new Map();
+    selectedIds.forEach((id, idx) => {
+      map.set(id, palette[idx % palette.length]);
+    });
+    return map;
+  }
+
   function normalizeBreakdownTree(raw, tabKey) {
     if (!raw) return [];
     // Real schema: cpi_breakdown has { tree: { id, label, ..., children: [...] } }
@@ -2415,6 +2499,11 @@
       if (tabKey && rootNode.children.length > 0 && !state.expandedNodes.has('__init_' + tabKey)) {
         state.expandedNodes.add('__init_' + tabKey);
         state.expandedNodes.add(tabKey + ':' + rootNode.id);
+        // Also expand Core CPI by default so all 4 default structural lines are visible immediately
+        const coreChild = rootNode.children.find((ch) => ch.id === 'core');
+        if (coreChild && coreChild.children.length > 0) {
+          state.expandedNodes.add(tabKey + ':' + coreChild.id);
+        }
       }
       return [rootNode];
     }
@@ -2424,31 +2513,73 @@
     // Prepend BEA official supercore for PCE if present
     let flat = list.slice();
     if (raw.supercore && typeof raw.supercore === 'object' && !flat.some((x) => /supercore/i.test(String(x.label || '')))) {
-      flat.unshift({ ...raw.supercore, id: 'pce-supercore' });
+      flat.unshift({ ...raw.supercore, id: raw.supercore.id || 'pce_supercore' });
+    }
+    // Prepend BLS official Core PPI & Wall Street Core PPI for PPI if present
+    if (tabKey === 'ppi') {
+      if (raw.core_wallstreet && typeof raw.core_wallstreet === 'object' && !flat.some((x) => x.id === 'ppi_core_ws')) {
+        flat.unshift({
+          ...raw.core_wallstreet,
+          id: raw.core_wallstreet.id || 'ppi_core_ws',
+          label: '核心 PPI（华尔街：剔除食品/能源）',
+          series_id: raw.core_wallstreet.series_id || raw.core_wallstreet.series || 'WPUFD49104/WPSFD49104',
+          note: '华尔街传统口径，仅剔除食品与能源'
+        });
+      }
+      if (raw.core_bls && typeof raw.core_bls === 'object' && !flat.some((x) => x.id === 'ppi_core_bls')) {
+        flat.unshift({
+          ...raw.core_bls,
+          id: raw.core_bls.id || 'ppi_core_bls',
+          label: '核心 PPI（BLS：剔除食品/能源/贸易）',
+          series_id: raw.core_bls.series_id || raw.core_bls.series || 'WPUFD49116/WPSFD49116',
+          note: 'BLS 主口径，排除贸易服务利润波动'
+        });
+      }
     }
 
-    // Group flat items by `parent` if present (e.g., ppi_breakdown)
+    // Group flat items by `parent` if present (e.g., ppi_breakdown), attaching to existing real parent node
     const hasParents = flat.some((it) => it && it.parent);
     if (hasParents) {
-      const groups = new Map();
       const top = [];
+      const topByLabel = new Map();
+      const firstInit = Boolean(tabKey && !state.expandedNodes.has('__init_' + tabKey));
+
       flat.forEach((it, idx) => {
+        if (!it || it.parent) return;
         const node = normalizeTreeNode(it, 'n-' + idx);
-        if (it.parent) {
-          const pKey = String(it.parent);
-          if (!groups.has(pKey)) {
-            const pNode = { id: 'grp-' + groups.size, label: pKey, code: '', weight: null, mom: null, yoy: null, ann_3m: null, note: '', children: [] };
-            groups.set(pKey, pNode);
-            top.push(pNode);
-            if (tabKey && !state.expandedNodes.has('__init_' + tabKey)) {
-              state.expandedNodes.add(tabKey + ':' + pNode.id);
-            }
-          }
-          groups.get(pKey).children.push(node);
-        } else {
-          top.push(node);
+        top.push(node);
+        topByLabel.set(String(node.label), node);
+      });
+
+      flat.forEach((it, idx) => {
+        if (!it || !it.parent) return;
+        const node = normalizeTreeNode(it, 'n-' + idx);
+        const pKey = String(it.parent);
+        let parentNode = topByLabel.get(pKey);
+        if (!parentNode) {
+          parentNode = {
+            id: 'grp-' + topByLabel.size,
+            label: pKey,
+            code: '',
+            weight: null,
+            mom: null,
+            yoy: null,
+            ann3m: null,
+            note: '',
+            history: [],
+            history_mom: [],
+            history_3m_ann: [],
+            children: []
+          };
+          top.push(parentNode);
+          topByLabel.set(pKey, parentNode);
+        }
+        parentNode.children.push(node);
+        if (firstInit) {
+          state.expandedNodes.add(tabKey + ':' + parentNode.id);
         }
       });
+
       if (tabKey) state.expandedNodes.add('__init_' + tabKey);
       return top;
     }
@@ -2468,14 +2599,112 @@
     return {
       id,
       label: item.label || item.name || id,
-      code: item.series_id || item.seriesId || '',
+      code: item.series_id || item.seriesId || item.series || '',
       weight,
       mom,
       yoy,
       ann3m,
       note: item.note || '',
+      history: Array.isArray(item.history) ? item.history : [],
+      history_mom: Array.isArray(item.history_mom) ? item.history_mom : [],
+      history_3m_ann: Array.isArray(item.history_3m_ann) ? item.history_3m_ann : [],
       children
     };
+  }
+
+  function drawInflationBreakdownChart(inf) {
+    const tabKey = state.breakdownTab;
+    const raw = inf ? inf[tabKey + '_breakdown'] : null;
+    const nodes = normalizeBreakdownTree(raw, tabKey);
+    const allNodes = flattenBreakdownNodes(nodes);
+    const byId = new Map(allNodes.map((n) => [n.id, n]));
+    const selectedIds = getBreakdownSelectedIds(tabKey, allNodes);
+    const colorMap = getBreakdownColorMap(selectedIds);
+    const mode = state.inflationMetric;
+    const metricLabels = { yoy: 'YoY 同比', mom: 'MoM 环比', ann_3m: '3M 年化动量' };
+
+    const titleEl = document.getElementById('bd-chart-title');
+    if (titleEl) {
+      titleEl.textContent = (BREAKDOWN_TAB_NAMES[tabKey] || tabKey.toUpperCase()) + '走势对比 · ' + (metricLabels[mode] || 'YoY 同比');
+    }
+    const countEl = document.getElementById('bd-chart-count');
+    if (countEl) {
+      countEl.textContent = '已选 ' + selectedIds.length + '/' + BREAKDOWN_MAX_SERIES;
+    }
+    const noticeEl = document.getElementById('bd-chart-notice');
+    if (noticeEl) {
+      if (state.breakdownNotice) {
+        noticeEl.textContent = state.breakdownNotice;
+        noticeEl.hidden = false;
+      } else {
+        noticeEl.textContent = '';
+        noticeEl.hidden = true;
+      }
+    }
+
+    const series = selectedIds
+      .map((id) => {
+        const node = byId.get(id);
+        if (!node) return null;
+        const data = pickBreakdownNodeHistory(node, mode);
+        const latestPt = data.length > 0 ? data[data.length - 1] : null;
+        return {
+          key: node.id,
+          name: node.label,
+          data,
+          latestVal: latestPt ? latestPt.value : null,
+          color: colorMap.get(node.id) || C.COLORS.navy,
+          width: node.id === 'all_items' || node.id === 'pce_supercore' || node.id === 'ppi_core_bls' ? 2.4 : 2.0,
+          unit: '%',
+          decimals: mode === 'mom' ? 2 : 1
+        };
+      })
+      .filter(Boolean);
+
+    const legHost = document.getElementById('legend-inflation-breakdown');
+    if (legHost) {
+      if (series.length === 0) {
+        legHost.innerHTML = '<span class="metric-label-sub">当前未勾选对比分项，请点击下方表格行左侧色点叠加曲线，或点击「重置默认」。</span>';
+      } else {
+        legHost.innerHTML = series
+          .map((s) => {
+            const noData = s.data.length < 2;
+            const valStr = isNum(s.latestVal)
+              ? ((s.latestVal > 0 ? '+' : '') + s.latestVal.toFixed(s.decimals) + '%')
+              : 'N/A';
+            return (
+              '<button type="button" class="legend-toggle bd-legend-chip' + (noData ? ' is-hidden' : '') + '" data-bd-legend-remove="' + escapeHtml(s.key) + '" title="点击移出对比图">' +
+              '<span class="legend-swatch" style="background:' + s.color + '"></span>' +
+              '<span class="bd-legend-name">' + escapeHtml(s.name) + '</span>' +
+              '<span class="bd-legend-val tabular">' + escapeHtml(noData ? '暂无历史' : valStr) + '</span>' +
+              '<span class="bd-legend-x" aria-hidden="true">×</span>' +
+              '</button>'
+            );
+          })
+          .join('');
+      }
+    }
+
+    const chartHost = document.getElementById('chart-inflation-breakdown');
+    if (chartHost) {
+      const thresholds = mode === 'mom'
+        ? [{ value: 0.0, label: '0.0% 零轴', tone: 'neutral' }]
+        : [{ value: 2.0, label: '2.0% 联储通胀目标', tone: 'hot' }];
+      C.renderLineChart(chartHost, {
+        windowKey: state.timeWindow,
+        height: 268,
+        leftUnit: '%',
+        leftDecimals: mode === 'mom' ? 2 : 1,
+        includeZero: mode === 'mom',
+        thresholds,
+        series,
+        ariaLabel: (BREAKDOWN_TAB_NAMES[tabKey] || '通胀分项') + '走势对比折线图',
+        emptyTitle: selectedIds.length === 0 ? '未选择任何对比分项' : '所选分项当前口径暂无历史序列',
+        emptySub: selectedIds.length === 0
+          ? '请点击下方分项拆解表每行左侧色点勾选最多 6 条曲线，或点击右上角「重置默认」。'
+          : '部分细分项暂无官方连续历史序列，可勾选其他分项或点击「重置默认」。'
+      });
+    }
   }
 
   function renderBreakdownTreeHTML(raw, tabKey) {
@@ -2483,6 +2712,14 @@
     if (nodes.length === 0) {
       return '<div class="chart-empty"><div class="chart-empty-title">暂无 ' + escapeHtml(tabKey.toUpperCase()) + ' 分项拆解数据</div><div class="chart-empty-sub">合入 Schema v2 inflation.json 后自动渲染父子分项权重与涨跌热度。</div></div>';
     }
+
+    const allNodes = flattenBreakdownNodes(nodes);
+    const selectedIds = getBreakdownSelectedIds(tabKey, allNodes);
+    const colorMap = getBreakdownColorMap(selectedIds);
+    const mode = state.inflationMetric;
+    const sparkRef = mode === 'mom' ? 0.0 : 2.0;
+    const sparkDec = mode === 'mom' ? 2 : 1;
+    const sparkHeaderLabel = mode === 'mom' ? '近 18M (MoM)' : mode === 'ann_3m' ? '近 18M (3M年化)' : '近 18M (YoY)';
 
     const checkAny = (list, pred) => list.some((n) => pred(n) || checkAny(n.children || [], pred));
     const hasWeight = checkAny(nodes, (n) => n.weight !== null);
@@ -2492,25 +2729,83 @@
     function pushNode(node, depth) {
       const hasKids = node.children.length > 0;
       const expanded = state.expandedNodes.has(tabKey + ':' + node.id);
-      const rowCls = hasKids ? 'tree-row-parent' : (depth === 1 ? 'tree-row-child' : depth >= 2 ? 'tree-row-depth-2' : '');
+      const isSelected = colorMap.has(node.id);
+      const seriesColor = colorMap.get(node.id) || '';
+      const hasHist = pickBreakdownNodeHistory(node, mode).length >= 2;
+      const canToggle = hasAnyBreakdownHistory(node);
+
+      const depthCls = depth === 1 ? 'tree-row-child' : depth >= 2 ? 'tree-row-depth-2' : '';
+      const rowCls = [
+        hasKids ? 'tree-row-parent' : '',
+        depthCls,
+        isSelected ? 'is-charted' : ''
+      ].filter(Boolean).join(' ');
 
       const momCell = renderHeatCell(node.mom, '%', 0.3, 0.0);
       const yoyCell = renderHeatCell(node.yoy, '%', 3.0, 2.0);
       const ann3Cell = renderHeatCell(node.ann3m, '%', 3.0, 2.0);
 
+      const sparkData = pickBreakdownNodeHistory(node, mode);
+      const sparkDefaultColor =
+        mode === 'mom'
+          ? (isNum(node.mom) && node.mom >= 0.3 ? C.COLORS.vermilion : isNum(node.mom) && node.mom <= 0 ? C.COLORS.pine : C.COLORS.ink2)
+          : (isNum(mode === 'ann_3m' ? node.ann3m : node.yoy) && toNum(mode === 'ann_3m' ? node.ann3m : node.yoy) >= 3.0
+              ? C.COLORS.vermilion
+              : isNum(mode === 'ann_3m' ? node.ann3m : node.yoy) && toNum(mode === 'ann_3m' ? node.ann3m : node.yoy) <= 2.0
+                ? C.COLORS.pine
+                : C.COLORS.ink2);
+      const sparkHtml = C.renderInlineSparklineSVG(sparkData, {
+        months: 18,
+        color: isSelected ? seriesColor : sparkDefaultColor,
+        refValue: sparkRef,
+        unit: '%',
+        decimals: sparkDec,
+        selected: isSelected,
+        label: node.label
+      });
+
+      const dotStyle = isSelected ? ' style="--series-color:' + seriesColor + '"' : '';
+      const dotTitle = !canToggle
+        ? '该分项暂无官方历史序列'
+        : isSelected
+          ? '已叠加到折线图，点击移除'
+          : '点击叠加到上方折线图对比';
+
+      const toggleDotBtn =
+        '<button type="button" class="bd-series-toggle' +
+        (isSelected ? ' is-selected' : '') +
+        (!canToggle ? ' is-disabled' : '') +
+        '" data-bd-series-toggle="' + escapeHtml(node.id) + '"' +
+        dotStyle +
+        ' aria-pressed="' + (isSelected ? 'true' : 'false') + '"' +
+        ' title="' + escapeHtml(dotTitle) + '"' +
+        (!canToggle ? ' disabled' : '') + '>' +
+        '<span class="bd-series-dot"></span>' +
+        '</button>';
+
+      const labelPart = hasKids
+        ? '<button type="button" class="tree-toggle-btn" data-tree-id="' + escapeHtml(tabKey + ':' + node.id) + '" aria-expanded="' + (expanded ? 'true' : 'false') + '">' +
+          ICONS.caret + '<span>' + escapeHtml(node.label) + '</span></button>'
+        : (canToggle
+            ? '<button type="button" class="bd-leaf-label-btn" data-bd-series-toggle="' + escapeHtml(node.id) + '" title="' + escapeHtml(dotTitle) + '">' + escapeHtml(node.label) + '</button>'
+            : '<span class="bd-leaf-label-plain">' + escapeHtml(node.label) + '</span>');
+
       rows.push(
-        '<tr class="' + rowCls + '">' +
+        '<tr class="' + rowCls + '"' + (isSelected ? ' style="--row-accent:' + seriesColor + '"' : '') + '>' +
         '<td>' +
-        (hasKids
-          ? '<button type="button" class="tree-toggle-btn" data-tree-id="' + escapeHtml(tabKey + ':' + node.id) + '" aria-expanded="' + (expanded ? 'true' : 'false') + '">' +
-            ICONS.caret + '<span>' + escapeHtml(node.label) + '</span></button>'
-          : '<span class="tree-leaf-dot"></span><span>' + escapeHtml(node.label) + '</span>') +
-        (node.code ? '<span class="series-code">' + escapeHtml(node.code) + '</span>' : '') +
+        '<div class="bd-name-cell">' +
+        toggleDotBtn +
+        '<div class="bd-name-main">' +
+        labelPart +
+        (node.code ? '<span class="series-code">' + escapeHtml(node.code) + (!hasHist ? ' · 暂无历史' : '') + '</span>' : '') +
+        '</div>' +
+        '</div>' +
         '</td>' +
         (hasWeight ? '<td class="is-num tabular">' + (node.weight !== null ? node.weight.toFixed(1) + '%' : '—') + '</td>' : '') +
-        '<td class="is-num tabular">' + momCell + '</td>' +
-        '<td class="is-num tabular">' + yoyCell + '</td>' +
-        (hasAnn3m ? '<td class="is-num tabular">' + ann3Cell + '</td>' : '') +
+        '<td class="is-num tabular' + (mode === 'mom' ? ' is-active-metric' : '') + '">' + momCell + '</td>' +
+        '<td class="is-num tabular' + (mode === 'yoy' ? ' is-active-metric' : '') + '">' + yoyCell + '</td>' +
+        (hasAnn3m ? '<td class="is-num tabular' + (mode === 'ann_3m' ? ' is-active-metric' : '') + '">' + ann3Cell + '</td>' : '') +
+        '<td class="bd-spark-cell">' + sparkHtml + '</td>' +
         '<td class="metric-label-sub">' + escapeHtml(node.note || '—') + '</td>' +
         '</tr>'
       );
@@ -2527,19 +2822,77 @@
     return (
       (metaPeriod ? '<div class="metric-label-sub tabular" style="margin-bottom:8px">' + escapeHtml(metaPeriod) + '</div>' : '') +
       '<div class="table-scroll">' +
-      '<table class="ledger-table">' +
+      '<table class="ledger-table bd-ledger-table">' +
       '<thead><tr>' +
-      '<th>分项名称</th>' +
+      '<th>分项名称 <span class="th-hint">（点色点叠加曲线）</span></th>' +
       (hasWeight ? '<th class="is-num">权重</th>' : '') +
-      '<th class="is-num">环比 MoM</th>' +
-      '<th class="is-num">同比 YoY</th>' +
-      (hasAnn3m ? '<th class="is-num">3M 年化</th>' : '') +
+      '<th class="is-num' + (mode === 'mom' ? ' is-active-metric' : '') + '">环比 MoM</th>' +
+      '<th class="is-num' + (mode === 'yoy' ? ' is-active-metric' : '') + '">同比 YoY</th>' +
+      (hasAnn3m ? '<th class="is-num' + (mode === 'ann_3m' ? ' is-active-metric' : '') + '">3M 年化</th>' : '') +
+      '<th class="bd-spark-th">' + escapeHtml(sparkHeaderLabel) + '</th>' +
       '<th>结构说明</th>' +
       '</tr></thead>' +
       '<tbody>' + rows.join('') + '</tbody>' +
       '</table>' +
       '</div>'
     );
+  }
+
+  function syncExpandAllButton(inf) {
+    const expandAllBtn = document.getElementById('btn-expand-all-bd');
+    if (!expandAllBtn) return;
+    const tabKey = state.breakdownTab;
+    const nodes = normalizeBreakdownTree(inf ? inf[tabKey + '_breakdown'] : null, tabKey);
+    const parentIds = [];
+    const walk = (n) => {
+      if (n.children.length > 0) {
+        parentIds.push(tabKey + ':' + n.id);
+        n.children.forEach(walk);
+      }
+    };
+    nodes.forEach(walk);
+    if (parentIds.length === 0) {
+      expandAllBtn.hidden = true;
+      return;
+    }
+    expandAllBtn.hidden = false;
+    const allOpen = parentIds.every((id) => state.expandedNodes.has(id));
+    expandAllBtn.textContent = allOpen ? '收起全部层级' : '展开全部层级';
+  }
+
+  function updateInflationBreakdown(inf) {
+    const bdHost = document.getElementById('inflation-breakdown-host');
+    if (bdHost) {
+      bdHost.innerHTML = renderBreakdownTreeHTML(inf[state.breakdownTab + '_breakdown'], state.breakdownTab);
+    }
+    drawInflationBreakdownChart(inf);
+    syncExpandAllButton(inf);
+  }
+
+  function toggleBreakdownSeries(inf, nodeId) {
+    const tabKey = state.breakdownTab;
+    const nodes = normalizeBreakdownTree(inf[tabKey + '_breakdown'], tabKey);
+    const allNodes = flattenBreakdownNodes(nodes);
+    const target = allNodes.find((n) => n.id === nodeId);
+    if (!target || !hasAnyBreakdownHistory(target)) return;
+
+    const current = getBreakdownSelectedIds(tabKey, allNodes).slice();
+    const idx = current.indexOf(nodeId);
+    if (idx >= 0) {
+      current.splice(idx, 1);
+      state.breakdownSelected[tabKey] = current;
+      state.breakdownNotice = '';
+    } else {
+      if (current.length >= BREAKDOWN_MAX_SERIES) {
+        state.breakdownNotice = '最多同时对比 ' + BREAKDOWN_MAX_SERIES + ' 条曲线，请先取消勾选任意一项再叠加';
+        drawInflationBreakdownChart(inf);
+        return;
+      }
+      current.push(nodeId);
+      state.breakdownSelected[tabKey] = current;
+      state.breakdownNotice = '';
+    }
+    updateInflationBreakdown(inf);
   }
 
   function renderHeatCell(val, unit, hotTh, coolTh) {
@@ -2557,8 +2910,10 @@
         const btn = e.target.closest('[data-inf-metric]');
         if (!btn) return;
         state.inflationMetric = btn.dataset.infMetric;
+        state.breakdownNotice = '';
         metricCtrl.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('is-active', b === btn));
         drawInflationCharts(getSeries('inflation', 'MEDIAN_CPI'), getSeries('inflation', 'TRIMMED_PCE'));
+        updateInflationBreakdown(inf);
       });
     }
 
@@ -2569,17 +2924,46 @@
         const btn = e.target.closest('[data-bd]');
         if (!btn) return;
         state.breakdownTab = btn.dataset.bd;
+        state.breakdownNotice = '';
         bdCtrl.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('is-active', b === btn));
-        bdHost.innerHTML = renderBreakdownTreeHTML(inf[state.breakdownTab + '_breakdown'], state.breakdownTab);
+        updateInflationBreakdown(inf);
       });
 
       bdHost.addEventListener('click', (e) => {
-        const btn = e.target.closest('[data-tree-id]');
-        if (!btn) return;
-        const tid = btn.dataset.treeId;
+        const seriesBtn = e.target.closest('[data-bd-series-toggle]');
+        if (seriesBtn && !seriesBtn.disabled) {
+          e.stopPropagation();
+          toggleBreakdownSeries(inf, seriesBtn.dataset.bdSeriesToggle);
+          return;
+        }
+        const treeBtn = e.target.closest('[data-tree-id]');
+        if (!treeBtn) return;
+        const tid = treeBtn.dataset.treeId;
         if (state.expandedNodes.has(tid)) state.expandedNodes.delete(tid);
         else state.expandedNodes.add(tid);
         bdHost.innerHTML = renderBreakdownTreeHTML(inf[state.breakdownTab + '_breakdown'], state.breakdownTab);
+        syncExpandAllButton(inf);
+      });
+    }
+
+    const bdLegHost = document.getElementById('legend-inflation-breakdown');
+    if (bdLegHost) {
+      bdLegHost.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-bd-legend-remove]');
+        if (!btn) return;
+        toggleBreakdownSeries(inf, btn.dataset.bdLegendRemove);
+      });
+    }
+
+    const resetBtn = document.getElementById('btn-reset-bd-chart');
+    if (resetBtn) {
+      resetBtn.addEventListener('click', () => {
+        const tabKey = state.breakdownTab;
+        const nodes = normalizeBreakdownTree(inf[tabKey + '_breakdown'], tabKey);
+        const allNodes = flattenBreakdownNodes(nodes);
+        state.breakdownSelected[tabKey] = getDefaultBreakdownSelection(tabKey, allNodes);
+        state.breakdownNotice = '';
+        updateInflationBreakdown(inf);
       });
     }
 
@@ -2598,12 +2982,11 @@
         const allOpen = parentIds.length > 0 && parentIds.every((id) => state.expandedNodes.has(id));
         if (allOpen) {
           parentIds.forEach((id) => state.expandedNodes.delete(id));
-          expandAllBtn.textContent = '展开全部层级';
         } else {
           parentIds.forEach((id) => state.expandedNodes.add(id));
-          expandAllBtn.textContent = '收起全部层级';
         }
         bdHost.innerHTML = renderBreakdownTreeHTML(inf[state.breakdownTab + '_breakdown'], state.breakdownTab);
+        syncExpandAllButton(inf);
       });
     }
   }

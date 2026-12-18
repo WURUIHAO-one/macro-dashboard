@@ -876,8 +876,18 @@ def fetch_dallas_trimmed_pce(start_date: str) -> dict[str, list[tuple[str, float
 
 
 def fetch_bea_nipa(min_year: int) -> dict[str, dict[str, float]]:
-    """Fetch BEA FlatFiles.zip (nipadataM.txt + nipadataQ.txt) for PCE / Core PCE / Supercore / Real GDP."""
-    targets_m = {"DPCERG", "DPCCRG", "IA001260"}
+    """Fetch BEA FlatFiles.zip (nipadataM.txt + nipadataQ.txt) for PCE / Core PCE / Supercore / PCE Breakdown / Real GDP."""
+    targets_m = {
+        "DPCERG",    # Headline PCE
+        "DPCCRG",    # Core PCE (ex food & energy)
+        "IA001260",  # PCE Services ex energy & housing (Supercore)
+        "DGDSRG",    # PCE Goods
+        "DSERRG",    # PCE Services
+        "DFXARG",    # PCE Food & beverages off-premises
+        "DNRGRG",    # PCE Energy goods & services
+        "DHSGRG",    # PCE Housing
+        "DPCXRG",    # Market-based core PCE (ex food & energy)
+    }
     targets_q = {"A191RL"}
     result: dict[str, dict[str, float]] = {k: {} for k in targets_m | targets_q}
 
@@ -2536,10 +2546,7 @@ def main() -> int:
         f_nfci = pool.submit(fetch_chicago_fed_nfci, HISTORY_CUTOFF_5Y)
         f_med_cpi = pool.submit(fetch_cleveland_median_cpi, HISTORY_CUTOFF_5Y)
         f_trim_pce = pool.submit(fetch_dallas_trimmed_pce, HISTORY_CUTOFF_5Y)
-        need_bea_zip = not (
-            fred_data.get("PCEPI") and fred_data.get("PCEPILFE") and fred_data.get("A191RL1Q225SBEA")
-        )
-        f_bea = pool.submit(fetch_bea_nipa, TODAY_UTC.year - 7) if need_bea_zip else None
+        f_bea = pool.submit(fetch_bea_nipa, TODAY_UTC.year - 7)
         f_h41 = pool.submit(fetch_fed_h41_full, HISTORY_CUTOFF_5Y)
         f_rss = pool.submit(fetch_fed_rss_releases, 12)
         f_speakers = pool.submit(fetch_fed_speakers, 18)
@@ -3464,6 +3471,9 @@ def main() -> int:
         b.get("seriesId"): b.get("note", "") for b in legacy_cpi.get("breakdown", []) if b.get("seriesId")
     }
 
+    def round_hist(pts: list[dict[str, Any]], digits: int = 2) -> list[dict[str, Any]]:
+        return [{"date": p["date"], "value": round(p["value"], digits)} for p in pts]
+
     def cpi_node(
         node_id: str,
         label: str,
@@ -3475,7 +3485,7 @@ def main() -> int:
         rates = monthly_index_to_rates(
             bls_to_ym_map(bls_raw.get(sa_code, {})),
             bls_to_ym_map(bls_raw.get(nsa_code, {})),
-            HISTORY_CUTOFF_3Y,
+            HISTORY_CUTOFF_5Y,
         )
         yoy_v = rnum(rates["history_yoy"][-1]["value"], 1) if rates["history_yoy"] else None
         mom_v = rnum(rates["history_mom"][-1]["value"], 1) if rates["history_mom"] else None
@@ -3491,6 +3501,9 @@ def main() -> int:
             "yoy": yoy_v,
             "ann_3m": ann3_v,
             "note": legacy_cpi_notes.get(sa_code, ""),
+            "history": round_hist(rates["history_yoy"]),
+            "history_mom": round_hist(rates["history_mom"]),
+            "history_3m_ann": round_hist(rates["history_3m_ann"]),
             "children": children or [],
         }
 
@@ -3572,31 +3585,68 @@ def main() -> int:
     }
 
     leg_sc = legacy_pce.get("headline", {}).get("supercore", {})
+    legacy_pce_by_label = {
+        str(it.get("label", "")): it for it in legacy_pce.get("breakdown", []) if isinstance(it, dict)
+    }
+
+    def pce_item(item_id: str, label: str, bea_code: str, default_note: str = "") -> dict[str, Any]:
+        rates = monthly_index_to_rates(bea_monthly_to_ym(bea_code), None, HISTORY_CUTOFF_5Y)
+        leg = legacy_pce_by_label.get(label, {})
+        mom_v = rnum(rates["history_mom"][-1]["value"], 1) if rates["history_mom"] else leg.get("value")
+        yoy_v = rnum(rates["history_yoy"][-1]["value"], 1) if rates["history_yoy"] else leg.get("yoy")
+        ann3_v = rnum(rates["history_3m_ann"][-1]["value"], 1) if rates["history_3m_ann"] else None
+        return {
+            "id": item_id,
+            "label": label,
+            "series_id": bea_code,
+            "value": mom_v,
+            "mom": mom_v,
+            "unit": "%",
+            "yoy": yoy_v,
+            "ann_3m": ann3_v,
+            "note": leg.get("note", default_note),
+            "history": round_hist(rates["history_yoy"]),
+            "history_mom": round_hist(rates["history_mom"]),
+            "history_3m_ann": round_hist(rates["history_3m_ann"]),
+        }
+
     pce_breakdown = {
         "period": pce_latest_ym or legacy_pce.get("period"),
         "released_at": legacy_pce.get("releasedAt"),
         "source": "BEA",
         "supercore": {
+            "id": "pce_supercore",
             "label": "核心服务 Supercore（剔除住房与能源）",
             "series_id": "IA001260",
             "mom": rnum(supercore_rates["history_mom"][-1]["value"], 2) if supercore_rates["history_mom"] else leg_sc.get("mom"),
             "yoy": rnum(supercore_rates["history_yoy"][-1]["value"], 2) if supercore_rates["history_yoy"] else leg_sc.get("yoy"),
             "ann_3m": rnum(supercore_rates["history_3m_ann"][-1]["value"], 2) if supercore_rates["history_3m_ann"] else None,
             "note": leg_sc.get("note", ""),
+            "history": round_hist(supercore_rates["history_yoy"]),
+            "history_mom": round_hist(supercore_rates["history_mom"]),
+            "history_3m_ann": round_hist(supercore_rates["history_3m_ann"]),
         },
         "savings_rate": legacy_pce.get("headline", {}).get("savings"),
-        "items": legacy_pce.get("breakdown", []),
+        "items": [
+            pce_item("pce_goods", "商品（Goods）", "DGDSRG"),
+            pce_item("pce_services", "服务（Services）", "DSERRG", "纯服务增长跟踪见 Supercore（剔除住房与能源）"),
+            pce_item("pce_food", "食品（Food）", "DFXARG"),
+            pce_item("pce_energy", "能源（Energy）", "DNRGRG"),
+            pce_item("pce_housing", "住房（Housing）", "DHSGRG"),
+            pce_item("pce_market_core", "市场化核心 PCE（Market-based core）", "DPCXRG", "区别于核心 PCE 整体口径"),
+        ],
         "notes": legacy_pce.get("notes", {}),
     }
 
     # PPI breakdown from live BLS components
-    def ppi_item(label: str, sa_code: str, nsa_code: str, parent: str | None = None) -> dict[str, Any]:
+    def ppi_item(item_id: str, label: str, sa_code: str, nsa_code: str, parent: str | None = None) -> dict[str, Any]:
         rates = monthly_index_to_rates(
             bls_to_ym_map(bls_raw.get(sa_code, {})),
             bls_to_ym_map(bls_raw.get(nsa_code, {})),
-            HISTORY_CUTOFF_3Y,
+            HISTORY_CUTOFF_5Y,
         )
         return {
+            "id": item_id,
             "label": label,
             "parent": parent,
             "series_id": f"{nsa_code}/{sa_code}",
@@ -3604,12 +3654,15 @@ def main() -> int:
             "yoy": rnum(rates["history_yoy"][-1]["value"], 1) if rates["history_yoy"] else None,
             "ann_3m": rnum(rates["history_3m_ann"][-1]["value"], 1) if rates["history_3m_ann"] else None,
             "unit": "%",
+            "history": round_hist(rates["history_yoy"]),
+            "history_mom": round_hist(rates["history_mom"]),
+            "history_3m_ann": round_hist(rates["history_3m_ann"]),
         }
 
     ppi_ws_rates = monthly_index_to_rates(
         bls_to_ym_map(bls_raw.get("WPSFD49104", {})),
         bls_to_ym_map(bls_raw.get("WPUFD49104", {})),
-        HISTORY_CUTOFF_3Y,
+        HISTORY_CUTOFF_5Y,
     )
     ppi_latest_ym = ppi_yoy_s["latest"]["date"][:7] if ppi_yoy_s["latest"]["date"] else legacy_ppi.get("period")
     ppi_breakdown = {
@@ -3617,27 +3670,37 @@ def main() -> int:
         "released_at": "2026-12-15" if ppi_latest_ym == "2026-11" else legacy_ppi.get("releasedAt"),
         "source": "BLS",
         "core_bls": {
+            "id": "ppi_core_bls",
             "label": "BLS 主口径（剔除食品、能源与贸易服务）",
             "series": "WPSFD49116 / WPUFD49116",
+            "series_id": "WPUFD49116/WPSFD49116",
             "mom": ppi_core_yoy_s["latest"]["mom"],
             "yoy": ppi_core_yoy_s["latest"]["yoy"],
             "ann_3m": ppi_core_yoy_s["latest"]["ann_3m"],
+            "history": ppi_core_yoy_s["history"],
+            "history_mom": ppi_core_yoy_s["history_mom"],
+            "history_3m_ann": ppi_core_yoy_s["history_3m_ann"],
         },
         "core_wallstreet": {
+            "id": "ppi_core_ws",
             "label": "华尔街口径（剔除食品与能源）",
             "series": "WPSFD49104 / WPUFD49104",
+            "series_id": "WPUFD49104/WPSFD49104",
             "mom": rnum(ppi_ws_rates["history_mom"][-1]["value"], 2) if ppi_ws_rates["history_mom"] else None,
             "yoy": rnum(ppi_ws_rates["history_yoy"][-1]["value"], 2) if ppi_ws_rates["history_yoy"] else None,
             "ann_3m": rnum(ppi_ws_rates["history_3m_ann"][-1]["value"], 2) if ppi_ws_rates["history_3m_ann"] else None,
+            "history": round_hist(ppi_ws_rates["history_yoy"]),
+            "history_mom": round_hist(ppi_ws_rates["history_mom"]),
+            "history_3m_ann": round_hist(ppi_ws_rates["history_3m_ann"]),
         },
         "items": [
-            ppi_item("最终需求商品", "WPSFD41", "WPUFD41"),
-            ppi_item("食品", "WPSFD411", "WPUFD411", parent="最终需求商品"),
-            ppi_item("能源", "WPSFD412", "WPUFD412", parent="最终需求商品"),
-            ppi_item("核心商品（剔除食品/能源）", "WPSFD413", "WPUFD413", parent="最终需求商品"),
-            ppi_item("最终需求服务", "WPSFD42", "WPUFD42"),
-            ppi_item("运输与仓储", "WPSFD422", "WPUFD422", parent="最终需求服务"),
-            ppi_item("最终需求建筑", "WPSFD43", "WPUFD43"),
+            ppi_item("ppi_goods", "最终需求商品", "WPSFD41", "WPUFD41"),
+            ppi_item("ppi_food", "食品", "WPSFD411", "WPUFD411", parent="最终需求商品"),
+            ppi_item("ppi_energy", "能源", "WPSFD412", "WPUFD412", parent="最终需求商品"),
+            ppi_item("ppi_core_goods", "核心商品（剔除食品/能源）", "WPSFD413", "WPUFD413", parent="最终需求商品"),
+            ppi_item("ppi_services", "最终需求服务", "WPSFD42", "WPUFD42"),
+            ppi_item("ppi_transport", "运输与仓储", "WPSFD422", "WPUFD422", parent="最终需求服务"),
+            ppi_item("ppi_construction", "最终需求建筑", "WPSFD43", "WPUFD43"),
         ],
         "notes": legacy_ppi.get("historyNote", ""),
     }

@@ -1586,6 +1586,15 @@
     );
   }
 
+  const BREAKDOWN_PALETTE = [
+    '#1B365D', // Navy (Primary structural line)
+    '#B83B28', // Vermilion (Core services / hot anchor)
+    '#1F6F54', // Pine (Core goods / disinflation anchor)
+    '#8C6239', // Ochre (Food / housing)
+    '#5B4B8A', // Editorial Plum (5th overlay, e.g. energy)
+    '#2E6F7E'  // Deep Slate Teal (6th overlay, e.g. used cars / gasoline)
+  ];
+
   // =========================================================================
   // 8. Mini Historical Stance Trajectory Spark-Dot SVG (Fed Speakers Matrix)
   // =========================================================================
@@ -1628,8 +1637,93 @@
     );
   }
 
+  // =========================================================================
+  // 9. Compact Inline Table Sparkline SVG (Inflation Breakdown 18M Trend)
+  // =========================================================================
+  function renderInlineSparklineSVG(data, options) {
+    const opts = options || {};
+    const months = opts.months || 18;
+    const cleaned = Array.isArray(data)
+      ? data
+          .filter((pt) => pt && pt.date && isNum(pt.value))
+          .map((pt) => ({ date: String(pt.date), ms: parseDateMs(pt.date), value: toNum(pt.value) }))
+          .filter((pt) => Number.isFinite(pt.ms))
+          .sort((a, b) => a.ms - b.ms)
+      : [];
+
+    const pts = cleaned.slice(-months);
+    if (pts.length < 2) {
+      return '<span class="bd-spark-empty">暂无历史</span>';
+    }
+
+    const w = opts.width || 96;
+    const h = opts.height || 26;
+    const padX = 4;
+    const padY = 4;
+    const plotW = w - padX * 2;
+    const plotH = h - padY * 2;
+
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const p of pts) {
+      if (p.value < lo) lo = p.value;
+      if (p.value > hi) hi = p.value;
+    }
+    const hasRef = isNum(opts.refValue);
+    const refVal = hasRef ? toNum(opts.refValue) : null;
+    if (hasRef) {
+      if (refVal < lo) lo = refVal;
+      if (refVal > hi) hi = refVal;
+    }
+    if (lo === hi) {
+      lo -= 0.5;
+      hi += 0.5;
+    } else {
+      const pad = (hi - lo) * 0.1;
+      lo -= pad;
+      hi += pad;
+    }
+
+    const xMin = pts[0].ms;
+    const xMax = pts[pts.length - 1].ms || xMin + 1;
+    const xScale = (ms) => padX + ((ms - xMin) / (xMax - xMin || 1)) * plotW;
+    const yScale = (v) => padY + plotH - ((v - lo) / (hi - lo || 1)) * plotH;
+
+    const strokeColor = opts.color || COLORS.navy;
+    const selected = Boolean(opts.selected);
+    const dLine = pts
+      .map((p, i) => `${i === 0 ? 'M' : 'L'} ${xScale(p.ms).toFixed(1)} ${yScale(p.value).toFixed(1)}`)
+      .join(' ');
+    const baseY = hasRef ? yScale(refVal) : padY + plotH;
+    const dArea = `${dLine} L ${xScale(pts[pts.length - 1].ms).toFixed(1)} ${baseY.toFixed(1)} L ${xScale(pts[0].ms).toFixed(1)} ${baseY.toFixed(1)} Z`;
+
+    const refLine = hasRef
+      ? `<line x1="${padX}" x2="${w - padX}" y1="${yScale(refVal).toFixed(1)}" y2="${yScale(refVal).toFixed(1)}" stroke="${COLORS.rule}" stroke-dasharray="2.5 2" stroke-width="1"/>`
+      : '';
+
+    const first = pts[0];
+    const last = pts[pts.length - 1];
+    const dec = opts.decimals != null ? opts.decimals : 1;
+    const unit = opts.unit != null ? opts.unit : '%';
+    const fmt = (v) => (v > 0 ? '+' : '') + v.toFixed(dec) + unit;
+    const titleText =
+      (opts.label ? opts.label + ' · ' : '') +
+      `${first.date.slice(0, 7)} ${fmt(first.value)} → ${last.date.slice(0, 7)} ${fmt(last.value)}`;
+
+    return (
+      `<svg class="bd-spark-svg${selected ? ' is-selected' : ''}" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${escapeHtml(titleText)}">` +
+      `<title>${escapeHtml(titleText)}</title>` +
+      refLine +
+      `<path d="${dArea}" fill="${strokeColor}" fill-opacity="${selected ? '0.11' : '0.05'}"/>` +
+      `<path d="${dLine}" fill="none" stroke="${strokeColor}" stroke-width="${selected ? '1.85' : '1.45'}" stroke-linecap="round" stroke-linejoin="round"/>` +
+      `<circle cx="${xScale(last.ms).toFixed(1)}" cy="${yScale(last.value).toFixed(1)}" r="${selected ? '2.6' : '2.1'}" fill="${strokeColor}" stroke="${COLORS.surface}" stroke-width="1"/>` +
+      '</svg>'
+    );
+  }
+
   global.MacroCharts = {
     COLORS,
+    BREAKDOWN_PALETTE,
     isNum,
     toNum,
     escapeHtml,
@@ -1644,6 +1738,7 @@
     renderSparkline,
     renderPercentileBarHTML,
     renderMiniStanceSVG,
+    renderInlineSparklineSVG,
     hideTooltip
   };
 })(window);
