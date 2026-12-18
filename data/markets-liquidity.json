@@ -1,8 +1,8 @@
 {
   "meta": {
     "schema_version": "2.0",
-    "generated_at": "2026-12-18T17:31:36Z",
-    "as_of_date": "2026-12-17",
+    "generated_at": "2026-12-18T18:09:18Z",
+    "as_of_date": "2026-12-18",
     "sources": [
       "Treasury/NYFed/Fed/CBOE",
       "Existing"
@@ -90626,6 +90626,41 @@
           "value": 0.65
         }
       ],
+      "history_mom": [],
+      "history_3m_ann": []
+    },
+    "TOTBKCR": {
+      "id": "TOTBKCR",
+      "name": "商业银行信贷总额",
+      "en_name": "Bank Credit, All Commercial Banks",
+      "pillar": "markets",
+      "tier": "tier2",
+      "priority": "primary",
+      "unit": "T USD",
+      "frequency": "weekly",
+      "source": "FRED",
+      "source_series": "TOTBKCR",
+      "status": "unavailable",
+      "latest": {
+        "date": null,
+        "value": null,
+        "previous_date": null,
+        "previous_value": null,
+        "delta": null,
+        "delta_unit": "B USD",
+        "yoy": null,
+        "mom": null,
+        "ann_3m": null,
+        "ann_6m": null,
+        "percentile_3y": null,
+        "percentile_5y": null,
+        "consensus": null,
+        "surprise": null
+      },
+      "thresholds": [],
+      "direction_semantics": "higher_is_stronger",
+      "description": "美联储 H.8 全部商业银行信贷总额（万亿美元，附同比增速 YoY %），衡量实体经济真实信用派生与信贷紧缩风险（需要配置 FRED_API_KEY）",
+      "history": [],
       "history_mom": [],
       "history_3m_ann": []
     }

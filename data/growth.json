@@ -1,8 +1,8 @@
 {
   "meta": {
     "schema_version": "2.0",
-    "generated_at": "2026-12-18T17:31:36Z",
-    "as_of_date": "2026-12-17",
+    "generated_at": "2026-12-18T18:09:18Z",
+    "as_of_date": "2026-12-18",
     "sources": [
       "BEA",
       "Existing"
@@ -883,6 +883,47 @@
           "value": 1191.0
         }
       ],
+      "history_mom": [],
+      "history_3m_ann": []
+    },
+    "RRSFS": {
+      "id": "RRSFS",
+      "name": "美国实际零售销售同比 (RRSFS YoY)",
+      "en_name": "Advance Real Retail and Food Services Sales (YoY)",
+      "pillar": "growth",
+      "tier": "tier1",
+      "priority": "primary",
+      "unit": "%",
+      "frequency": "monthly",
+      "source": "FRED",
+      "source_series": "RRSFS",
+      "status": "unavailable",
+      "latest": {
+        "date": null,
+        "value": null,
+        "previous_date": null,
+        "previous_value": null,
+        "delta": null,
+        "delta_unit": "pp",
+        "yoy": null,
+        "mom": null,
+        "ann_3m": null,
+        "ann_6m": null,
+        "percentile_3y": null,
+        "percentile_5y": null,
+        "consensus": null,
+        "surprise": null
+      },
+      "thresholds": [
+        {
+          "value": 0.0,
+          "label": "0.0% 实际消费荣枯线",
+          "tone": "danger"
+        }
+      ],
+      "direction_semantics": "higher_is_stronger",
+      "description": "剔除通胀后的美国月度实际零售与餐饮销售同比及环比动量，真金白银检验居民消费韧性（需要配置 FRED_API_KEY）",
+      "history": [],
       "history_mom": [],
       "history_3m_ann": []
     }

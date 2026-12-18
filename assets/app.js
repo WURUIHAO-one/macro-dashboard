@@ -9,7 +9,7 @@
   const C = window.MacroCharts;
   const { isNum, toNum, escapeHtml, formatValue, formatSignedDelta } = C;
 
-  const ROUTES = ['pulse', 'markets', 'inflation', 'labor', 'growth', 'calendar'];
+  const ROUTES = ['pulse', 'markets', 'desk', 'inflation', 'labor', 'growth', 'calendar'];
   const DEFAULT_ROUTE = 'pulse';
 
   const state = {
@@ -29,6 +29,12 @@
     speakerPolicyOnly: true,
     speakerShowAll: false,
     pendingAnchor: null,
+    // Prop Desk (#desk) interactive states
+    deskVolLeftMode: 'ratio3m', // 'ratio3m' | 'ratio9d' | 'levels'
+    deskVolRightMode: 'move', // 'move' | 'vvix' | 'skew'
+    deskCotUnit: 'net', // 'net' | 'pct_oi'
+    deskCuAuOverlayDgs10: true,
+    deskCreditTab: 'oas', // 'oas' | 'usdjpy'
     inflationMetric: 'yoy', // 'yoy' | 'mom' | 'ann_3m'
     inflationHidden: new Set(),
     breakdownTab: 'cpi', // 'cpi' | 'pce' | 'ppi'
@@ -47,6 +53,7 @@
       manifest: null,
       overview: null,
       markets: null,
+      desk: null,
       inflation: null,
       labor: null,
       growth: null,
@@ -90,6 +97,7 @@
       ['manifest', './data/manifest.json'],
       ['overview', './data/overview.json'],
       ['markets', './data/markets-liquidity.json'],
+      ['desk', './data/desk-vol-positioning.json'],
       ['inflation', './data/inflation.json'],
       ['labor', './data/labor.json'],
       ['growth', './data/growth.json'],
@@ -143,9 +151,13 @@
     if (u === 'M USD' || u === '$M') return undefined;
     if (u === 'K' || u === '千人' || u === '$B' || u === 'B') return 0;
     if (u === 'B USD') return 1;
-    if (u === 'index' || s.id === 'SP500' || s.id === 'ICSA' || s.id === 'NFP_PAYROLLS') return 0;
+    if (u === 'index' || s.id === 'SP500' || s.id === 'ICSA' || s.id === 'CCSA' || s.id === 'NFP_PAYROLLS') return 0;
     if (u === '$T' || u === 'T' || u === 'T USD') return 2;
-    if (u === 'USD/bbl') return 2;
+    if (u === 'USD/bbl' || u === 'JPY') return 2;
+    if (u === 'ratio') {
+      if (s.id === 'IWM_SPY_RATIO' || s.id === 'RSP_SPY_RATIO') return 4;
+      return 3;
+    }
     if (s.id === 'SOFR_IORB_SPREAD') return 1;
     if (s.id === 'DGS2_EFFR_SPREAD') return 0;
     if (s.id === 'CPI_YOY' || s.id === 'CPI_CORE_YOY' || s.id === 'PCE_YOY' || s.id === 'PCE_CORE_YOY' || s.id === 'PPI_YOY' || s.id === 'UNRATE') return 1;
@@ -370,7 +382,7 @@
       (state.data.schedule && state.data.schedule.updatedAt) || '待同步';
     if (asOfEl) asOfEl.textContent = String(asOf).slice(0, 10);
 
-    const v2Keys = ['manifest', 'overview', 'markets', 'inflation', 'labor', 'growth'];
+    const v2Keys = ['manifest', 'overview', 'markets', 'desk', 'inflation', 'labor', 'growth'];
     const loadedV2 = v2Keys.filter((k) => state.loadStatus[k] && state.loadStatus[k].ok);
 
     if (manifest && manifest.coverage_summary) {
@@ -439,9 +451,9 @@
 
     // Graceful degradation banner if v2 JSONs aren't merged yet
     if (noticeBox && noticeContent) {
-      if (loadedV2.length < 6) {
+      if (loadedV2.length < v2Keys.length) {
         const missing = v2Keys.filter((k) => !state.loadStatus[k] || !state.loadStatus[k].ok)
-          .map((k) => (k === 'markets' ? 'markets-liquidity.json' : k + '.json'));
+          .map((k) => (k === 'markets' ? 'markets-liquidity.json' : k === 'desk' ? 'desk-vol-positioning.json' : k + '.json'));
         noticeBox.hidden = false;
         noticeContent.innerHTML =
           '<div class="notice-row">' +
@@ -620,10 +632,17 @@
         const rawSubs = Array.isArray(t.secondary_metrics)
           ? t.secondary_metrics
           : (Array.isArray(t.sub_metrics || t.secondary || t.items) ? (t.sub_metrics || t.secondary || t.items) : []);
-        const subs = rawSubs.map((m) => ({
-          label: m.label || m.name || '',
-          value_display: m.value_display || (isNum(m.value) ? formatValue(m.value, m.unit, undefined) : 'N/A')
-        }));
+        const subs = rawSubs.map((m) => {
+          let valDisp = m.value_display || (isNum(m.value) ? formatValue(m.value, m.unit, m.unit === 'ratio' ? 3 : undefined) : 'N/A');
+          if (/VIX\s*\/\s*VIX3M/i.test(String(m.label || '')) && isNum(m.value)) {
+            const regimeTag = toNum(m.value) >= 1.0 ? ' 倒挂' : ' 升水';
+            valDisp += regimeTag;
+          }
+          return {
+            label: m.label || m.name || '',
+            value_display: valDisp
+          };
+        });
 
         // Enrich USD Liquidity thermometer with TGA daily balance if not already included
         const isLiq = idx === 1 || /流动|liquid/i.test(String(t.id || t.title || t.name || ''));
@@ -740,7 +759,7 @@
   }
 
   function defaultRouteForThermo(idx) {
-    return ['markets', 'markets', 'markets', 'inflation'][idx] || 'pulse';
+    return ['markets', 'markets', 'desk', 'inflation'][idx] || 'pulse';
   }
 
   function normalizeTone(t) {
@@ -966,6 +985,7 @@
     const effr = getSeries('markets', 'EFFR');
     const sofrIorb = getSeries('markets', 'SOFR_IORB_SPREAD');
     const wresbal = getSeries('markets', 'WRESBAL');
+    const totbkcr = getSeries('markets', 'TOTBKCR');
 
     const dgs2 = getSeries('markets', 'DGS2');
     const dgs10 = getSeries('markets', 'DGS10');
@@ -1167,6 +1187,9 @@
       C.renderPercentileBarHTML(wresbal && wresbal.latest ? wresbal.latest.percentile_5y : null, wresbal && wresbal.latest ? wresbal.latest.percentile_3y : null, wrVal !== null && wrVal < 3.0 ? 'warn' : 'anchor') +
       '</div>' +
       '</div>' +
+
+      // Commercial Bank Credit (TOTBKCR) compact strip under Bank Reserves
+      renderTotbkcrStripHTML(totbkcr) +
       '</section>' +
 
       // 3. Treasury Plumbing: TGA Daily + Issuance Mix + Upcoming & Key Auctions
@@ -1945,6 +1968,29 @@
       });
     }
 
+    // TOTBKCR Commercial Bank Credit Chart
+    const bkcrHost = document.getElementById('chart-totbkcr');
+    if (bkcrHost) {
+      const bkcr = getSeries('markets', 'TOTBKCR');
+      C.renderLineChart(bkcrHost, {
+        windowKey: state.timeWindow,
+        height: 185,
+        leftUnit: '$T',
+        leftDecimals: 2,
+        series: [{
+          key: 'TOTBKCR',
+          name: '商业银行信贷总额 TOTBKCR',
+          data: bkcr ? bkcr.history : [],
+          color: C.COLORS.navy,
+          area: true,
+          unit: '$T',
+          decimals: 2
+        }],
+        emptyTitle: '商业银行信贷总额（TOTBKCR）暂缺',
+        emptySub: getUnavailableHint(bkcr)
+      });
+    }
+
     // TGA Daily Chart
     const tgaHost = document.getElementById('chart-tga-daily');
     if (tgaHost) {
@@ -2220,6 +2266,830 @@
       (subText ? '<span class="kpi-ribbon-sub tabular tone-' + (tone || 'neutral') + '">' + escapeHtml(subText) + '</span>' : '') +
       '</div>'
     );
+  }
+
+  function renderTotbkcrStripHTML(totbkcr) {
+    const avail = isSeriesAvailable(totbkcr);
+    const yoyVal = avail && isNum(totbkcr.latest.yoy) ? toNum(totbkcr.latest.yoy) : null;
+    const yoyStr = yoyVal !== null ? formatSignedDelta(yoyVal, '%', 2) : 'N/A';
+    const yoyTone = yoyVal === null ? 'neutral' : (yoyVal < 0 ? 'hot' : yoyVal < 2 ? 'warn' : 'cool');
+    return (
+      '<div class="data-sheet" style="margin-top:20px" id="sec-totbkcr">' +
+      '<div class="sheet-header">' +
+      '<div class="sheet-title-group">' +
+      '<h4 class="sheet-title">商业银行信贷总额（TOTBKCR · 实体信用派生）</h4>' +
+      '<p class="sheet-subtitle tabular">美联储 H.8 周频真金白银放贷口径 · 最新：' + escapeHtml((totbkcr && totbkcr.latest && totbkcr.latest.date) || '待 FRED_API_KEY 同步') + '</p>' +
+      '</div>' +
+      '<span class="status-stamp is-' + yoyTone + ' tabular">' + (yoyVal !== null ? '同比 YoY ' + escapeHtml(yoyStr) : escapeHtml(getUnavailableHint(totbkcr))) + '</span>' +
+      '</div>' +
+      readingGuideHTML('银行准备金看「金融体系底池」，商业银行信贷总额（TOTBKCR）看「银行真金白银向实体放贷」：信贷同比转负往往对应信用紧缩向实体传导。') +
+      '<div class="kpi-ribbon">' +
+      kpiRibbonItem('商业银行信贷总额', renderSeriesValue(totbkcr), formatSeriesDelta(totbkcr), 'anchor') +
+      kpiRibbonItem('同比增速 YoY', escapeHtml(yoyStr), '52 周同比变化', yoyTone) +
+      kpiRibbonItem('近 5 年分位', avail && isNum(totbkcr.latest.percentile_5y) ? escapeHtml(Math.round(toNum(totbkcr.latest.percentile_5y)) + '%') : 'N/A', '周频历史水位', 'neutral') +
+      '</div>' +
+      '<div class="chart-host" id="chart-totbkcr"></div>' +
+      '</div>'
+    );
+  }
+
+  // =========================================================================
+  // VIEW 2B: Prop Desk — Vol Surface, CFTC COT Positioning & Cross-Asset Tape (#desk)
+  // =========================================================================
+
+  function formatContracts(val, signed) {
+    if (!isNum(val)) return 'N/A';
+    const n = Math.round(toNum(val));
+    const sign = signed && n > 0 ? '+' : '';
+    return sign + n.toLocaleString('en-US');
+  }
+
+  function formatCompactContracts(val, signed) {
+    if (!isNum(val)) return 'N/A';
+    const n = toNum(val);
+    const sign = n < 0 ? '-' : (signed && n > 0 ? '+' : '');
+    const abs = Math.abs(n);
+    if (abs >= 1000000) return sign + (abs / 1000000).toFixed(2) + 'M';
+    if (abs >= 1000) return sign + (abs / 1000).toFixed(1) + 'K';
+    return sign + Math.round(abs).toLocaleString('en-US');
+  }
+
+  function cotCrowdingBadge(pct3y, netVal) {
+    if (!isNum(pct3y)) return { text: '分位待同步', tone: 'neutral' };
+    const p = Math.round(toNum(pct3y));
+    const n = isNum(netVal) ? toNum(netVal) : null;
+    if (p >= 85) {
+      return {
+        text: (n !== null && n < 0) ? `3Y 偏多极值 · ${p}% 分位 (净空极低)` : `极度拥挤多头 · 3Y ${p}% 分位`,
+        tone: 'hot'
+      };
+    }
+    if (p <= 15) {
+      return {
+        text: (n !== null && n > 0) ? `3Y 偏空极值 · ${p}% 分位 (净多极低)` : `极度拥挤空头 · 3Y ${p}% 分位`,
+        tone: 'hot'
+      };
+    }
+    if (p >= 70) {
+      return { text: `偏多区间 · 3Y ${p}% 分位`, tone: 'warn' };
+    }
+    if (p <= 30) {
+      return { text: `偏空区间 · 3Y ${p}% 分位`, tone: 'warn' };
+    }
+    const dir = n !== null ? (n >= 0 ? '净多中性' : '净空中性') : '中性区间';
+    return { text: `${dir} · 3Y ${p}% 分位`, tone: 'anchor' };
+  }
+
+  function renderDeskView(root) {
+    const desk = state.data.desk || {};
+    const vix = getSeries('markets', 'VIXCLS');
+    const dgs10 = getSeries('markets', 'DGS10');
+    const hyOas = getSeries('markets', 'BAMLH0A0HYM2');
+
+    const vix9d = getSeries('desk', 'VIX9D');
+    const vix3m = getSeries('desk', 'VIX3M');
+    const vvix = getSeries('desk', 'VVIX');
+    const skew = getSeries('desk', 'SKEW');
+    const r3m = getSeries('desk', 'VIX_VIX3M_RATIO');
+    const r9d = getSeries('desk', 'VIX9D_VIX_RATIO');
+    const move = getSeries('desk', 'MOVE');
+    const iwmSpy = getSeries('desk', 'IWM_SPY_RATIO');
+    const rspSpy = getSeries('desk', 'RSP_SPY_RATIO');
+    const cuAu = getSeries('desk', 'COPPER_GOLD_RATIO');
+    const dexjpus = getSeries('desk', 'DEXJPUS');
+    const igOas = getSeries('desk', 'BAMLC0A0CM');
+
+    const volSnap = Array.isArray(desk.vol_curve_snapshot) ? desk.vol_curve_snapshot : [];
+    const cotList = Array.isArray(desk.cot_positioning) ? desk.cot_positioning : [];
+
+    // Term structure badge (Contango vs Backwardation)
+    const r3mVal = isSeriesAvailable(r3m) ? toNum(r3m.latest.value) : null;
+    const termBadge = r3mVal === null
+      ? { text: '期限结构待同步', tone: 'neutral' }
+      : r3mVal >= 1.0
+        ? { text: '贴水倒挂 Backwardation (≥1.00)', tone: 'hot' }
+        : { text: '正常升水 Contango (<1.00)', tone: 'cool' };
+
+    const r9dVal = isSeriesAvailable(r9d) ? toNum(r9d.latest.value) : null;
+    const eventBadge = r9dVal === null
+      ? { text: '事件溢价待同步', tone: 'neutral' }
+      : r9dVal >= 1.0
+        ? { text: '短期事件溢价偏高 (>1.00)', tone: 'hot' }
+        : { text: '短端事件定价温和', tone: 'cool' };
+
+    const vvixVal = isSeriesAvailable(vvix) ? toNum(vvix.latest.value) : null;
+    const skewVal = isSeriesAvailable(skew) ? toNum(skew.latest.value) : null;
+    const tailBadge = vvixVal === null
+      ? { text: '尾险数据待同步', tone: 'neutral' }
+      : vvixVal >= 125
+        ? { text: 'VVIX ≥ 125 剧烈波动警戒', tone: 'hot' }
+        : vvixVal >= 110
+          ? { text: 'VVIX ≥ 110 尾险观察带', tone: 'warn' }
+          : (skewVal !== null && skewVal >= 145)
+            ? { text: 'SKEW ≥ 145 左尾保护极贵', tone: 'hot' }
+            : (skewVal !== null && skewVal >= 135)
+              ? { text: 'SKEW ≥ 135 左尾偏度偏高', tone: 'warn' }
+              : { text: '尾险溢价温和', tone: 'cool' };
+
+    const moveVal = isSeriesAvailable(move) ? toNum(move.latest.value) : null;
+    const moveBadge = moveVal === null
+      ? { text: 'MOVE 暂不可用', tone: 'neutral' }
+      : moveVal >= 120
+        ? { text: '≥120 抵押品承压红线', tone: 'hot' }
+        : moveVal >= 100
+          ? { text: '≥100 债市波动警戒', tone: 'warn' }
+          : { text: '<100 债市波动可控', tone: 'cool' };
+
+    const spread9d30d = (isSeriesAvailable(vix9d) && isSeriesAvailable(vix))
+      ? formatSignedDelta(toNum(vix9d.latest.value) - toNum(vix.latest.value), 'pts', 2)
+      : 'N/A';
+
+    const snapDate = (volSnap.find((p) => p && p.date) || {}).date || (r3m && r3m.latest && r3m.latest.date) || '—';
+
+    root.innerHTML =
+      '<div class="view-header">' +
+      '<div>' +
+      '<h2 class="view-title">波动与筹码 · Prop Desk</h2>' +
+      '<p class="view-lead">纯真钱交易台：只盯真金白银成交价格、期权隐含曲面定价与美国 CFTC 强制披露机构期货头寸，零问卷与主观预测。</p>' +
+      '</div>' +
+      '</div>' +
+
+      // In-page quick anchors
+      '<div class="sub-anchor-bar" id="desk-anchor-bar" aria-label="交易台板块快速定位">' +
+      '<span class="sub-anchor-label">交易台分区</span>' +
+      '<button type="button" class="sub-anchor-btn is-highlight" data-jump="sec-desk-vol">期权波动率曲面 &amp; MOVE</button>' +
+      '<button type="button" class="sub-anchor-btn" data-jump="sec-desk-cot">CFTC COT 机构持仓 (ES / NQ / ZN / 6J)</button>' +
+      '<button type="button" class="sub-anchor-btn" data-jump="sec-desk-cross">跨资产真钱校验 (广度 / 铜金比 / 信用分层)</button>' +
+      '</div>' +
+
+      // SECTION 1: Vol Surface & Bond Volatility (MOVE)
+      '<section class="editorial-section" id="sec-desk-vol">' +
+      '<div class="section-bar">' +
+      '<h3 class="section-title">期权波动率曲面 &amp; 债市波动率（Vol Surface + MOVE）</h3>' +
+      '<span class="section-meta">CBOE 官方日频曲面 + ICE BofA MOVE · 实盘隐含定价</span>' +
+      '</div>' +
+
+      // 4 Core Temperature Cards (Broadsheet 4-col)
+      '<div class="broadsheet-4col">' +
+      // Card 1: VIX / VIX3M Term Structure
+      '<article class="broadsheet-col">' +
+      '<div class="broadsheet-col-head">' +
+      '<h4 class="broadsheet-col-title">VIX / VIX3M 期限结构</h4>' +
+      '<span class="series-code">30D / 3M</span>' +
+      '</div>' +
+      '<div class="metric-primary-row">' +
+      '<span class="metric-value-lg tabular">' + renderSeriesValue(r3m, { decimals: 3 }) + '</span>' +
+      (formatSeriesDelta(r3m) ? '<span class="metric-delta tabular tone-' + termBadge.tone + '">' + escapeHtml(formatSeriesDelta(r3m)) + '</span>' : '') +
+      '</div>' +
+      '<span class="status-stamp is-' + termBadge.tone + '">' + escapeHtml(termBadge.text) + '</span>' +
+      C.renderPercentileBarHTML(r3m && r3m.latest ? r3m.latest.percentile_5y : null, r3m && r3m.latest ? r3m.latest.percentile_3y : null, termBadge.tone) +
+      '<div class="sub-metrics">' +
+      '<div class="sub-metric-row"><span class="sub-metric-k">VIX (30D)</span><span class="sub-metric-v tabular">' + renderSeriesValue(vix) + '</span></div>' +
+      '<div class="sub-metric-row"><span class="sub-metric-k">VIX3M (3M)</span><span class="sub-metric-v tabular">' + renderSeriesValue(vix3m) + '</span></div>' +
+      '</div>' +
+      '</article>' +
+
+      // Card 2: VIX9D / VIX Event Premium
+      '<article class="broadsheet-col">' +
+      '<div class="broadsheet-col-head">' +
+      '<h4 class="broadsheet-col-title">VIX9D / VIX 短期事件溢价</h4>' +
+      '<span class="series-code">9D / 30D</span>' +
+      '</div>' +
+      '<div class="metric-primary-row">' +
+      '<span class="metric-value-lg tabular">' + renderSeriesValue(r9d, { decimals: 3 }) + '</span>' +
+      (formatSeriesDelta(r9d) ? '<span class="metric-delta tabular tone-' + eventBadge.tone + '">' + escapeHtml(formatSeriesDelta(r9d)) + '</span>' : '') +
+      '</div>' +
+      '<span class="status-stamp is-' + eventBadge.tone + '">' + escapeHtml(eventBadge.text) + '</span>' +
+      C.renderPercentileBarHTML(r9d && r9d.latest ? r9d.latest.percentile_5y : null, r9d && r9d.latest ? r9d.latest.percentile_3y : null, eventBadge.tone) +
+      '<div class="sub-metrics">' +
+      '<div class="sub-metric-row"><span class="sub-metric-k">VIX9D (9日)</span><span class="sub-metric-v tabular">' + renderSeriesValue(vix9d) + '</span></div>' +
+      '<div class="sub-metric-row"><span class="sub-metric-k">9D − 30D 利差</span><span class="sub-metric-v tabular">' + escapeHtml(spread9d30d) + '</span></div>' +
+      '</div>' +
+      '</article>' +
+
+      // Card 3: VVIX & SKEW Tail Risk
+      '<article class="broadsheet-col">' +
+      '<div class="broadsheet-col-head">' +
+      '<h4 class="broadsheet-col-title">VVIX / SKEW 尾险温度</h4>' +
+      '<span class="series-code">CBOE TAIL</span>' +
+      '</div>' +
+      '<div class="metric-primary-row">' +
+      '<span class="metric-value-lg tabular">' + renderSeriesValue(vvix) + '</span>' +
+      (formatSeriesDelta(vvix) ? '<span class="metric-delta tabular tone-' + tailBadge.tone + '">' + escapeHtml(formatSeriesDelta(vvix)) + '</span>' : '') +
+      '</div>' +
+      '<span class="status-stamp is-' + tailBadge.tone + '">' + escapeHtml(tailBadge.text) + '</span>' +
+      C.renderPercentileBarHTML(vvix && vvix.latest ? vvix.latest.percentile_5y : null, vvix && vvix.latest ? vvix.latest.percentile_3y : null, tailBadge.tone) +
+      '<div class="sub-metrics">' +
+      '<div class="sub-metric-row"><span class="sub-metric-k">SKEW 左尾偏度</span><span class="sub-metric-v tabular">' + renderSeriesValue(skew) + '</span></div>' +
+      '<div class="sub-metric-row"><span class="sub-metric-k">SKEW 近 5 年分位</span><span class="sub-metric-v tabular">' + (skew && skew.latest && isNum(skew.latest.percentile_5y) ? Math.round(toNum(skew.latest.percentile_5y)) + '%' : 'N/A') + '</span></div>' +
+      '</div>' +
+      '</article>' +
+
+      // Card 4: MOVE Bond Volatility
+      '<article class="broadsheet-col">' +
+      '<div class="broadsheet-col-head">' +
+      '<h4 class="broadsheet-col-title">MOVE 美债波动率</h4>' +
+      '<span class="series-code">BOND VOL</span>' +
+      '</div>' +
+      '<div class="metric-primary-row">' +
+      '<span class="metric-value-lg tabular">' + renderSeriesValue(move) + '</span>' +
+      (formatSeriesDelta(move) ? '<span class="metric-delta tabular tone-' + moveBadge.tone + '">' + escapeHtml(formatSeriesDelta(move)) + '</span>' : '') +
+      '</div>' +
+      '<span class="status-stamp is-' + moveBadge.tone + '">' + escapeHtml(moveBadge.text) + '</span>' +
+      C.renderPercentileBarHTML(move && move.latest ? move.latest.percentile_5y : null, move && move.latest ? move.latest.percentile_3y : null, moveBadge.tone) +
+      '<div class="sub-metrics">' +
+      '<div class="sub-metric-row"><span class="sub-metric-k">最新收盘日</span><span class="sub-metric-v tabular">' + escapeHtml((move && move.latest && move.latest.date) || 'N/A') + '</span></div>' +
+      '<div class="sub-metric-row"><span class="sub-metric-k">10Y 美债 DGS10</span><span class="sub-metric-v tabular">' + renderSeriesValue(dgs10) + '</span></div>' +
+      '</div>' +
+      '</article>' +
+      '</div>' +
+
+      // Dual Deep Charts under Vol Surface
+      '<div class="split-equal" style="margin-top:20px">' +
+      // Left: VIX/VIX3M Term Structure History (Switchable to VIX9D/VIX or VIX vs VIX3M)
+      '<div class="data-sheet">' +
+      '<div class="sheet-header">' +
+      '<div class="sheet-title-group">' +
+      '<h4 class="sheet-title" id="desk-vol-left-title">' + getDeskVolLeftTitle() + '</h4>' +
+      '<p class="sheet-subtitle tabular">最新交易日：' + escapeHtml((r3m && r3m.latest && r3m.latest.date) || 'N/A') + ' · CBOE 官方收盘</p>' +
+      '</div>' +
+      '<div class="segmented-control" id="desk-vol-left-ctrl">' +
+      '<button type="button" class="seg-btn' + (state.deskVolLeftMode === 'ratio3m' ? ' is-active' : '') + '" data-vol-left="ratio3m">VIX / VIX3M</button>' +
+      '<button type="button" class="seg-btn' + (state.deskVolLeftMode === 'ratio9d' ? ' is-active' : '') + '" data-vol-left="ratio9d">VIX9D / VIX</button>' +
+      '<button type="button" class="seg-btn' + (state.deskVolLeftMode === 'levels' ? ' is-active' : '') + '" data-vol-left="levels">VIX vs VIX3M</button>' +
+      '</div>' +
+      '</div>' +
+      readingGuideHTML('VIX / VIX3M 突破 1.00 红线进入贴水倒挂（Backwardation），说明机构抢购近月保护、波动率曲面承压；切换 VIX9D / VIX 可提前捕捉单周重磅事件（FOMC / CPI）前的超短端定价溢价。') +
+      '<div class="chart-host" id="chart-desk-vol-left"></div>' +
+      '</div>' +
+
+      // Right: Current Vol Curve Shape (9D -> 30D -> 3M) + MOVE / VVIX / SKEW History
+      '<div class="data-sheet">' +
+      '<div class="desk-curve-block">' +
+      '<div class="desk-curve-head">' +
+      '<span class="desk-curve-title">当日波动率期限曲面（9D → 30D → 3M）</span>' +
+      '<span class="status-stamp is-' + termBadge.tone + ' tabular">' + escapeHtml(snapDate) + ' · ' + (r3mVal !== null && r3mVal >= 1 ? '贴水倒挂' : '正常升水') + '</span>' +
+      '</div>' +
+      '<div class="chart-host is-volcurve" id="chart-desk-vol-curve"></div>' +
+      '</div>' +
+      '<div class="desk-right-divider"></div>' +
+      '<div class="sheet-header">' +
+      '<div class="sheet-title-group">' +
+      '<h4 class="sheet-title" id="desk-vol-right-title">' + getDeskVolRightTitle() + '</h4>' +
+      '</div>' +
+      '<div class="segmented-control" id="desk-vol-right-ctrl">' +
+      '<button type="button" class="seg-btn' + (state.deskVolRightMode === 'move' ? ' is-active' : '') + '" data-vol-right="move">MOVE 债市</button>' +
+      '<button type="button" class="seg-btn' + (state.deskVolRightMode === 'vvix' ? ' is-active' : '') + '" data-vol-right="vvix">VVIX</button>' +
+      '<button type="button" class="seg-btn' + (state.deskVolRightMode === 'skew' ? ' is-active' : '') + '" data-vol-right="skew">SKEW 尾偏</button>' +
+      '</div>' +
+      '</div>' +
+      '<div class="chart-host" id="chart-desk-vol-right"></div>' +
+      '</div>' +
+      '</div>' +
+      '</section>' +
+
+      // SECTION 2: CFTC COT Institutional Futures Positioning
+      '<section class="editorial-section" id="sec-desk-cot">' +
+      '<div class="section-bar">' +
+      '<div>' +
+      '<h3 class="section-title">CFTC COT 机构真金白银期货持仓（TFF 周频）</h3>' +
+      '<span class="section-meta">美国商品期货交易委员会官方强制披露 · 杠杆基金（对冲基金）vs 资管机构（长线真钱）</span>' +
+      '</div>' +
+      '<div class="section-controls">' +
+      '<span class="nav-controls-label">持仓口径</span>' +
+      '<div class="segmented-control" id="desk-cot-unit-ctrl">' +
+      '<button type="button" class="seg-btn' + (state.deskCotUnit === 'net' ? ' is-active' : '') + '" data-cot-unit="net">净手数 (Contracts)</button>' +
+      '<button type="button" class="seg-btn' + (state.deskCotUnit === 'pct_oi' ? ' is-active' : '') + '" data-cot-unit="pct_oi">占未平仓 (% OI)</button>' +
+      '</div>' +
+      '</div>' +
+      '</div>' +
+      '<div class="cot-grid" id="desk-cot-grid">' +
+      (cotList.length > 0
+        ? cotList.map(renderDeskCotCardHTML).join('')
+        : '<div class="chart-empty"><div class="chart-empty-title">CFTC COT 机构持仓数据暂不可用</div><div class="chart-empty-sub">运行 scripts/fetch_macro.py 拉取官方 CFTC TFF 接口后自动展示。</div></div>') +
+      '</div>' +
+      '</section>' +
+
+      // SECTION 3: Cross-Asset Real-Money Tape (2x2)
+      '<section class="editorial-section" id="sec-desk-cross">' +
+      '<div class="section-bar">' +
+      '<h3 class="section-title">跨资产真钱校验（Cross-Asset Tape）</h3>' +
+      '<span class="section-meta">小盘风险偏好 · 等权广度 · 铜金比 vs 10Y 美债 · 信用分层与美日套息</span>' +
+      '</div>' +
+      '<div class="cross-asset-grid">' +
+      // Panel 1: IWM / SPY
+      renderCrossAssetRatioSheet('小盘 / 大盘风险偏好比（IWM / SPY）', 'chart-desk-iwm-spy', iwmSpy, '罗素 2000 相对标普 500 强弱直接检验美国本土周期与中小盘融资环境：比率持续走弱说明风险偏好收缩至权重蓝筹。') +
+      // Panel 2: RSP / SPY
+      renderCrossAssetRatioSheet('等权 / 市值加权广度比（RSP / SPY）', 'chart-desk-rsp-spy', rspSpy, '标普 500 等权 ETF 除以市值加权 ETF：比率抬升代表赚钱效应向全市场扩散，创新低代表指数高度依赖头部巨头抱团。') +
+      // Panel 3: Copper / Gold + 10Y Treasury Overlay Toggle
+      '<div class="data-sheet">' +
+      '<div class="sheet-header">' +
+      '<div class="sheet-title-group">' +
+      '<h4 class="sheet-title">铜金比（Copper / Gold × 1000）vs 10Y 美债</h4>' +
+      '<p class="sheet-subtitle tabular">最新：' + escapeHtml((cuAu && cuAu.latest && cuAu.latest.date) || 'N/A') + ' · COMEX 期货真钱定价</p>' +
+      '</div>' +
+      '<button type="button" class="btn-outline" id="btn-toggle-cuau-dgs10">' +
+      (state.deskCuAuOverlayDgs10 ? '隐藏 10Y 美债叠加' : '叠加 10Y 美债') +
+      '</button>' +
+      '</div>' +
+      readingGuideHTML('铜反映工业扩张需求，金反映避险与货币对冲：当 10Y 美债收益率与铜金比同向走高说明增长定价驱动，显著背离往往指向财政供给或避险溢价主导。') +
+      '<div class="kpi-ribbon">' +
+      kpiRibbonItem('铜金比 (×1000)', renderSeriesValue(cuAu, { decimals: 3 }), formatSeriesDelta(cuAu), inferSeriesTone(cuAu)) +
+      kpiRibbonItem('10Y 美债 DGS10', renderSeriesValue(dgs10), formatSeriesDelta(dgs10), 'anchor') +
+      kpiRibbonItem('近 5 年分位', cuAu && cuAu.latest && isNum(cuAu.latest.percentile_5y) ? escapeHtml(Math.round(toNum(cuAu.latest.percentile_5y)) + '%') : 'N/A', '铜金比历史水位', 'neutral') +
+      '</div>' +
+      '<div class="chart-host" id="chart-desk-cu-au"></div>' +
+      C.renderPercentileBarHTML(cuAu && cuAu.latest ? cuAu.latest.percentile_5y : null, cuAu && cuAu.latest ? cuAu.latest.percentile_3y : null, inferSeriesTone(cuAu)) +
+      '</div>' +
+      // Panel 4: Credit Stratification (IG OAS vs HY OAS) & USD/JPY Carry
+      '<div class="data-sheet">' +
+      '<div class="sheet-header">' +
+      '<div class="sheet-title-group">' +
+      '<h4 class="sheet-title" id="desk-credit-title">' + (state.deskCreditTab === 'oas' ? '信用利差分层（IG OAS vs HY OAS）' : '美日套息汇率（USD / JPY）') + '</h4>' +
+      '<p class="sheet-subtitle tabular">' + (state.deskCreditTab === 'oas' ? '投资级 vs 高收益级风险定价分层' : '联动 CFTC 6J 日元期货头寸监测套息平仓') + '</p>' +
+      '</div>' +
+      '<div class="segmented-control" id="desk-credit-ctrl">' +
+      '<button type="button" class="seg-btn' + (state.deskCreditTab === 'oas' ? ' is-active' : '') + '" data-desk-credit="oas">IG vs HY OAS</button>' +
+      '<button type="button" class="seg-btn' + (state.deskCreditTab === 'usdjpy' ? ' is-active' : '') + '" data-desk-credit="usdjpy">USD / JPY</button>' +
+      '</div>' +
+      '</div>' +
+      readingGuideHTML('高收益债利差（HY OAS）率先反映低评级企业违约风险，投资级利差（IG OAS）走阔则标志系统性信用收紧；切换 USD/JPY 可对照上方 6J 日元期货空头拥挤度。') +
+      '<div class="kpi-ribbon">' +
+      kpiRibbonItem('高收益 HY OAS', renderSeriesValue(hyOas), formatSeriesDelta(hyOas), inferSeriesTone(hyOas)) +
+      kpiRibbonItem('投资级 IG OAS', renderSeriesValue(igOas), isSeriesAvailable(igOas) ? formatSeriesDelta(igOas) : '待 FRED Key', inferSeriesTone(igOas)) +
+      kpiRibbonItem('USD / JPY 汇率', renderSeriesValue(dexjpus), isSeriesAvailable(dexjpus) ? formatSeriesDelta(dexjpus) : '待 FRED Key', 'anchor') +
+      '</div>' +
+      '<div class="chart-host" id="chart-desk-credit-fx"></div>' +
+      '</div>' +
+      '</div>' +
+      '</section>';
+
+    bindDeskInteractions(desk);
+    drawDeskCharts(desk);
+  }
+
+  function getDeskVolLeftTitle() {
+    if (state.deskVolLeftMode === 'ratio9d') return 'VIX9D / VIX 短期事件溢价比走势';
+    if (state.deskVolLeftMode === 'levels') return 'VIX (30D) vs VIX3M (3M) 绝对水平双线';
+    return 'VIX / VIX3M 波动率期限结构比走势';
+  }
+
+  function getDeskVolRightTitle() {
+    if (state.deskVolRightMode === 'vvix') return 'VVIX 波动率的波动率走势（110 / 125 警戒）';
+    if (state.deskVolRightMode === 'skew') return 'SKEW 左尾偏度走势（135 / 145 警戒）';
+    return 'ICE BofA MOVE 美债波动率走势（100 / 120 警戒）';
+  }
+
+  function renderDeskCotCardHTML(cot) {
+    const isPct = state.deskCotUnit === 'pct_oi';
+    const crowd = cotCrowdingBadge(cot.lev_percentile_3y, cot.lev_net);
+    const levMain = isPct
+      ? (isNum(cot.lev_net_pct_oi) ? formatSignedDelta(cot.lev_net_pct_oi, '%', 2) : 'N/A')
+      : formatCompactContracts(cot.lev_net, true);
+    const amMain = isPct
+      ? (isNum(cot.asset_mgr_net_pct_oi) ? formatSignedDelta(cot.asset_mgr_net_pct_oi, '%', 2) : 'N/A')
+      : formatCompactContracts(cot.asset_mgr_net, true);
+    const lev1w = isNum(cot.lev_delta_1w) ? '1W ' + formatCompactContracts(cot.lev_delta_1w, true) + ' 手' : '';
+    const am1w = isNum(cot.asset_mgr_delta_1w) ? '1W ' + formatCompactContracts(cot.asset_mgr_delta_1w, true) + ' 手' : '';
+    const levTone = isNum(cot.lev_net) ? (toNum(cot.lev_net) >= 0 ? 'cool' : 'hot') : 'neutral';
+    const amTone = isNum(cot.asset_mgr_net) ? (toNum(cot.asset_mgr_net) >= 0 ? 'anchor' : 'warn') : 'neutral';
+
+    return (
+      '<article class="data-sheet cot-card">' +
+      '<div class="sheet-header">' +
+      '<div class="sheet-title-group">' +
+      '<div class="cot-title-line">' +
+      '<span class="cot-code-stamp">' + escapeHtml(cot.code) + '</span>' +
+      '<h4 class="sheet-title">' + escapeHtml(cot.name) + '</h4>' +
+      '</div>' +
+      '<p class="sheet-subtitle tabular">' + escapeHtml(cot.exchange || 'CME') + ' · 代码 ' + escapeHtml(cot.contract_code) + ' · 截至 ' + escapeHtml(cot.latest_date || 'N/A') + ' · OI ' + escapeHtml(formatCompactContracts(cot.open_interest, false)) + '</p>' +
+      '</div>' +
+      '<span class="status-stamp is-' + crowd.tone + ' tabular">' + escapeHtml(crowd.text) + '</span>' +
+      '</div>' +
+      (cot.focus ? '<p class="cot-focus-note">' + escapeHtml(cot.focus) + '</p>' : '') +
+      '<div class="cot-dual-metrics">' +
+      '<div class="cot-metric-box">' +
+      '<div class="cot-metric-head">' +
+      '<span class="cot-metric-label"><span class="tt-dot" style="background:' + C.COLORS.vermilion + '"></span>杠杆基金净头寸</span>' +
+      (lev1w ? '<span class="cot-metric-delta tabular">' + escapeHtml(lev1w) + '</span>' : '') +
+      '</div>' +
+      '<div class="cot-metric-val tabular tone-' + levTone + '">' + escapeHtml(levMain) + (isPct ? ' <small>OI</small>' : ' <small>手</small>') + '</div>' +
+      C.renderPercentileBarHTML(null, cot.lev_percentile_3y, crowd.tone) +
+      '</div>' +
+      '<div class="cot-metric-box">' +
+      '<div class="cot-metric-head">' +
+      '<span class="cot-metric-label"><span class="tt-dot" style="background:' + C.COLORS.navy + '"></span>资管机构净头寸</span>' +
+      (am1w ? '<span class="cot-metric-delta tabular">' + escapeHtml(am1w) + '</span>' : '') +
+      '</div>' +
+      '<div class="cot-metric-val tabular tone-' + amTone + '">' + escapeHtml(amMain) + (isPct ? ' <small>OI</small>' : ' <small>手</small>') + '</div>' +
+      C.renderPercentileBarHTML(null, cot.asset_mgr_percentile_3y, 'anchor') +
+      '</div>' +
+      '</div>' +
+      '<div class="chart-host" id="chart-cot-' + escapeHtml(cot.code) + '"></div>' +
+      '</article>'
+    );
+  }
+
+  function renderCrossAssetRatioSheet(title, chartId, s, guide) {
+    const tag = buildObjectiveTag(s);
+    const dec = inferDecimals(s);
+    return (
+      '<div class="data-sheet">' +
+      '<div class="sheet-header">' +
+      '<div class="sheet-title-group">' +
+      '<h4 class="sheet-title">' + escapeHtml(title) + '</h4>' +
+      '<p class="sheet-subtitle tabular">最新：' + escapeHtml((s && s.latest && s.latest.date) || 'N/A') + ' · ' + escapeHtml((s && s.source_series) || '') + '</p>' +
+      '</div>' +
+      '<span class="status-stamp is-' + tag.tone + '">' + escapeHtml(tag.text) + '</span>' +
+      '</div>' +
+      readingGuideHTML(guide) +
+      '<div class="metric-primary-row">' +
+      '<span class="metric-value-lg tabular">' + renderSeriesValue(s, { decimals: dec }) + '</span>' +
+      (formatSeriesDelta(s) ? '<span class="metric-delta tabular tone-' + tag.tone + '">' + escapeHtml(formatSeriesDelta(s)) + '</span>' : '') +
+      '</div>' +
+      '<div class="chart-host" id="' + chartId + '"></div>' +
+      C.renderPercentileBarHTML(s && s.latest ? s.latest.percentile_5y : null, s && s.latest ? s.latest.percentile_3y : null, tag.tone) +
+      '</div>'
+    );
+  }
+
+  function bindDeskInteractions(desk) {
+    const anchorBar = document.getElementById('desk-anchor-bar');
+    if (anchorBar) {
+      anchorBar.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-jump]');
+        if (!btn) return;
+        const target = document.getElementById(btn.dataset.jump);
+        if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
+
+    const volLeftCtrl = document.getElementById('desk-vol-left-ctrl');
+    if (volLeftCtrl) {
+      volLeftCtrl.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-vol-left]');
+        if (!btn) return;
+        state.deskVolLeftMode = btn.dataset.volLeft;
+        volLeftCtrl.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('is-active', b === btn));
+        const titleEl = document.getElementById('desk-vol-left-title');
+        if (titleEl) titleEl.textContent = getDeskVolLeftTitle();
+        drawDeskVolLeftChart();
+      });
+    }
+
+    const volRightCtrl = document.getElementById('desk-vol-right-ctrl');
+    if (volRightCtrl) {
+      volRightCtrl.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-vol-right]');
+        if (!btn) return;
+        state.deskVolRightMode = btn.dataset.volRight;
+        volRightCtrl.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('is-active', b === btn));
+        const titleEl = document.getElementById('desk-vol-right-title');
+        if (titleEl) titleEl.textContent = getDeskVolRightTitle();
+        drawDeskVolRightChart();
+      });
+    }
+
+    const cotCtrl = document.getElementById('desk-cot-unit-ctrl');
+    const cotGrid = document.getElementById('desk-cot-grid');
+    if (cotCtrl && cotGrid) {
+      cotCtrl.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-cot-unit]');
+        if (!btn) return;
+        state.deskCotUnit = btn.dataset.cotUnit;
+        cotCtrl.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('is-active', b === btn));
+        const cotList = Array.isArray(desk.cot_positioning) ? desk.cot_positioning : [];
+        cotGrid.innerHTML = cotList.map(renderDeskCotCardHTML).join('');
+        drawDeskCotCharts(cotList);
+      });
+    }
+
+    const cuAuBtn = document.getElementById('btn-toggle-cuau-dgs10');
+    if (cuAuBtn) {
+      cuAuBtn.addEventListener('click', () => {
+        state.deskCuAuOverlayDgs10 = !state.deskCuAuOverlayDgs10;
+        cuAuBtn.textContent = state.deskCuAuOverlayDgs10 ? '隐藏 10Y 美债叠加' : '叠加 10Y 美债';
+        drawDeskCuAuChart();
+      });
+    }
+
+    const creditCtrl = document.getElementById('desk-credit-ctrl');
+    if (creditCtrl) {
+      creditCtrl.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-desk-credit]');
+        if (!btn) return;
+        state.deskCreditTab = btn.dataset.deskCredit;
+        creditCtrl.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('is-active', b === btn));
+        const titleEl = document.getElementById('desk-credit-title');
+        if (titleEl) {
+          titleEl.textContent = state.deskCreditTab === 'oas'
+            ? '信用利差分层（IG OAS vs HY OAS）'
+            : '美日套息汇率（USD / JPY）';
+        }
+        drawDeskCreditFxChart();
+      });
+    }
+  }
+
+  function drawDeskVolLeftChart() {
+    const host = document.getElementById('chart-desk-vol-left');
+    if (!host) return;
+    if (state.deskVolLeftMode === 'ratio9d') {
+      const r9d = getSeries('desk', 'VIX9D_VIX_RATIO');
+      C.renderLineChart(host, {
+        windowKey: state.timeWindow,
+        height: 295,
+        leftUnit: 'ratio',
+        leftDecimals: 2,
+        thresholds: [{ value: 1.0, label: '1.00 短期事件溢价线', tone: 'warn' }],
+        series: [{
+          key: 'VIX9D_VIX_RATIO',
+          name: 'VIX9D / VIX 短期比',
+          data: r9d ? r9d.history : [],
+          color: C.COLORS.ochre,
+          area: true,
+          unit: 'ratio',
+          decimals: 3
+        }]
+      });
+    } else if (state.deskVolLeftMode === 'levels') {
+      const vix = getSeries('markets', 'VIXCLS');
+      const vix3m = getSeries('desk', 'VIX3M');
+      C.renderLineChart(host, {
+        windowKey: state.timeWindow,
+        height: 295,
+        leftDecimals: 1,
+        thresholds: [{ value: 20, label: '20 波动中枢', tone: 'warn' }],
+        series: [
+          { key: 'VIXCLS', name: 'VIX (30D)', data: vix ? vix.history : [], color: C.COLORS.vermilion, unit: 'pts', decimals: 2 },
+          { key: 'VIX3M', name: 'VIX3M (3M)', data: vix3m ? vix3m.history : [], color: C.COLORS.navy, dash: '4 3', unit: 'pts', decimals: 2 }
+        ]
+      });
+    } else {
+      const r3m = getSeries('desk', 'VIX_VIX3M_RATIO');
+      C.renderLineChart(host, {
+        windowKey: state.timeWindow,
+        height: 295,
+        leftUnit: 'ratio',
+        leftDecimals: 2,
+        thresholds: [{ value: 1.0, label: '1.00 贴水倒挂红线', tone: 'hot' }],
+        series: [{
+          key: 'VIX_VIX3M_RATIO',
+          name: 'VIX / VIX3M 期限比',
+          data: r3m ? r3m.history : [],
+          color: C.COLORS.navy,
+          area: true,
+          unit: 'ratio',
+          decimals: 3
+        }]
+      });
+    }
+  }
+
+  function drawDeskVolRightChart() {
+    const host = document.getElementById('chart-desk-vol-right');
+    if (!host) return;
+    if (state.deskVolRightMode === 'vvix') {
+      const vvix = getSeries('desk', 'VVIX');
+      C.renderLineChart(host, {
+        windowKey: state.timeWindow,
+        height: 195,
+        leftDecimals: 0,
+        thresholds: [
+          { value: 110, label: '110 观察线', tone: 'warn', align: 'left' },
+          { value: 125, label: '125 警戒线', tone: 'hot' }
+        ],
+        series: [{ key: 'VVIX', name: 'CBOE VVIX', data: vvix ? vvix.history : [], color: C.COLORS.ochre, area: true, unit: 'pts', decimals: 2 }]
+      });
+    } else if (state.deskVolRightMode === 'skew') {
+      const skew = getSeries('desk', 'SKEW');
+      C.renderLineChart(host, {
+        windowKey: state.timeWindow,
+        height: 195,
+        leftDecimals: 0,
+        thresholds: [
+          { value: 135, label: '135 观察线', tone: 'warn', align: 'left' },
+          { value: 145, label: '145 警戒线', tone: 'hot' }
+        ],
+        series: [{ key: 'SKEW', name: 'CBOE SKEW', data: skew ? skew.history : [], color: C.COLORS.navy, area: true, unit: 'pts', decimals: 2 }]
+      });
+    } else {
+      const move = getSeries('desk', 'MOVE');
+      C.renderLineChart(host, {
+        windowKey: state.timeWindow,
+        height: 195,
+        leftDecimals: 0,
+        thresholds: [
+          { value: 100, label: '100 警戒线', tone: 'warn', align: 'left' },
+          { value: 120, label: '120 抵押品承压', tone: 'hot' }
+        ],
+        series: [{ key: 'MOVE', name: 'ICE BofA MOVE', data: move ? move.history : [], color: C.COLORS.vermilion, area: true, unit: 'pts', decimals: 2 }],
+        emptyTitle: 'MOVE 债市波动率暂不可用',
+        emptySub: getUnavailableHint(move)
+      });
+    }
+  }
+
+  function drawDeskCotCharts(cotList) {
+    const isPct = state.deskCotUnit === 'pct_oi';
+    (cotList || []).forEach((cot) => {
+      const host = document.getElementById('chart-cot-' + cot.code);
+      if (!host) return;
+      const hist = Array.isArray(cot.history) ? cot.history : [];
+      const levPts = hist.map((p) => ({ date: p.date, value: isPct ? p.lev_net_pct_oi : p.lev_net }));
+      const amPts = hist.map((p) => ({ date: p.date, value: isPct ? p.asset_mgr_net_pct_oi : p.asset_mgr_net }));
+      C.renderLineChart(host, {
+        windowKey: state.timeWindow,
+        height: 200,
+        leftUnit: isPct ? '%' : 'contracts_axis',
+        leftDecimals: isPct ? 0 : undefined,
+        includeZero: true,
+        thresholds: [{ value: 0, label: '0 轴多空分水岭', tone: 'neutral' }],
+        series: [
+          {
+            key: cot.code + '_LEV',
+            name: '杠杆基金净头寸',
+            data: levPts,
+            color: C.COLORS.vermilion,
+            unit: isPct ? '%' : '手',
+            decimals: isPct ? 2 : 0
+          },
+          {
+            key: cot.code + '_AM',
+            name: '资管机构净头寸',
+            data: amPts,
+            color: C.COLORS.navy,
+            unit: isPct ? '%' : '手',
+            decimals: isPct ? 2 : 0
+          }
+        ],
+        emptyTitle: cot.name + ' COT 历史暂不可用',
+        emptySub: '待 CFTC TFF 官方接口返回周频持仓历史。'
+      });
+    });
+  }
+
+  function drawDeskCuAuChart() {
+    const host = document.getElementById('chart-desk-cu-au');
+    if (!host) return;
+    const cuAu = getSeries('desk', 'COPPER_GOLD_RATIO');
+    const dgs10 = getSeries('markets', 'DGS10');
+    const series = [
+      {
+        key: 'COPPER_GOLD_RATIO',
+        name: '铜金比 (×1000)',
+        data: cuAu ? cuAu.history : [],
+        color: C.COLORS.ochre,
+        area: !state.deskCuAuOverlayDgs10,
+        axis: 'left',
+        unit: 'ratio',
+        decimals: 3
+      }
+    ];
+    if (state.deskCuAuOverlayDgs10 && isSeriesAvailable(dgs10)) {
+      series.push({
+        key: 'DGS10',
+        name: '10Y 美债 (右轴)',
+        data: dgs10.history,
+        color: C.COLORS.navy,
+        dash: '4 3',
+        axis: 'right',
+        unit: '%',
+        decimals: 2
+      });
+    }
+    C.renderLineChart(host, {
+      windowKey: state.timeWindow,
+      height: 215,
+      leftUnit: 'ratio',
+      leftDecimals: 2,
+      rightUnit: '%',
+      rightDecimals: 2,
+      series,
+      emptyTitle: '铜金比暂不可用',
+      emptySub: getUnavailableHint(cuAu)
+    });
+  }
+
+  function drawDeskCreditFxChart() {
+    const host = document.getElementById('chart-desk-credit-fx');
+    if (!host) return;
+    if (state.deskCreditTab === 'usdjpy') {
+      const fx = getSeries('desk', 'DEXJPUS');
+      C.renderLineChart(host, {
+        windowKey: state.timeWindow,
+        height: 215,
+        leftDecimals: 1,
+        thresholds: [{ value: 155, label: '155 日元干预关注区', tone: 'warn' }],
+        series: [{
+          key: 'DEXJPUS',
+          name: 'USD / JPY 即期汇率',
+          data: fx ? fx.history : [],
+          color: C.COLORS.navy,
+          area: true,
+          unit: 'JPY',
+          decimals: 2
+        }],
+        emptyTitle: 'USD / JPY 汇率（DEXJPUS）待 FRED_API_KEY 同步',
+        emptySub: getUnavailableHint(fx)
+      });
+    } else {
+      const hy = getSeries('markets', 'BAMLH0A0HYM2');
+      const ig = getSeries('desk', 'BAMLC0A0CM');
+      const series = [];
+      if (isSeriesAvailable(hy)) {
+        series.push({
+          key: 'BAMLH0A0HYM2',
+          name: '高收益债 HY OAS',
+          data: hy.history,
+          color: C.COLORS.vermilion,
+          axis: 'left',
+          unit: '%',
+          decimals: 2
+        });
+      }
+      if (isSeriesAvailable(ig)) {
+        series.push({
+          key: 'BAMLC0A0CM',
+          name: '投资级 IG OAS',
+          data: ig.history,
+          color: C.COLORS.navy,
+          axis: 'left',
+          unit: '%',
+          decimals: 2
+        });
+      }
+      C.renderLineChart(host, {
+        windowKey: state.timeWindow,
+        height: 215,
+        leftUnit: '%',
+        leftDecimals: 1,
+        thresholds: [{ value: 4.0, label: 'HY 400bps 压力警示', tone: 'warn' }],
+        series,
+        emptyTitle: '信用利差序列暂不可用',
+        emptySub: getUnavailableHint(ig)
+      });
+    }
+  }
+
+  function drawDeskCharts(desk) {
+    const volCurveHost = document.getElementById('chart-desk-vol-curve');
+    if (volCurveHost) {
+      C.renderVolCurveChart(volCurveHost, {
+        points: Array.isArray(desk.vol_curve_snapshot) ? desk.vol_curve_snapshot : [],
+        height: 126
+      });
+    }
+    drawDeskVolLeftChart();
+    drawDeskVolRightChart();
+    drawDeskCotCharts(Array.isArray(desk.cot_positioning) ? desk.cot_positioning : []);
+
+    const iwmSpy = getSeries('desk', 'IWM_SPY_RATIO');
+    const iwmHost = document.getElementById('chart-desk-iwm-spy');
+    if (iwmHost) {
+      C.renderLineChart(iwmHost, {
+        windowKey: state.timeWindow,
+        height: 215,
+        leftUnit: 'ratio',
+        leftDecimals: 3,
+        series: [{
+          key: 'IWM_SPY_RATIO',
+          name: 'IWM / SPY 风险偏好比',
+          data: iwmSpy ? iwmSpy.history : [],
+          color: C.COLORS.navy,
+          area: true,
+          unit: 'ratio',
+          decimals: 4
+        }],
+        emptyTitle: 'IWM / SPY 暂不可用',
+        emptySub: getUnavailableHint(iwmSpy)
+      });
+    }
+
+    const rspSpy = getSeries('desk', 'RSP_SPY_RATIO');
+    const rspHost = document.getElementById('chart-desk-rsp-spy');
+    if (rspHost) {
+      C.renderLineChart(rspHost, {
+        windowKey: state.timeWindow,
+        height: 215,
+        leftUnit: 'ratio',
+        leftDecimals: 3,
+        series: [{
+          key: 'RSP_SPY_RATIO',
+          name: 'RSP / SPY 市场广度比',
+          data: rspSpy ? rspSpy.history : [],
+          color: C.COLORS.pine,
+          area: true,
+          unit: 'ratio',
+          decimals: 4
+        }],
+        emptyTitle: 'RSP / SPY 暂不可用',
+        emptySub: getUnavailableHint(rspSpy)
+      });
+    }
+
+    drawDeskCuAuChart();
+    drawDeskCreditFxChart();
   }
 
   // =========================================================================
@@ -3125,6 +3995,7 @@
   function renderLaborView(root) {
     const lab = state.data.labor || {};
     const icsa = getSeries('labor', 'ICSA');
+    const ccsa = getSeries('labor', 'CCSA');
     const jolts = getSeries('labor', 'JTSJOL');
     const nfp = getSeries('labor', 'NFP_PAYROLLS');
     const unrate = getSeries('labor', 'UNRATE');
@@ -3143,34 +4014,42 @@
       '<div class="view-header">' +
       '<div>' +
       '<h2 class="view-title">就业与工资</h2>' +
-      '<p class="view-lead">遵循「周度高频领先（初请）→ 月度同步（非农/失业率/时薪）→ 萨姆规则衰退红线」监测顺序；滞后季度 ECI 默认收于次级深度区。</p>' +
+      '<p class="view-lead">遵循「周度高频领先（初请 ICSA + 续请 CCSA）→ 月度同步（非农/失业率/时薪）→ 萨姆规则衰退红线」监测顺序；滞后季度 ECI 默认收于次级深度区。</p>' +
       '</div>' +
       '</div>' +
 
       // Top 4-Col Broadsheet Strip
       '<section class="editorial-section">' +
       '<div class="broadsheet-4col">' +
-      renderLaborKpiCol('周度初请失业金 ICSA', '高频领先拐点', icsa) +
+      renderLaborKpiCol('周度初请 & 续请失业金', 'ICSA / CCSA 高频拐点', icsa, ccsa, '周度续请 CCSA') +
       renderLaborKpiCol('JOLTS 职位空缺', '劳动力需求热度', jolts) +
       renderLaborKpiCol('非农新增就业 NFP', '月度同步核心', nfp) +
-      renderLaborKpiCol('失业率 & 时薪同比', 'UNRATE / AHE YoY', unrate, ahe) +
+      renderLaborKpiCol('失业率 & 时薪同比', 'UNRATE / AHE YoY', unrate, ahe, '平均时薪同比 AHE') +
       '</div>' +
       '</section>' +
 
-      // Leading Signals Pair (ICSA + JOLTS)
+      // Leading Signals Trio (ICSA + CCSA + JOLTS)
       '<section class="editorial-section">' +
       '<div class="section-bar">' +
-      '<h3 class="section-title">领先指标：高频裁员与企业招聘需求</h3>' +
-      '<span class="section-meta">领先非农与失业率拐点</span>' +
+      '<h3 class="section-title">领先指标：高频裁员流入、续请滞留与企业招聘需求</h3>' +
+      '<span class="section-meta">领先非农与失业率拐点 · ICSA / CCSA / JOLTS</span>' +
       '</div>' +
-      '<div class="split-equal">' +
+      '<div class="split-3col">' +
       '<div class="data-sheet">' +
-      '<h4 class="sheet-title">周度初请失业金人数（ICSA）</h4>' +
-      readingGuideHTML('每周四发布，是劳动力市场边际恶化最快的高频信号；持续抬升往往先于月度失业率跳升。') +
+      '<h4 class="sheet-title">周度初请失业金（ICSA）</h4>' +
+      readingGuideHTML('每周四发布，是劳动力市场边际裁员最快的高频信号；持续抬升往往先于月度失业率跳升。') +
       '<div class="chart-host" id="chart-labor-icsa"></div>' +
       '</div>' +
       '<div class="data-sheet">' +
-      '<h4 class="sheet-title">JOLTS 职位空缺数（JTSJOL）</h4>' +
+      '<div class="sheet-header">' +
+      '<h4 class="sheet-title">周度续请失业金（CCSA）</h4>' +
+      '<span class="status-stamp is-' + buildObjectiveTag(ccsa).tone + '">' + escapeHtml(isSeriesAvailable(ccsa) ? formatValue(ccsa.latest.value, 'K', 0) : '待 FRED Key') + '</span>' +
+      '</div>' +
+      readingGuideHTML('续请人数衡量失业者找到新工作的耗时：若初请低位但续请持续攀升，说明企业冻结招聘、再就业难度加大。') +
+      '<div class="chart-host" id="chart-labor-ccsa"></div>' +
+      '</div>' +
+      '<div class="data-sheet">' +
+      '<h4 class="sheet-title">JOLTS 职位空缺（JTSJOL）</h4>' +
       readingGuideHTML('衡量企业用工需求松紧；空缺回落先压缩岗位冗余，随后才向实际裁员与工资增速传导。') +
       '<div class="chart-host" id="chart-labor-jolts"></div>' +
       '</div>' +
@@ -3245,6 +4124,15 @@
       emptySub: getUnavailableHint(icsa)
     });
 
+    C.renderLineChart(document.getElementById('chart-labor-ccsa'), {
+      windowKey: state.timeWindow,
+      height: 235,
+      series: [{ key: 'CCSA', name: '续请失业金 CCSA', data: ccsa ? ccsa.history : [], color: C.COLORS.vermilion, area: true, unit: (ccsa && ccsa.unit) || 'K', decimals: 0 }],
+      thresholds: ccsa && Array.isArray(ccsa.thresholds) ? ccsa.thresholds : [],
+      emptyTitle: '周度续请失业金（CCSA）暂缺',
+      emptySub: getUnavailableHint(ccsa)
+    });
+
     C.renderLineChart(document.getElementById('chart-labor-jolts'), {
       windowKey: state.timeWindow,
       height: 235,
@@ -3284,12 +4172,12 @@
     }
   }
 
-  function renderLaborKpiCol(title, sub, s, extraS) {
+  function renderLaborKpiCol(title, sub, s, extraS, extraLabel) {
     const tag = buildObjectiveTag(s);
     const valStr = isSeriesAvailable(s) ? formatValue(s.latest.value, s.unit || '', inferDecimals(s)) : 'N/A';
     const dStr = formatSeriesDelta(s);
     const extraHtml = extraS
-      ? '<div class="sub-metrics"><div class="sub-metric-row"><span class="sub-metric-k">平均时薪同比 AHE</span><span class="sub-metric-v tabular">' + renderSeriesValue(extraS) + '</span></div></div>'
+      ? '<div class="sub-metrics"><div class="sub-metric-row"><span class="sub-metric-k">' + escapeHtml(extraLabel || '辅助指标') + '</span><span class="sub-metric-v tabular">' + renderSeriesValue(extraS) + '</span></div></div>'
       : '<div class="sub-metrics"><div class="sub-metric-row"><span class="sub-metric-k">最新观测期</span><span class="sub-metric-v tabular">' + escapeHtml((s && s.latest && s.latest.date) || '—') + '</span></div></div>';
 
     return (
@@ -3379,12 +4267,17 @@
     const gdpReal = getSeries('growth', 'GDP_REAL_QOQ_SAAR');
     const indpro = getSeries('growth', 'INDPRO');
     const permit = getSeries('growth', 'PERMIT');
+    const rrsfs = getSeries('growth', 'RRSFS');
+
+    const rrsfsMomStr = (isSeriesAvailable(rrsfs) && isNum(rrsfs.latest.mom))
+      ? '环比 MoM ' + formatSignedDelta(rrsfs.latest.mom, '%', 2)
+      : '';
 
     root.innerHTML =
       '<div class="view-header">' +
       '<div>' +
       '<h2 class="view-title">经济增长</h2>' +
-      '<p class="view-lead">以亚特兰大联储 GDPNow 填补季度官方 GDP 发布空窗，并采用稳定免费的官方实体序列（工业产出 + 新屋营建许可）追踪周期领先信号。</p>' +
+      '<p class="view-lead">以亚特兰大联储 GDPNow 填补季度官方 GDP 发布空窗，并采用稳定免费的官方真钱实体序列（工业产出 + 新屋营建许可 + 实际零售销售）追踪周期领先信号。</p>' +
       '</div>' +
       '</div>' +
 
@@ -3399,20 +4292,22 @@
       '<div class="kpi-ribbon">' +
       kpiRibbonItem('亚特兰大联储 GDPNow', renderSeriesValue(gdpNow), (gdpNow && gdpNow.latest && gdpNow.latest.date) ? '更新于 ' + gdpNow.latest.date : '', 'warn') +
       kpiRibbonItem('官方实际 GDP 折年率', renderSeriesValue(gdpReal), (gdpReal && gdpReal.latest && gdpReal.latest.date) ? '最新季度 ' + gdpReal.latest.date : '', 'anchor') +
+      kpiRibbonItem('实际零售销售 RRSFS', renderSeriesValue(rrsfs), rrsfsMomStr || '剔除通胀消费硬指标', inferSeriesTone(rrsfs)) +
       '</div>' +
       '<div class="chart-host" id="chart-growth-gdp"></div>' +
       '</div>' +
       '</section>' +
 
-      // Physical Leading Signals (INDPRO & PERMIT)
+      // Physical Leading Signals (INDPRO & PERMIT & RRSFS)
       '<section class="editorial-section">' +
       '<div class="section-bar">' +
-      '<h3 class="section-title">实体领先信号（替代下架的 ISM PMI）</h3>' +
-      '<span class="section-meta">稳定免费官方高频实体序列 · Federal Reserve / Census Bureau</span>' +
+      '<h3 class="section-title">实体真钱领先信号（替代软数据问卷）</h3>' +
+      '<span class="section-meta">工业产出 + 新屋营建许可 + 实际零售销售 · Federal Reserve / Census Bureau</span>' +
       '</div>' +
-      '<div class="split-equal">' +
+      '<div class="split-3col">' +
       renderGrowthSignalSheet('工业产出指数（INDPRO）', 'chart-growth-indpro', indpro, '衡量美国制造业、采矿与公用事业实际产出，客观替代商业版权受限的 ISM 制造业调查指数。') +
       renderGrowthSignalSheet('新屋营建许可（PERMIT）', 'chart-growth-permit', permit, '地产是对利率最敏感的周期先行部门，营建许可领先新屋开工与居民耐用品消费。') +
+      renderGrowthSignalSheet('实际零售销售同比（RRSFS）', 'chart-growth-rrsfs', rrsfs, '剔除通胀后的真实零售与餐饮消费同比/环比增速，真金白银检验占美国 GDP 近七成的居民消费韧性。', rrsfsMomStr) +
       '</div>' +
       '</section>' +
 
@@ -3462,10 +4357,23 @@
       emptyTitle: '新屋营建许可（PERMIT）暂缺',
       emptySub: getUnavailableHint(permit)
     });
+
+    C.renderLineChart(document.getElementById('chart-growth-rrsfs'), {
+      windowKey: state.timeWindow,
+      height: 210,
+      leftUnit: '%',
+      leftDecimals: 1,
+      thresholds: [{ value: 0, label: '0.0% 荣枯线', tone: 'hot' }],
+      series: [{ key: 'RRSFS', name: '实际零售销售同比 RRSFS', data: rrsfs ? rrsfs.history : [], color: C.COLORS.ochre, area: true, unit: '%', decimals: 2 }],
+      emptyTitle: '实际零售销售（RRSFS）暂缺',
+      emptySub: getUnavailableHint(rrsfs)
+    });
   }
 
-  function renderGrowthSignalSheet(title, chartId, s, guide) {
+  function renderGrowthSignalSheet(title, chartId, s, guide, extraSub) {
     const tag = buildObjectiveTag(s);
+    const deltaStr = formatSeriesDelta(s);
+    const subNote = [deltaStr, extraSub].filter(Boolean).join(' · ');
     return (
       '<div class="data-sheet">' +
       '<div class="sheet-header">' +
@@ -3475,7 +4383,7 @@
       readingGuideHTML(guide) +
       '<div class="metric-primary-row">' +
       '<span class="metric-value-lg tabular">' + renderSeriesValue(s) + '</span>' +
-      (formatSeriesDelta(s) ? '<span class="metric-delta tabular tone-' + tag.tone + '">' + escapeHtml(formatSeriesDelta(s)) + '</span>' : '') +
+      (subNote ? '<span class="metric-delta tabular tone-' + tag.tone + '">' + escapeHtml(subNote) + '</span>' : '') +
       '</div>' +
       '<div class="chart-host" id="' + chartId + '"></div>' +
       C.renderPercentileBarHTML(s && s.latest ? s.latest.percentile_5y : null, s && s.latest ? s.latest.percentile_3y : null, tag.tone) +
@@ -3731,6 +4639,9 @@
       switch (state.route) {
         case 'markets':
           renderMarketsView(root);
+          break;
+        case 'desk':
+          renderDeskView(root);
           break;
         case 'inflation':
           renderInflationView(root);

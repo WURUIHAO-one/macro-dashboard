@@ -35,6 +35,7 @@ V2_FILES = [
     "manifest.json",
     "overview.json",
     "markets-liquidity.json",
+    "desk-vol-positioning.json",
     "inflation.json",
     "labor.json",
     "growth.json",
@@ -42,7 +43,7 @@ V2_FILES = [
     "fed-speakers.json",
 ]
 
-ALLOWED_SOURCES = {"FRED", "BLS", "BEA", "Treasury", "NYFed", "CBOE", "Fed", "EIA", "Existing"}
+ALLOWED_SOURCES = {"FRED", "BLS", "BEA", "Treasury", "NYFed", "CBOE", "Fed", "EIA", "Yahoo", "CFTC", "Existing"}
 ALLOWED_STATUS = {"ok", "partial", "unavailable"}
 ALLOWED_DIRECTION = {
     "higher_is_hotter",
@@ -122,6 +123,21 @@ PILLAR_SERIES_KEYS = {
         "WRESBAL",
         "DGS2_EFFR_SPREAD",
         "ACM_TP10",
+        "TOTBKCR",
+    },
+    "desk-vol-positioning.json": {
+        "VIX9D",
+        "VIX3M",
+        "VVIX",
+        "SKEW",
+        "VIX_VIX3M_RATIO",
+        "VIX9D_VIX_RATIO",
+        "MOVE",
+        "IWM_SPY_RATIO",
+        "RSP_SPY_RATIO",
+        "COPPER_GOLD_RATIO",
+        "DEXJPUS",
+        "BAMLC0A0CM",
     },
     "inflation.json": {
         "PPI_YOY",
@@ -137,6 +153,7 @@ PILLAR_SERIES_KEYS = {
     },
     "labor.json": {
         "ICSA",
+        "CCSA",
         "JTSJOL",
         "NFP_PAYROLLS",
         "UNRATE",
@@ -149,6 +166,7 @@ PILLAR_SERIES_KEYS = {
         "GDP_REAL_QOQ_SAAR",
         "INDPRO",
         "PERMIT",
+        "RRSFS",
     },
 }
 
@@ -305,6 +323,7 @@ class Validator:
 
         # 4. File-specific contract checks
         self._validate_markets(loaded.get("markets-liquidity.json"))
+        self._validate_desk(loaded.get("desk-vol-positioning.json"))
         self._validate_inflation(loaded.get("inflation.json"))
         self._validate_labor(loaded.get("labor.json"))
         self._validate_growth(loaded.get("growth.json"))
@@ -433,6 +452,89 @@ class Validator:
                             self.err(f"fed_policy_directives.recent_releases[{idx}]: missing '{rk}'")
                     if rel.get("category") not in {"monetary", "regulatory", "liquidity", "legislation"}:
                         self.err(f"fed_policy_directives.recent_releases[{idx}]: invalid category {rel.get('category')!r}")
+
+    def _validate_desk(self, doc: Any) -> None:
+        if not isinstance(doc, dict):
+            return
+        for key in ("meta", "vol_curve_snapshot", "cot_positioning", "series"):
+            if key not in doc:
+                self.err(f"desk-vol-positioning.json: missing top-level key '{key}'")
+
+        snap = doc.get("vol_curve_snapshot")
+        expected_tenors = ["9D", "30D", "3M"]
+        if not isinstance(snap, list) or len(snap) != 3:
+            self.err("desk-vol-positioning.json.vol_curve_snapshot: must be list of 3 tenors (9D, 30D, 3M)")
+        else:
+            got_tenors = [pt.get("tenor") if isinstance(pt, dict) else None for pt in snap]
+            if got_tenors != expected_tenors:
+                self.err(f"desk-vol-positioning.json.vol_curve_snapshot: expected tenors {expected_tenors}, got {got_tenors}")
+            for idx, pt in enumerate(snap):
+                if not isinstance(pt, dict):
+                    continue
+                val = pt.get("value")
+                if val is not None and (not isinstance(val, (int, float)) or isinstance(val, bool)):
+                    self.err(f"desk-vol-positioning.json.vol_curve_snapshot[{idx}].value invalid: {val!r}")
+
+        cots = doc.get("cot_positioning")
+        expected_codes = ["ES", "NQ", "ZN", "6J"]
+        cot_req_keys = {
+            "code",
+            "name",
+            "en_name",
+            "contract_code",
+            "status",
+            "latest_date",
+            "open_interest",
+            "lev_net",
+            "lev_net_pct_oi",
+            "lev_delta_1w",
+            "lev_percentile_3y",
+            "asset_mgr_net",
+            "asset_mgr_net_pct_oi",
+            "asset_mgr_delta_1w",
+            "asset_mgr_percentile_3y",
+            "history",
+        }
+        if not isinstance(cots, list) or len(cots) != 4:
+            self.err("desk-vol-positioning.json.cot_positioning: must be list of 4 contracts (ES, NQ, ZN, 6J)")
+        else:
+            got_codes = [c.get("code") if isinstance(c, dict) else None for c in cots]
+            if got_codes != expected_codes:
+                self.err(f"desk-vol-positioning.json.cot_positioning: expected codes {expected_codes}, got {got_codes}")
+            for idx, c in enumerate(cots):
+                if not isinstance(c, dict):
+                    self.err(f"desk-vol-positioning.json.cot_positioning[{idx}]: must be object")
+                    continue
+                missing = cot_req_keys - set(c.keys())
+                if missing:
+                    self.err(f"desk-vol-positioning.json.cot_positioning[{idx}]: missing keys {sorted(missing)}")
+                if c.get("status") not in ALLOWED_STATUS:
+                    self.err(f"desk-vol-positioning.json.cot_positioning[{idx}]: invalid status {c.get('status')!r}")
+                for pk in ("lev_percentile_3y", "asset_mgr_percentile_3y"):
+                    pv = c.get(pk)
+                    if pv is not None:
+                        if not isinstance(pv, (int, float)) or isinstance(pv, bool) or not (0.0 <= pv <= 100.0):
+                            self.err(f"desk-vol-positioning.json.cot_positioning[{idx}].{pk}: out of [0,100]: {pv!r}")
+                hist = c.get("history")
+                if not isinstance(hist, list):
+                    self.err(f"desk-vol-positioning.json.cot_positioning[{idx}].history: must be list")
+                else:
+                    prev_d: str | None = None
+                    for hi, hp in enumerate(hist):
+                        if not isinstance(hp, dict):
+                            self.err(f"cot_positioning[{c.get('code')}].history[{hi}]: must be object")
+                            continue
+                        d = hp.get("date")
+                        if not isinstance(d, str) or not DATE_RE.match(d):
+                            self.err(f"cot_positioning[{c.get('code')}].history[{hi}]: invalid date {d!r}")
+                            continue
+                        if prev_d is not None and d <= prev_d:
+                            self.err(f"cot_positioning[{c.get('code')}].history[{hi}]: date {d} not strictly ascending after {prev_d}")
+                        prev_d = d
+                        for fk in ("lev_net", "asset_mgr_net", "lev_net_pct_oi", "asset_mgr_net_pct_oi", "open_interest"):
+                            fv = hp.get(fk)
+                            if not isinstance(fv, (int, float)) or isinstance(fv, bool):
+                                self.err(f"cot_positioning[{c.get('code')}].history[{hi}].{fk}: non-numeric {fv!r}")
 
     def _validate_inflation(self, doc: Any) -> None:
         if not isinstance(doc, dict):

@@ -107,12 +107,21 @@
       u = 'bp';
     } else if (u === 'USD/bbl') {
       u = '$/bbl';
+    } else if (u === 'contracts_axis') {
+      const negA = n < 0;
+      const absA = Math.abs(n);
+      if (absA >= 1000000) return (negA ? '-' : '') + (absA / 1000000).toFixed(1).replace(/\.0$/, '') + 'M';
+      if (absA >= 1000) return (negA ? '-' : '') + Math.round(absA / 1000) + 'K';
+      return (negA ? '-' : '') + String(Math.round(absA));
+    } else if (u === 'ratio') {
+      u = '';
+      if (decimals == null) decimals = Math.abs(n) < 1 ? 4 : 3;
     } else if (u === 'pts' || u === 'index') {
       u = '';
     }
     const neg = n < 0;
     const absN = Math.abs(n);
-    const d = decimals != null ? decimals : (u === '$T' ? 2 : u === '$B' ? (absN >= 100 ? 1 : 2) : (u === 'bp' || u === 'K' || u === '千人') ? 0 : (absN >= 1000 ? 0 : absN >= 100 ? 1 : 2));
+    const d = decimals != null ? decimals : (u === '$T' ? 2 : u === '$B' ? (absN >= 100 ? 1 : 2) : (u === 'bp' || u === 'K' || u === '千人' || u === '手') ? 0 : (absN >= 1000 ? 0 : absN >= 100 ? 1 : 2));
     const formatted = absN.toLocaleString('en-US', {
       minimumFractionDigits: d,
       maximumFractionDigits: d
@@ -384,7 +393,7 @@
           stroke: tick === 0 ? COLORS.rule : COLORS.grid,
           'stroke-width': tick === 0 ? 1.2 : 1
         }));
-        const leftAxisUnit = (leftUnit === '$T' || leftUnit === '$B' || leftUnit === '%' || leftUnit === 'bp' || leftUnit === 'bps')
+        const leftAxisUnit = (leftUnit === '$T' || leftUnit === '$B' || leftUnit === '%' || leftUnit === 'bp' || leftUnit === 'bps' || leftUnit === 'contracts_axis' || leftUnit === 'K')
           ? leftUnit
           : (leftUnit === 'USD/bbl' || leftUnit === '$/bbl' ? '$' : '');
         svg.appendChild(svgEl('text', {
@@ -495,11 +504,12 @@
           'stroke-dasharray': '5 4'
         }));
         if (th.label) {
+          const isLeft = th.align === 'left';
           const labelY = y - 5 < padTop + 11 ? y + 13 : y - 5;
           svg.appendChild(svgEl('text', {
-            x: padLeft + plotW - 4,
+            x: isLeft ? padLeft + 6 : padLeft + plotW - 4,
             y: labelY,
-            'text-anchor': 'end',
+            'text-anchor': isLeft ? 'start' : 'end',
             fill: col,
             'font-size': 10.5,
             'font-weight': 600,
@@ -1721,6 +1731,168 @@
     );
   }
 
+  // =========================================================================
+  // 10. Volatility Term Structure Snapshot Curve (9D -> 30D -> 3M)
+  // =========================================================================
+  function renderVolCurveChart(container, config) {
+    const rawPts = Array.isArray(config.points) ? config.points : [];
+    const pts = rawPts.filter((p) => p && isNum(p.value)).map((p) => ({
+      tenor: String(p.tenor || ''),
+      label: String(p.label || p.tenor || ''),
+      date: String(p.date || ''),
+      value: toNum(p.value)
+    }));
+    if (pts.length < 2) {
+      renderEmptyState(container, config.emptyTitle || '波动率曲面快照暂不可用', config.emptySub || '待 CBOE 波动率序列同步完成。');
+      return;
+    }
+
+    const v30 = pts.find((p) => p.tenor === '30D') || pts[1];
+    const v3m = pts.find((p) => p.tenor === '3M') || pts[pts.length - 1];
+    const isBackwardation = v30 && v3m && v30.value >= v3m.value;
+    const strokeCol = isBackwardation ? COLORS.vermilion : COLORS.pine;
+    const chartHeight = config.height || 136;
+
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const p of pts) {
+      if (p.value < lo) lo = p.value;
+      if (p.value > hi) hi = p.value;
+    }
+    const span = Math.max(2.5, hi - lo);
+    const domain = niceTicks(Math.max(0, lo - span * 0.35), hi + span * 0.4, 4);
+
+    observeResponsive(container, (measuredW) => {
+      const width = Math.max(260, measuredW || 480);
+      const height = chartHeight;
+      const padLeft = 52;
+      const padRight = 46;
+      const padTop = 24;
+      const padBottom = 26;
+      const plotW = Math.max(100, width - padLeft - padRight);
+      const plotH = Math.max(50, height - padTop - padBottom);
+
+      const xPos = (idx) => padLeft + (pts.length === 1 ? plotW / 2 : (idx / (pts.length - 1)) * plotW);
+      const yScale = (v) => padTop + plotH - ((v - domain.min) / (domain.max - domain.min || 1)) * plotH;
+
+      const svg = svgEl('svg', {
+        class: 'chart-svg',
+        viewBox: `0 0 ${width} ${height}`,
+        width,
+        height,
+        role: 'img',
+        'aria-label': config.ariaLabel || '当日波动率期限结构曲线'
+      });
+
+      // Horizontal grid lines
+      for (const tick of domain.ticks) {
+        const y = yScale(tick);
+        if (y < padTop - 2 || y > padTop + plotH + 2) continue;
+        svg.appendChild(svgEl('line', {
+          x1: padLeft,
+          x2: padLeft + plotW,
+          y1: y,
+          y2: y,
+          stroke: COLORS.grid,
+          'stroke-width': 1
+        }));
+        svg.appendChild(svgEl('text', {
+          x: padLeft - 6,
+          y: y + 3.5,
+          'text-anchor': 'end',
+          fill: COLORS.muted,
+          'font-size': 10.5,
+          class: 'tabular'
+        }, tick.toFixed(0)));
+      }
+
+      const coords = pts.map((p, idx) => ({ ...p, x: xPos(idx), y: yScale(p.value) }));
+      const lineD = coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ');
+      const baseY = padTop + plotH;
+      const areaD = `${lineD} L ${coords[coords.length - 1].x.toFixed(1)} ${baseY} L ${coords[0].x.toFixed(1)} ${baseY} Z`;
+
+      svg.appendChild(svgEl('path', {
+        d: areaD,
+        fill: strokeCol,
+        'fill-opacity': 0.08
+      }));
+      svg.appendChild(svgEl('path', {
+        d: lineD,
+        fill: 'none',
+        stroke: strokeCol,
+        'stroke-width': 2.2,
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round'
+      }));
+
+      // Vertical tenor guides, nodes, value callouts, and interactive hit targets
+      coords.forEach((c) => {
+        svg.appendChild(svgEl('line', {
+          x1: c.x,
+          x2: c.x,
+          y1: c.y,
+          y2: baseY,
+          stroke: COLORS.rule,
+          'stroke-width': 1,
+          'stroke-dasharray': '2.5 2.5'
+        }));
+        svg.appendChild(svgEl('circle', {
+          cx: c.x,
+          cy: c.y,
+          r: 4.5,
+          fill: strokeCol,
+          stroke: COLORS.surface,
+          'stroke-width': 2
+        }));
+        svg.appendChild(svgEl('text', {
+          x: c.x,
+          y: Math.max(12, c.y - 9),
+          'text-anchor': 'middle',
+          fill: COLORS.ink,
+          'font-size': 11.5,
+          'font-weight': 700,
+          class: 'tabular'
+        }, c.value.toFixed(2)));
+        svg.appendChild(svgEl('text', {
+          x: c.x,
+          y: height - 7,
+          'text-anchor': 'middle',
+          fill: COLORS.ink2,
+          'font-size': 11,
+          'font-weight': 600
+        }, c.label));
+
+        const hit = svgEl('circle', {
+          cx: c.x,
+          cy: c.y,
+          r: 18,
+          fill: 'transparent',
+          style: 'cursor:pointer'
+        });
+        const onEnter = (ev) => {
+          const clientX = ev.touches ? ev.touches[0].clientX : ev.clientX;
+          const clientY = ev.touches ? ev.touches[0].clientY : ev.clientY;
+          const diff30 = v30 ? c.value - v30.value : null;
+          const html =
+            '<div class="tt-date tabular"><span>' + escapeHtml(c.label) + '</span><span>' + escapeHtml(c.date) + '</span></div>' +
+            '<div class="tt-row"><span class="tt-label"><span class="tt-dot" style="background:' + strokeCol + '"></span>隐含波动率</span><span class="tt-val tabular">' + c.value.toFixed(2) + '</span></div>' +
+            (diff30 !== null && c.tenor !== '30D'
+              ? '<div class="tt-threshold tabular">较 30D VIX 利差：' + escapeHtml(formatSignedDelta(diff30, '', 2)) + ' pts</div>'
+              : '');
+          showTooltip(clientX, clientY, html);
+        };
+        hit.addEventListener('mousemove', onEnter);
+        hit.addEventListener('mouseleave', hideTooltip);
+        hit.addEventListener('touchstart', onEnter, { passive: true });
+        hit.addEventListener('touchend', hideTooltip);
+        svg.appendChild(hit);
+      });
+
+      container.innerHTML = '';
+      container.appendChild(svg);
+    });
+  }
+
   global.MacroCharts = {
     COLORS,
     BREAKDOWN_PALETTE,
@@ -1739,6 +1911,7 @@
     renderPercentileBarHTML,
     renderMiniStanceSVG,
     renderInlineSparklineSVG,
+    renderVolCurveChart,
     hideTooltip
   };
 })(window);

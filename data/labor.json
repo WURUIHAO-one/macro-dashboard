@@ -1,8 +1,8 @@
 {
   "meta": {
     "schema_version": "2.0",
-    "generated_at": "2026-12-18T17:31:36Z",
-    "as_of_date": "2026-12-17",
+    "generated_at": "2026-12-18T18:09:18Z",
+    "as_of_date": "2026-12-18",
     "sources": [
       "BLS",
       "Existing"
@@ -1342,6 +1342,47 @@
           "value": 181.0
         }
       ],
+      "history_mom": [],
+      "history_3m_ann": []
+    },
+    "CCSA": {
+      "id": "CCSA",
+      "name": "周度续请失业金人数",
+      "en_name": "Continued Claims (Insured Unemployment)",
+      "pillar": "labor",
+      "tier": "tier1",
+      "priority": "primary",
+      "unit": "K",
+      "frequency": "weekly",
+      "source": "FRED",
+      "source_series": "CCSA",
+      "status": "unavailable",
+      "latest": {
+        "date": null,
+        "value": null,
+        "previous_date": null,
+        "previous_value": null,
+        "delta": null,
+        "delta_unit": "K",
+        "yoy": null,
+        "mom": null,
+        "ann_3m": null,
+        "ann_6m": null,
+        "percentile_3y": null,
+        "percentile_5y": null,
+        "consensus": null,
+        "surprise": null
+      },
+      "thresholds": [
+        {
+          "value": 1950.0,
+          "label": "1,950K 滞留警戒",
+          "tone": "warning"
+        }
+      ],
+      "direction_semantics": "higher_is_stress",
+      "description": "美国劳工部每周持续申领失业金人数（季调，千人），衡量失业者再就业难度与劳动力市场滞留压力（需要配置 FRED_API_KEY）",
+      "history": [],
       "history_mom": [],
       "history_3m_ann": []
     },

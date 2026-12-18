@@ -2889,6 +2889,140 @@ button, select, input {
 }
 
 /* ==========================================================================
+   Prop Desk (#desk) — Vol Curve, CFTC COT & Cross-Asset Tape
+   ========================================================================== */
+
+.desk-curve-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.desk-curve-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.desk-curve-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+}
+
+.chart-host.is-volcurve {
+  min-height: 126px;
+}
+
+.desk-right-divider {
+  border-top: 1px solid var(--rule);
+  margin: 2px 0;
+}
+
+.cot-grid,
+.cross-asset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  align-items: stretch;
+}
+
+.cot-grid > *,
+.cross-asset-grid > * {
+  min-width: 0;
+}
+
+.cot-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cot-code-stamp {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 1px 7px;
+  background: var(--ink);
+  color: var(--paper);
+  border-radius: var(--radius-sm);
+}
+
+.cot-focus-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-2);
+  padding: 6px 10px;
+  background: var(--paper);
+  border-left: 2px solid var(--navy);
+}
+
+.cot-dual-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  padding: 10px 0;
+  border-top: 1px solid var(--rule-soft);
+  border-bottom: 1px solid var(--rule-soft);
+}
+
+.cot-metric-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.cot-metric-box:first-child {
+  padding-right: 12px;
+  border-right: 1px solid var(--rule-soft);
+}
+
+.cot-metric-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cot-metric-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.cot-metric-delta {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.cot-metric-val {
+  font-family: var(--font-serif);
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.cot-metric-val small {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+/* ==========================================================================
    Responsive Breakpoints (1440px → 1024px → 768px → 390px)
    ========================================================================== */
 
@@ -2927,7 +3061,9 @@ button, select, input {
 @media (max-width: 900px) {
   .split-asymmetric,
   .split-equal,
-  .split-3col {
+  .split-3col,
+  .cot-grid,
+  .cross-asset-grid {
     grid-template-columns: 1fr;
   }
 
@@ -3061,6 +3197,18 @@ button, select, input {
 
   .metric-value-lg {
     font-size: 26px;
+  }
+
+  .cot-dual-metrics {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .cot-metric-box:first-child {
+    padding-right: 0;
+    padding-bottom: 10px;
+    border-right: 0;
+    border-bottom: 1px solid var(--rule-soft);
   }
 
   .risk-queue {

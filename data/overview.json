@@ -1,6 +1,6 @@
 {
-  "as_of_date": "2026-12-17",
-  "generated_at": "2026-12-18T17:31:36Z",
+  "as_of_date": "2026-12-18",
+  "generated_at": "2026-12-18T18:09:18Z",
   "regime": {
     "growth_score": 36.5,
     "inflation_score": 43.6,
@@ -126,8 +126,9 @@
     {
       "id": "vol_credit",
       "title": "波动率与信用利差",
-      "subtitle": "VIX、金融条件 NFCI、高收益债利差与美元",
+      "subtitle": "VIX 期限结构、债市 MOVE、信用利差与金融条件",
       "status_tone": "tightening",
+      "target_view": "desk",
       "primary_metric": {
         "label": "CBOE VIX 指数",
         "value": 20.38,
@@ -139,10 +140,16 @@
       },
       "secondary_metrics": [
         {
-          "label": "芝加哥联储 NFCI",
-          "value": -0.433,
+          "label": "VIX / VIX3M 期限比",
+          "value": 0.926,
+          "unit": "ratio",
+          "date": "2026-12-17"
+        },
+        {
+          "label": "美债波动率 MOVE",
+          "value": 88.02,
           "unit": "pts",
-          "date": "2026-12-11"
+          "date": "2026-12-18"
         },
         {
           "label": "高收益债利差 HY OAS",
@@ -151,9 +158,9 @@
           "date": "2026-12-17"
         },
         {
-          "label": "广义美元指数",
-          "value": 125.16,
-          "unit": "index",
+          "label": "芝加哥联储 NFCI",
+          "value": -0.433,
+          "unit": "pts",
           "date": "2026-12-11"
         }
       ]

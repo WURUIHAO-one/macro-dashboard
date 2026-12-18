@@ -62,12 +62,12 @@
 | --- | --- | --- |
 | `id` | `string` | 序列唯一键（与外层 `series` 字典键名一致） |
 | `name` / `en_name` | `string` | 中文名 / 英文名 |
-| `pillar` | `string` | 所属支柱：`markets` / `inflation` / `labor` / `growth` |
+| `pillar` | `string` | 所属支柱：`markets` / `desk` / `inflation` / `labor` / `growth` |
 | `tier` | `string` | 数据层级：`market` / `tier1` / `tier2` |
 | `priority` | `string` | 展示优先级：`primary` / `secondary` |
-| `unit` | `string` | 单位：`%`、`pp`、`T USD`、`M USD`、`B USD`、`K`、`pts`、`index` 等 |
+| `unit` | `string` | 单位：`%`、`pp`、`T USD`、`M USD`、`B USD`、`K`、`pts`、`index`、`ratio`、`JPY` 等 |
 | `frequency` | `string` | `daily` / `weekly` / `monthly` / `quarterly` |
-| `source` | `string` | 枚举：`FRED` \| `BLS` \| `BEA` \| `Treasury` \| `NYFed` \| `CBOE` \| `Fed` \| `EIA` \| `Existing` |
+| `source` | `string` | 枚举：`FRED` \| `BLS` \| `BEA` \| `Treasury` \| `NYFed` \| `CBOE` \| `Fed` \| `EIA` \| `Yahoo` \| `CFTC` \| `Existing` |
 | `source_series` | `string` | 官方原始序列编码或接口标识 |
 | `status` | `string` | 枚举：`ok`（有效数据且覆盖达标）\| `partial`（部分历史或仅最新值可用）\| `unavailable`（当前不可达/缺 API Key） |
 | `latest` | `object` | 最新读数对象，所有数值缺省为 `null`；`delta_unit` 枚举 `pp`/`bps`/`%`/`K`/`T USD`/`B USD`/`M USD`/`pts`/`index` |
@@ -231,7 +231,14 @@
     ]
   }
   ```
-- `series`: 精确包含 21 个键：`DGS2`, `DGS10`, `T10Y2Y`, `T10Y3M`, `DFII10`, `T5YIFR`, `WALCL`, `WTREGEN`, `RRPONTSYD`, `NET_LIQUIDITY`, `NFCI`, `BAMLH0A0HYM2`, `VIXCLS`, `DTWEXBGS`, `SP500`, `SOFR`, `EFFR`, `SOFR_IORB_SPREAD`, `WRESBAL`, `DGS2_EFFR_SPREAD`, `ACM_TP10`
+- `series`: 精确包含 22 个键：`DGS2`, `DGS10`, `T10Y2Y`, `T10Y3M`, `DFII10`, `T5YIFR`, `WALCL`, `WTREGEN`, `RRPONTSYD`, `NET_LIQUIDITY`, `NFCI`, `BAMLH0A0HYM2`, `VIXCLS`, `DTWEXBGS`, `SP500`, `SOFR`, `EFFR`, `SOFR_IORB_SPREAD`, `WRESBAL`, `DGS2_EFFR_SPREAD`, `ACM_TP10`, `TOTBKCR`
+
+### 4.3B `data/desk-vol-positioning.json`（v3.0 纯真钱交易台新增）
+- `meta`: `{ schema_version: "2.0", generated_at, as_of_date, sources, boundary }`
+- `vol_curve_snapshot`: 恰好 3 项数组 `[{ tenor: "9D"|"30D"|"3M", label, series_id, date, value }]`，基于最近共同交易日展示期权隐含波动率曲线形态。
+- `cot_positioning`: 恰好 4 张核心金融期货合约（`ES` / `13874A`、`NQ` / `209742`、`ZN` / `043602`、`6J` / `097741`），源自美国政府 CFTC TFF（Traders in Financial Futures - Futures Only）免 Key Open Data API：
+  - 每项包含 `code`, `name`, `en_name`, `contract_code`, `exchange`, `focus`, `source`, `status`, `latest_date`, `open_interest`, `lev_net`, `lev_net_pct_oi`, `lev_delta_1w`, `lev_percentile_3y`, `asset_mgr_net`, `asset_mgr_net_pct_oi`, `asset_mgr_delta_1w`, `asset_mgr_percentile_3y`, `history: [{ date, lev_net, asset_mgr_net, lev_net_pct_oi, asset_mgr_net_pct_oi, open_interest }]`。
+- `series`: 精确包含 12 个键：`VIX9D`, `VIX3M`, `VVIX`, `SKEW`, `VIX_VIX3M_RATIO`, `VIX9D_VIX_RATIO`, `MOVE`, `IWM_SPY_RATIO`, `RSP_SPY_RATIO`, `COPPER_GOLD_RATIO`, `DEXJPUS`, `BAMLC0A0CM`
 
 ### 4.4 `data/inflation.json`
 - `meta`
@@ -247,12 +254,12 @@
 - `meta`
 - `nfp_breakdown`: 承接自 `data/nfp.json` 与 BLS 数据（`period`, `released_at`, `source`, `headline_payrolls_k`, `revision`, `identity`, `metrics`, `items`）
 - `eci_detail`: 承接自 `data/eci.json`，标记 `priority: "secondary"`（`period`, `released_at`, `source`, `measures`, `breakdown`, `real_wage`, `caliber_warning`）
-- `series`: 精确包含 7 个键：`ICSA`, `JTSJOL`, `NFP_PAYROLLS`, `UNRATE`, `AHE_YOY`, `SAHMREALTIME`, `ECI_YOY`（`ECI_YOY.priority = "secondary"`）
+- `series`: 精确包含 8 个键：`ICSA`, `CCSA`, `JTSJOL`, `NFP_PAYROLLS`, `UNRATE`, `AHE_YOY`, `SAHMREALTIME`, `ECI_YOY`（`ECI_YOY.priority = "secondary"`）
 
 ### 4.6 `data/growth.json`
 - `meta`
 - `gdp_components`: 承接自 `data/gdp.json` 与 BEA 数据，标记 `priority: "secondary"`（`period`, `released_at`, `source`, `headline_saar`, `advance`, `previous_quarter`, `extras`, `contributions`, `identity`, `next_release`）
-- `series`: 精确包含 4 个键：`GDPNOW`, `GDP_REAL_QOQ_SAAR`, `INDPRO`, `PERMIT`
+- `series`: 精确包含 5 个键：`GDPNOW`, `GDP_REAL_QOQ_SAAR`, `INDPRO`, `PERMIT`, `RRSFS`
 
 ### 4.7 `data/schedule.json`
 保留既有顶层字段（`id`, `title`, `window`, `updatedAt`, `lastSchedulerNote`, `rows`, `links`, `boundary`）以确保旧版页面兼容，并新增 v2 顶层字段：

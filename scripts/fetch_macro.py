@@ -33,6 +33,7 @@ import re
 import statistics
 import struct
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -44,11 +45,16 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(ROOT_DIR, "data")
 
 USER_AGENT = "Mozilla/5.0 (compatible; MacroDashboard/2.0; +https://github.com)"
+BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+)
 BOUNDARY_NOTE = "纯事实口径，不含观点推测或投资建议"
 NET_LIQ_FORMULA = "Net Liquidity (T USD) = (WALCL - WTREGEN - RRPONTSYD * 1000) / 1,000,000"
 
 TODAY_UTC = datetime.datetime.now(datetime.timezone.utc).date()
 GENERATED_AT = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+HISTORY_CUTOFF_6Y = (TODAY_UTC - datetime.timedelta(days=365 * 6 + 60)).isoformat()
 HISTORY_CUTOFF_5Y = (TODAY_UTC - datetime.timedelta(days=365 * 5 + 45)).isoformat()
 HISTORY_CUTOFF_3Y = (TODAY_UTC - datetime.timedelta(days=365 * 3 + 30)).isoformat()
 
@@ -762,24 +768,330 @@ def fetch_eia_wti(start_date: str) -> list[tuple[str, float]]:
     return out
 
 
-def fetch_cboe_vix(start_date: str) -> list[tuple[str, float]]:
-    url = "https://cdn.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv"
-    raw = http_get(url, timeout=20)
+def fetch_cboe_index_csv(filename: str, value_col: str, start_date: str) -> list[tuple[str, float]]:
+    """Fetch a daily historical index CSV from CBOE official CDN."""
+    url = f"https://cdn.cboe.com/api/global/us_indices/daily_prices/{filename}"
+    raw = http_get(url, timeout=20, retries=2)
     text = raw.decode("utf-8-sig", errors="ignore")
     out: list[tuple[str, float]] = []
     reader = csv.DictReader(io.StringIO(text))
     for row in reader:
         ds = (row.get("DATE") or "").strip()
-        try:
-            d = datetime.datetime.strptime(ds, "%m/%d/%Y").date().isoformat()
-        except ValueError:
+        d: str | None = None
+        for fmt in ("%m/%d/%Y", "%Y-%m-%d"):
+            try:
+                d = datetime.datetime.strptime(ds, fmt).date().isoformat()
+                break
+            except ValueError:
+                continue
+        if not d or d < start_date:
             continue
-        if d < start_date:
-            continue
-        v = safe_float(row.get("CLOSE"))
+        v = safe_float(row.get(value_col))
         if v is not None:
             out.append((d, v))
     return out
+
+
+def fetch_cboe_vix(start_date: str) -> list[tuple[str, float]]:
+    return fetch_cboe_index_csv("VIX_History.csv", "CLOSE", start_date)
+
+
+def fetch_cboe_vol_surface(start_date: str) -> dict[str, list[tuple[str, float]]]:
+    """Fetch CBOE official daily vol surface indices (VIX9D, VIX3M, VVIX, SKEW)."""
+    specs = [
+        ("VIX9D", "VIX9D_History.csv", "CLOSE"),
+        ("VIX3M", "VIX3M_History.csv", "CLOSE"),
+        ("VVIX", "VVIX_History.csv", "VVIX"),
+        ("SKEW", "SKEW_History.csv", "SKEW"),
+    ]
+    out: dict[str, list[tuple[str, float]]] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        futs = {
+            pool.submit(fetch_cboe_index_csv, fname, col, start_date): sid
+            for sid, fname, col in specs
+        }
+        for fut, sid in futs.items():
+            try:
+                out[sid] = fut.result()
+            except Exception as exc:
+                print(f"[WARN] CBOE {sid} fetch failed: {exc}", file=sys.stderr)
+                out[sid] = []
+    return out
+
+
+def fetch_yahoo_daily_close(symbol: str, start_date: str) -> list[tuple[str, float]]:
+    """Fetch 5Y daily close prices from Yahoo Finance public chart API (no key required)."""
+    encoded = urllib.parse.quote(symbol, safe="")
+    hosts = ["query1.finance.yahoo.com", "query2.finance.yahoo.com"]
+    last_err: Exception | None = None
+    doc: dict[str, Any] | None = None
+    for attempt in range(4):
+        host = hosts[attempt % len(hosts)]
+        url = f"https://{host}/v8/finance/chart/{encoded}?range=5y&interval=1d"
+        try:
+            raw = http_get(
+                url,
+                timeout=20,
+                headers={"User-Agent": BROWSER_USER_AGENT, "Accept": "application/json"},
+                retries=0,
+            )
+            doc = json.loads(raw.decode("utf-8"))
+            break
+        except Exception as exc:
+            last_err = exc
+            time.sleep(0.5 * (attempt + 1))
+    if doc is None:
+        raise RuntimeError(f"Yahoo Finance fetch failed for {symbol}: {last_err}")
+
+    results = (doc.get("chart") or {}).get("result") or []
+    if not results:
+        return []
+    res = results[0]
+    timestamps = res.get("timestamp") or []
+    quote_list = (res.get("indicators") or {}).get("quote") or []
+    if not quote_list:
+        return []
+    closes = quote_list[0].get("close") or []
+    by_date: dict[str, float] = {}
+    for ts, close_val in zip(timestamps, closes):
+        v = safe_float(close_val)
+        if ts is None or v is None:
+            continue
+        dt = datetime.datetime.fromtimestamp(int(ts), datetime.timezone.utc).date().isoformat()
+        if dt >= start_date:
+            by_date[dt] = v
+    return sorted(by_date.items())
+
+
+def fetch_yahoo_cross_asset(start_date: str) -> dict[str, list[tuple[str, float]]]:
+    """Fetch MOVE and cross-asset ETF/futures daily closes from Yahoo Finance."""
+    symbols = ["^MOVE", "IWM", "SPY", "RSP", "HG=F", "GC=F"]
+    out: dict[str, list[tuple[str, float]]] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        futs = {pool.submit(fetch_yahoo_daily_close, sym, start_date): sym for sym in symbols}
+        for fut, sym in futs.items():
+            try:
+                out[sym] = fut.result()
+            except Exception as exc:
+                print(f"[WARN] Yahoo Finance {sym} fetch failed: {exc}", file=sys.stderr)
+                out[sym] = []
+    return out
+
+
+COT_CONTRACTS: list[dict[str, str]] = [
+    {
+        "code": "ES",
+        "name": "标普 500 E-mini",
+        "en_name": "E-Mini S&P 500",
+        "contract_code": "13874A",
+        "exchange": "CME",
+        "focus": "美股大盘机构多空与对冲基金净敞口",
+    },
+    {
+        "code": "NQ",
+        "name": "纳指 100 E-mini",
+        "en_name": "E-Mini Nasdaq-100",
+        "contract_code": "209742",
+        "exchange": "CME",
+        "focus": "科技成长股杠杆资金拥挤度",
+    },
+    {
+        "code": "ZN",
+        "name": "10Y 美债期货",
+        "en_name": "10-Year US Treasury Note",
+        "contract_code": "043602",
+        "exchange": "CBOT",
+        "focus": "华尔街基差交易（Basis Trade）杠杆空头拥挤度",
+    },
+    {
+        "code": "6J",
+        "name": "日元期货",
+        "en_name": "Japanese Yen",
+        "contract_code": "097741",
+        "exchange": "CME",
+        "focus": "全球日元套息交易（Yen Carry Trade）拥挤度",
+    },
+]
+
+
+def _cot_percentile_3y(values_by_date: list[tuple[str, float]]) -> float | None:
+    if len(values_by_date) < 12:
+        return None
+    latest_dt = datetime.date.fromisoformat(values_by_date[-1][0])
+    cutoff = (latest_dt - datetime.timedelta(days=int(3 * 365.25))).isoformat()
+    window = [v for d, v in values_by_date if d >= cutoff]
+    if len(window) < 12:
+        return None
+    latest_val = values_by_date[-1][1]
+    rank = sum(1 for v in window if v <= latest_val) / len(window) * 100.0
+    return round(rank, 1)
+
+
+def fetch_cftc_cot_tff(start_date: str) -> list[dict[str, Any]]:
+    """Fetch official CFTC TFF (Traders in Financial Futures - Futures Only) weekly positioning."""
+
+    def fetch_one(spec: dict[str, str]) -> dict[str, Any]:
+        ccode = spec["contract_code"]
+        params = urllib.parse.urlencode(
+            {
+                "$where": f"cftc_contract_market_code='{ccode}' AND report_date_as_yyyy_mm_dd >= '{start_date}'",
+                "$order": "report_date_as_yyyy_mm_dd ASC",
+                "$limit": "500",
+            }
+        )
+        url = f"https://publicreporting.cftc.gov/resource/gpe5-46if.json?{params}"
+        raw = http_get(url, timeout=25, retries=2)
+        rows = json.loads(raw.decode("utf-8"))
+        by_date: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            dt = str(r.get("report_date_as_yyyy_mm_dd") or "")[:10]
+            if not dt or len(dt) != 10:
+                continue
+            oi = safe_float(r.get("open_interest_all"))
+            am_l = safe_float(r.get("asset_mgr_positions_long"))
+            am_s = safe_float(r.get("asset_mgr_positions_short"))
+            lm_l = safe_float(r.get("lev_money_positions_long"))
+            lm_s = safe_float(r.get("lev_money_positions_short"))
+            if None in (oi, am_l, am_s, lm_l, lm_s) or oi <= 0:
+                continue
+            lev_net = int(round(lm_l - lm_s))
+            am_net = int(round(am_l - am_s))
+            oi_int = int(round(oi))
+            by_date[dt] = {
+                "date": dt,
+                "lev_net": lev_net,
+                "asset_mgr_net": am_net,
+                "lev_net_pct_oi": round(lev_net / oi * 100.0, 2),
+                "asset_mgr_net_pct_oi": round(am_net / oi * 100.0, 2),
+                "open_interest": oi_int,
+            }
+        history = [by_date[d] for d in sorted(by_date.keys())]
+        if not history:
+            return {
+                "code": spec["code"],
+                "name": spec["name"],
+                "en_name": spec["en_name"],
+                "contract_code": ccode,
+                "exchange": spec["exchange"],
+                "focus": spec["focus"],
+                "source": "CFTC",
+                "status": "unavailable",
+                "latest_date": None,
+                "open_interest": None,
+                "lev_net": None,
+                "lev_net_pct_oi": None,
+                "lev_delta_1w": None,
+                "lev_percentile_3y": None,
+                "asset_mgr_net": None,
+                "asset_mgr_net_pct_oi": None,
+                "asset_mgr_delta_1w": None,
+                "asset_mgr_percentile_3y": None,
+                "history": [],
+            }
+        cur = history[-1]
+        prev = history[-2] if len(history) >= 2 else None
+        lev_pct = _cot_percentile_3y([(p["date"], float(p["lev_net"])) for p in history])
+        am_pct = _cot_percentile_3y([(p["date"], float(p["asset_mgr_net"])) for p in history])
+        return {
+            "code": spec["code"],
+            "name": spec["name"],
+            "en_name": spec["en_name"],
+            "contract_code": ccode,
+            "exchange": spec["exchange"],
+            "focus": spec["focus"],
+            "source": "CFTC",
+            "status": "ok" if len(history) >= 2 else "partial",
+            "latest_date": cur["date"],
+            "open_interest": cur["open_interest"],
+            "lev_net": cur["lev_net"],
+            "lev_net_pct_oi": cur["lev_net_pct_oi"],
+            "lev_delta_1w": (cur["lev_net"] - prev["lev_net"]) if prev else None,
+            "lev_percentile_3y": lev_pct,
+            "asset_mgr_net": cur["asset_mgr_net"],
+            "asset_mgr_net_pct_oi": cur["asset_mgr_net_pct_oi"],
+            "asset_mgr_delta_1w": (cur["asset_mgr_net"] - prev["asset_mgr_net"]) if prev else None,
+            "asset_mgr_percentile_3y": am_pct,
+            "history": history,
+        }
+
+    results_by_code: dict[str, dict[str, Any]] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        futs = {pool.submit(fetch_one, spec): spec for spec in COT_CONTRACTS}
+        for fut, spec in futs.items():
+            try:
+                results_by_code[spec["code"]] = fut.result()
+            except Exception as exc:
+                print(f"[WARN] CFTC COT {spec['code']} ({spec['contract_code']}) failed: {exc}", file=sys.stderr)
+                results_by_code[spec["code"]] = {
+                    "code": spec["code"],
+                    "name": spec["name"],
+                    "en_name": spec["en_name"],
+                    "contract_code": spec["contract_code"],
+                    "exchange": spec["exchange"],
+                    "focus": spec["focus"],
+                    "source": "CFTC",
+                    "status": "unavailable",
+                    "latest_date": None,
+                    "open_interest": None,
+                    "lev_net": None,
+                    "lev_net_pct_oi": None,
+                    "lev_delta_1w": None,
+                    "lev_percentile_3y": None,
+                    "asset_mgr_net": None,
+                    "asset_mgr_net_pct_oi": None,
+                    "asset_mgr_delta_1w": None,
+                    "asset_mgr_percentile_3y": None,
+                    "history": [],
+                }
+    return [results_by_code[spec["code"]] for spec in COT_CONTRACTS]
+
+
+def compute_ratio_series(
+    num_hist: list[dict[str, Any]] | list[tuple[str, float]],
+    den_hist: list[dict[str, Any]] | list[tuple[str, float]],
+    scale: float = 1.0,
+    digits: int = 4,
+    min_date: str | None = None,
+) -> list[dict[str, Any]]:
+    """Align two daily series on exact common trading dates and compute (num / den) * scale."""
+    def to_map(items: Any) -> dict[str, float]:
+        out: dict[str, float] = {}
+        for it in items or []:
+            if isinstance(it, dict):
+                d, v = it.get("date"), safe_float(it.get("value"))
+            else:
+                d, v = it[0], safe_float(it[1])
+            if d and v is not None:
+                out[str(d)] = v
+        return out
+
+    nm = to_map(num_hist)
+    dm = to_map(den_hist)
+    pts: list[tuple[str, float]] = []
+    for d in sorted(set(nm.keys()) & set(dm.keys())):
+        if dm[d] == 0:
+            continue
+        pts.append((d, round((nm[d] / dm[d]) * scale, digits)))
+    return dedupe_sort_points(pts, min_date or HISTORY_CUTOFF_5Y)
+
+
+def compute_weekly_yoy(hist: list[dict[str, Any]]) -> float | None:
+    """Compute latest YoY % for a weekly series against the nearest observation ~52 weeks prior."""
+    if len(hist) < 20:
+        return None
+    latest = hist[-1]
+    latest_dt = datetime.date.fromisoformat(latest["date"])
+    target_dt = latest_dt - datetime.timedelta(days=364)
+    best_pt: dict[str, Any] | None = None
+    best_gap = 12
+    for pt in hist[:-1]:
+        gap = abs((datetime.date.fromisoformat(pt["date"]) - target_dt).days)
+        if gap < best_gap:
+            best_gap = gap
+            best_pt = pt
+    if best_pt is None or best_pt["value"] == 0:
+        return None
+    return round((latest["value"] / best_pt["value"] - 1.0) * 100.0, 2)
 
 
 def fetch_chicago_fed_nfci(start_date: str) -> list[tuple[str, float]]:
@@ -3218,15 +3530,21 @@ def main() -> int:
     prev_v2_inflation = load_json_file("inflation.json")
     prev_v2_labor = load_json_file("labor.json")
     prev_v2_growth = load_json_file("growth.json")
+    prev_v2_desk = load_json_file("desk-vol-positioning.json")
     prev_v2_speakers = load_json_file("fed-speakers.json")
     prev_v2_series: dict[str, dict[str, Any]] = {}
-    for prev_doc in (prev_v2_markets, prev_v2_inflation, prev_v2_labor, prev_v2_growth):
+    for prev_doc in (prev_v2_markets, prev_v2_inflation, prev_v2_labor, prev_v2_growth, prev_v2_desk):
         for sid_k, s_obj in (prev_doc.get("series") or {}).items():
             if isinstance(s_obj, dict) and s_obj.get("status") == "ok" and s_obj.get("history"):
                 prev_v2_series[sid_k] = s_obj
                 src_sid = str(s_obj.get("source_series") or "")
                 if src_sid and src_sid not in prev_v2_series:
                     prev_v2_series[src_sid] = s_obj
+    prev_cot_by_code: dict[str, dict[str, Any]] = {
+        str(c.get("code")): c
+        for c in (prev_v2_desk.get("cot_positioning") or [])
+        if isinstance(c, dict) and c.get("code") and c.get("history")
+    }
     preserved_local_cache: list[str] = []
 
     # Quick probe for FRED CSV if no FRED_API_KEY (single fast check, no stall)
@@ -3257,26 +3575,33 @@ def main() -> int:
         "DCOILWTICO",
         "NFCI",
         "BAMLH0A0HYM2",
+        "BAMLC0A0CM",
         "VIXCLS",
         "DTWEXBGS",
+        "DEXJPUS",
         "SP500",
+        "TOTBKCR",
         "ICSA",
+        "CCSA",
         "JTSJOL",
         "SAHMREALTIME",
         "GDPNOW",
         "INDPRO",
         "PERMIT",
+        "RRSFS",
         "MEDCPIM158SFRBCLE",
         "PCETRIM12M159SFRBDAL",
         "PCEPI",
         "PCEPILFE",
         "A191RL1Q225SBEA",
     ]
+    fred_long_window_ids = {"TOTBKCR", "RRSFS", "PCEPI", "PCEPILFE"}
     fred_data: dict[str, list[tuple[str, float]]] = {}
     if has_fred:
         def _get_fred(sid: str) -> tuple[str, list[tuple[str, float]]]:
             try:
-                return sid, fetch_fred_api_series(sid, fred_key, HISTORY_CUTOFF_5Y)
+                cutoff = HISTORY_CUTOFF_6Y if sid in fred_long_window_ids else HISTORY_CUTOFF_5Y
+                return sid, fetch_fred_api_series(sid, fred_key, cutoff)
             except Exception as exc:
                 print(f"[WARN] FRED API {sid} failed: {exc}", file=sys.stderr)
                 return sid, []
@@ -3292,7 +3617,8 @@ def main() -> int:
     elif fred_csv_ok:
         for sid in fred_ids:
             try:
-                pts = fetch_fred_csv_series(sid, HISTORY_CUTOFF_5Y, timeout=6)
+                cutoff = HISTORY_CUTOFF_6Y if sid in fred_long_window_ids else HISTORY_CUTOFF_5Y
+                pts = fetch_fred_csv_series(sid, cutoff, timeout=6)
                 if pts:
                     fred_data[sid] = pts
             except Exception:
@@ -3377,6 +3703,9 @@ def main() -> int:
         f_acm = pool.submit(fetch_nyfed_acm_tp10, HISTORY_CUTOFF_5Y)
         f_wti = pool.submit(fetch_eia_wti, HISTORY_CUTOFF_5Y)
         f_vix = pool.submit(fetch_cboe_vix, HISTORY_CUTOFF_5Y)
+        f_cboe_vol = pool.submit(fetch_cboe_vol_surface, HISTORY_CUTOFF_5Y)
+        f_yahoo_desk = pool.submit(fetch_yahoo_cross_asset, HISTORY_CUTOFF_5Y)
+        f_cftc_cot = pool.submit(fetch_cftc_cot_tff, HISTORY_CUTOFF_5Y)
         f_nfci = pool.submit(fetch_chicago_fed_nfci, HISTORY_CUTOFF_5Y)
         f_med_cpi = pool.submit(fetch_cleveland_median_cpi, HISTORY_CUTOFF_5Y)
         f_nowcast = pool.submit(fetch_cleveland_nowcast)
@@ -3412,6 +3741,9 @@ def main() -> int:
         acm_nyfed_pts = safe_res(f_acm, [], "NYFed_ACM_TermPremia")
         wti_eia_pts = safe_res(f_wti, [], "EIA_WTI_Crude")
         vix_cboe_pts = safe_res(f_vix, [], "CBOE_VIX")
+        cboe_vol_raw = safe_res(f_cboe_vol, {}, "CBOE_VolSurface")
+        yahoo_desk_raw = safe_res(f_yahoo_desk, {}, "Yahoo_CrossAsset_MOVE")
+        cftc_cot_raw = safe_res(f_cftc_cot, [], "CFTC_COT_TFF")
         nfci_cf_pts = safe_res(f_nfci, [], "ChicagoFed_NFCI")
         med_cpi_pts = safe_res(f_med_cpi, [], "ClevelandFed_MedianCPI")
         cleveland_nowcast = safe_res(
@@ -3614,6 +3946,26 @@ def main() -> int:
     hy_h, hy_src, hy_code = pick_source("BAMLH0A0HYM2", [], "FRED", "BAMLH0A0HYM2")
     dxy_h, dxy_src, dxy_code = pick_source("DTWEXBGS", [], "FRED", "DTWEXBGS")
     sp500_h, sp500_src, sp500_code = pick_source("SP500", [], "FRED", "SP500")
+
+    # TOTBKCR (Commercial Bank Credit: FRED B USD -> T USD, with YoY %)
+    totbkcr_raw_all = dedupe_sort_points(fred_data["TOTBKCR"], HISTORY_CUTOFF_6Y) if fred_data.get("TOTBKCR") else []
+    totbkcr_h_raw, totbkcr_src, totbkcr_code = pick_source("TOTBKCR", [], "FRED", "TOTBKCR")
+    totbkcr_h = [
+        {
+            "date": p["date"],
+            "value": round(p["value"] / 1000.0 if p["value"] > 500 else p["value"], 3),
+        }
+        for p in totbkcr_h_raw
+    ]
+    totbkcr_yoy_base = (
+        [
+            {"date": p["date"], "value": round(p["value"] / 1000.0 if p["value"] > 500 else p["value"], 3)}
+            for p in totbkcr_raw_all
+        ]
+        if totbkcr_raw_all
+        else totbkcr_h
+    )
+    totbkcr_yoy_val = compute_weekly_yoy(totbkcr_yoy_base)
 
     t5yifr_series = build_series_v2(
         series_id="T5YIFR",
@@ -4028,6 +4380,26 @@ def main() -> int:
             ],
             history=acm_tp10_h,
             digits=2,
+        ),
+        "TOTBKCR": build_series_v2(
+            series_id="TOTBKCR",
+            name="商业银行信贷总额",
+            en_name="Bank Credit, All Commercial Banks",
+            pillar="markets",
+            tier="tier2",
+            priority="primary",
+            unit="T USD",
+            delta_unit="B USD",
+            delta_scale=1000.0,
+            frequency="weekly",
+            source=totbkcr_src,
+            source_series=totbkcr_code,
+            direction_semantics="higher_is_stronger",
+            description="美联储 H.8 全部商业银行信贷总额（万亿美元，附同比增速 YoY %），衡量实体经济真实信用派生与信贷紧缩风险" + ("" if totbkcr_h else "（需要配置 FRED_API_KEY）"),
+            thresholds=[],
+            history=totbkcr_h,
+            yoy=totbkcr_yoy_val,
+            digits=3,
         ),
     }
 
@@ -4633,8 +5005,9 @@ def main() -> int:
     sahm_fb = compute_sahm_rule(unrate_ym, HISTORY_CUTOFF_5Y)
     sahm_h, sahm_src, sahm_code = pick_source("SAHMREALTIME", sahm_fb, "BLS", "SAHM_FROM_LNS14000000")
 
-    # ICSA: FRED primary
+    # ICSA & CCSA: FRED primary
     icsa_h, icsa_src, icsa_code = pick_source("ICSA", [], "FRED", "ICSA")
+    ccsa_h, ccsa_src, ccsa_code = pick_source("CCSA", [], "FRED", "CCSA")
 
     # ECI YoY (quarterly) from BLS CIU1010000000000I (NSA) & CIS1010000000000I (SA)
     q_month_map = {"Q01": "03", "Q02": "06", "Q03": "09", "Q04": "12"}
@@ -4684,6 +5057,26 @@ def main() -> int:
             if (icsa_h and icsa_h[-1]["value"] > 10_000)
             else icsa_h,
             digits=1,
+        ),
+        "CCSA": build_series_v2(
+            series_id="CCSA",
+            name="周度续请失业金人数",
+            en_name="Continued Claims (Insured Unemployment)",
+            pillar="labor",
+            tier="tier1",
+            priority="primary",
+            unit="K",
+            delta_unit="K",
+            frequency="weekly",
+            source=ccsa_src,
+            source_series=ccsa_code,
+            direction_semantics="higher_is_stress",
+            description="美国劳工部每周持续申领失业金人数（季调，千人），衡量失业者再就业难度与劳动力市场滞留压力" + ("" if ccsa_h else "（需要配置 FRED_API_KEY）"),
+            thresholds=[{"value": 1950.0, "label": "1,950K 滞留警戒", "tone": "warning"}],
+            history=[{"date": p["date"], "value": round(p["value"] / 1000.0, 0)} for p in ccsa_h]
+            if (ccsa_h and ccsa_h[-1]["value"] > 50_000)
+            else ccsa_h,
+            digits=0,
         ),
         "JTSJOL": build_series_v2(
             series_id="JTSJOL",
@@ -4844,6 +5237,30 @@ def main() -> int:
     indpro_h, indpro_src, indpro_code = pick_source("INDPRO", [], "FRED", "INDPRO")
     permit_h, permit_src, permit_code = pick_source("PERMIT", [], "FRED", "PERMIT")
 
+    # RRSFS: Advance Real Retail and Food Services Sales (FRED monthly -> YoY % & MoM %)
+    rrsfs_ym = fred_monthly_to_ym("RRSFS")
+    if rrsfs_ym:
+        rrsfs_rates = monthly_index_to_rates(rrsfs_ym, None, HISTORY_CUTOFF_5Y)
+        rrsfs_h = rrsfs_rates["history_yoy"]
+        rrsfs_mom_h = rrsfs_rates["history_mom"]
+        rrsfs_3m_h = rrsfs_rates["history_3m_ann"]
+        rrsfs_6m_val = rrsfs_rates["history_6m_ann"][-1]["value"] if rrsfs_rates["history_6m_ann"] else None
+        rrsfs_src, rrsfs_code = "FRED", "RRSFS"
+    else:
+        cached_rrsfs = prev_v2_series.get("RRSFS")
+        if cached_rrsfs and cached_rrsfs.get("history"):
+            if "RRSFS" not in preserved_local_cache:
+                preserved_local_cache.append("RRSFS")
+            rrsfs_h = cached_rrsfs["history"]
+            rrsfs_mom_h = cached_rrsfs.get("history_mom") or []
+            rrsfs_3m_h = cached_rrsfs.get("history_3m_ann") or []
+            rrsfs_6m_val = (cached_rrsfs.get("latest") or {}).get("ann_6m")
+            rrsfs_src = str(cached_rrsfs.get("source") or "FRED")
+            rrsfs_code = str(cached_rrsfs.get("source_series") or "RRSFS")
+        else:
+            rrsfs_h, rrsfs_mom_h, rrsfs_3m_h, rrsfs_6m_val = [], [], [], None
+            rrsfs_src, rrsfs_code = "FRED", "RRSFS"
+
     growth_series = {
         "GDPNOW": build_series_v2(
             series_id="GDPNOW",
@@ -4918,6 +5335,30 @@ def main() -> int:
             history=permit_h,
             digits=0,
         ),
+        "RRSFS": build_series_v2(
+            series_id="RRSFS",
+            name="美国实际零售销售同比 (RRSFS YoY)",
+            en_name="Advance Real Retail and Food Services Sales (YoY)",
+            pillar="growth",
+            tier="tier1",
+            priority="primary",
+            unit="%",
+            delta_unit="pp",
+            frequency="monthly",
+            source=rrsfs_src,
+            source_series=rrsfs_code,
+            direction_semantics="higher_is_stronger",
+            description="剔除通胀后的美国月度实际零售与餐饮销售同比及环比动量，真金白银检验居民消费韧性" + ("" if rrsfs_h else "（需要配置 FRED_API_KEY）"),
+            thresholds=[{"value": 0.0, "label": "0.0% 实际消费荣枯线", "tone": "danger"}],
+            history=rrsfs_h,
+            history_mom=rrsfs_mom_h,
+            history_3m_ann=rrsfs_3m_h,
+            yoy=rrsfs_h[-1]["value"] if rrsfs_h else None,
+            mom=rrsfs_mom_h[-1]["value"] if rrsfs_mom_h else None,
+            ann_3m=rrsfs_3m_h[-1]["value"] if rrsfs_3m_h else None,
+            ann_6m=rrsfs_6m_val,
+            digits=2,
+        ),
     }
 
     gdp_components = {
@@ -4932,6 +5373,381 @@ def main() -> int:
         "contributions": legacy_gdp.get("breakdown", []),
         "identity": legacy_gdp.get("identity"),
         "next_release": legacy_gdp.get("nextRelease"),
+    }
+
+    # -----------------------------------------------------------------------
+    # 4B. Build Prop-Desk Vol Surface, CFTC COT & Cross-Asset Tape
+    # -----------------------------------------------------------------------
+    def pick_no_key_series(
+        series_key: str,
+        live_pts: list[tuple[str, float]] | list[dict[str, Any]],
+        source_name: str,
+        source_code: str,
+    ) -> tuple[list[dict[str, Any]], str, str]:
+        if live_pts:
+            if isinstance(live_pts[0], dict):
+                return live_pts, source_name, source_code  # type: ignore[return-value]
+            return dedupe_sort_points(live_pts, HISTORY_CUTOFF_5Y), source_name, source_code  # type: ignore[arg-type]
+        cached = prev_v2_series.get(series_key)
+        if cached and cached.get("history"):
+            return cached["history"], str(cached.get("source") or source_name), str(cached.get("source_series") or source_code)
+        return [], source_name, source_code
+
+    vix9d_h, vix9d_src, vix9d_code = pick_no_key_series("VIX9D", cboe_vol_raw.get("VIX9D", []), "CBOE", "VIX9D_CLOSE")
+    vix3m_h, vix3m_src, vix3m_code = pick_no_key_series("VIX3M", cboe_vol_raw.get("VIX3M", []), "CBOE", "VIX3M_CLOSE")
+    vvix_h, vvix_src, vvix_code = pick_no_key_series("VVIX", cboe_vol_raw.get("VVIX", []), "CBOE", "VVIX_CLOSE")
+    skew_h, skew_src, skew_code = pick_no_key_series("SKEW", cboe_vol_raw.get("SKEW", []), "CBOE", "SKEW_CLOSE")
+
+    vix_vix3m_live = compute_ratio_series(vix_h, vix3m_h, scale=1.0, digits=4)
+    vix_vix3m_h, vix_vix3m_src, vix_vix3m_code = pick_no_key_series(
+        "VIX_VIX3M_RATIO", vix_vix3m_live, "CBOE", "VIXCLS/VIX3M"
+    )
+    vix9d_vix_live = compute_ratio_series(vix9d_h, vix_h, scale=1.0, digits=4)
+    vix9d_vix_h, vix9d_vix_src, vix9d_vix_code = pick_no_key_series(
+        "VIX9D_VIX_RATIO", vix9d_vix_live, "CBOE", "VIX9D/VIXCLS"
+    )
+
+    move_h, move_src, move_code = pick_no_key_series("MOVE", yahoo_desk_raw.get("^MOVE", []), "Yahoo", "^MOVE")
+    iwm_spy_live = compute_ratio_series(
+        yahoo_desk_raw.get("IWM", []), yahoo_desk_raw.get("SPY", []), scale=1.0, digits=4
+    )
+    iwm_spy_h, iwm_spy_src, iwm_spy_code = pick_no_key_series("IWM_SPY_RATIO", iwm_spy_live, "Yahoo", "IWM/SPY")
+    rsp_spy_live = compute_ratio_series(
+        yahoo_desk_raw.get("RSP", []), yahoo_desk_raw.get("SPY", []), scale=1.0, digits=4
+    )
+    rsp_spy_h, rsp_spy_src, rsp_spy_code = pick_no_key_series("RSP_SPY_RATIO", rsp_spy_live, "Yahoo", "RSP/SPY")
+    cu_au_live = compute_ratio_series(
+        yahoo_desk_raw.get("HG=F", []), yahoo_desk_raw.get("GC=F", []), scale=1000.0, digits=3
+    )
+    cu_au_h, cu_au_src, cu_au_code = pick_no_key_series(
+        "COPPER_GOLD_RATIO", cu_au_live, "Yahoo", "HG=F/GC=F*1000"
+    )
+
+    # Cross-asset FRED series (strictly null/unavailable locally if no FRED_API_KEY and no cache)
+    dexjpus_h, dexjpus_src, dexjpus_code = pick_source("DEXJPUS", [], "FRED", "DEXJPUS")
+    ig_oas_h, ig_oas_src, ig_oas_code = pick_source("BAMLC0A0CM", [], "FRED", "BAMLC0A0CM")
+
+    # Update CBOE_VolSurface & Yahoo_CrossAsset_MOVE status accurately
+    cboe_ok_cnt = sum(1 for arr in (vix9d_h, vix3m_h, vvix_h, skew_h) if arr)
+    source_status["CBOE_VolSurface"] = {
+        "status": "ok" if cboe_ok_cnt == 4 else ("partial" if cboe_ok_cnt > 0 else "unavailable"),
+        "note": f"CBOE Vol Surface fetched {cboe_ok_cnt}/4 series (VIX9D/VIX3M/VVIX/SKEW).",
+    }
+    yh_ok_cnt = sum(1 for arr in (move_h, iwm_spy_h, rsp_spy_h, cu_au_h) if arr)
+    source_status["Yahoo_CrossAsset_MOVE"] = {
+        "status": "ok" if yh_ok_cnt == 4 else ("partial" if yh_ok_cnt > 0 else "unavailable"),
+        "note": f"Yahoo Finance fetched {yh_ok_cnt}/4 series (MOVE, IWM/SPY, RSP/SPY, Copper/Gold).",
+    }
+
+    # Build vol_curve_snapshot: align on latest common date if possible, else latest available per tenor
+    vix9d_map = {p["date"]: p["value"] for p in vix9d_h}
+    vix30_map = {p["date"]: p["value"] for p in vix_h}
+    vix3m_map = {p["date"]: p["value"] for p in vix3m_h}
+    common_vol_dates = sorted(set(vix9d_map.keys()) & set(vix30_map.keys()) & set(vix3m_map.keys()))
+    snap_date = common_vol_dates[-1] if common_vol_dates else None
+    vol_curve_snapshot = [
+        {
+            "tenor": "9D",
+            "label": "VIX9D (9日)",
+            "series_id": "VIX9D",
+            "date": snap_date or (vix9d_h[-1]["date"] if vix9d_h else None),
+            "value": round(vix9d_map[snap_date], 2) if snap_date else (round(vix9d_h[-1]["value"], 2) if vix9d_h else None),
+        },
+        {
+            "tenor": "30D",
+            "label": "VIX (30日)",
+            "series_id": "VIXCLS",
+            "date": snap_date or (vix_h[-1]["date"] if vix_h else None),
+            "value": round(vix30_map[snap_date], 2) if snap_date else (round(vix_h[-1]["value"], 2) if vix_h else None),
+        },
+        {
+            "tenor": "3M",
+            "label": "VIX3M (3月)",
+            "series_id": "VIX3M",
+            "date": snap_date or (vix3m_h[-1]["date"] if vix3m_h else None),
+            "value": round(vix3m_map[snap_date], 2) if snap_date else (round(vix3m_h[-1]["value"], 2) if vix3m_h else None),
+        },
+    ]
+
+    # CFTC COT with No-Downgrade protection per contract
+    cot_positioning: list[dict[str, Any]] = []
+    live_cot_by_code = {str(c.get("code")): c for c in (cftc_cot_raw or []) if isinstance(c, dict)}
+    for spec in COT_CONTRACTS:
+        code = spec["code"]
+        item = live_cot_by_code.get(code)
+        if item and item.get("status") in {"ok", "partial"} and item.get("history"):
+            cot_positioning.append(item)
+        elif code in prev_cot_by_code:
+            cot_positioning.append(prev_cot_by_code[code])
+        elif item:
+            cot_positioning.append(item)
+        else:
+            cot_positioning.append(
+                {
+                    "code": code,
+                    "name": spec["name"],
+                    "en_name": spec["en_name"],
+                    "contract_code": spec["contract_code"],
+                    "exchange": spec["exchange"],
+                    "focus": spec["focus"],
+                    "source": "CFTC",
+                    "status": "unavailable",
+                    "latest_date": None,
+                    "open_interest": None,
+                    "lev_net": None,
+                    "lev_net_pct_oi": None,
+                    "lev_delta_1w": None,
+                    "lev_percentile_3y": None,
+                    "asset_mgr_net": None,
+                    "asset_mgr_net_pct_oi": None,
+                    "asset_mgr_delta_1w": None,
+                    "asset_mgr_percentile_3y": None,
+                    "history": [],
+                }
+            )
+    cot_ok_cnt = sum(1 for c in cot_positioning if c.get("status") == "ok")
+    source_status["CFTC_COT_TFF"] = {
+        "status": "ok" if cot_ok_cnt == 4 else ("partial" if cot_ok_cnt > 0 else "unavailable"),
+        "note": f"CFTC TFF Futures-Only fetched {cot_ok_cnt}/4 contracts (ES, NQ, ZN, 6J).",
+    }
+
+    desk_series = {
+        "VIX9D": build_series_v2(
+            series_id="VIX9D",
+            name="CBOE 9日波动率指数 VIX9D",
+            en_name="CBOE 9-Day Volatility Index",
+            pillar="desk",
+            tier="market",
+            priority="primary",
+            unit="pts",
+            delta_unit="pts",
+            frequency="daily",
+            source=vix9d_src,
+            source_series=vix9d_code,
+            direction_semantics="higher_is_stress",
+            description="标普500未来9天期权隐含波动率（CBOE官方日收盘），对 FOMC / CPI / 非农等超短期事件定价最为敏感。",
+            thresholds=[
+                {"value": 20.0, "label": "20 短端波动中枢", "tone": "warning"},
+                {"value": 30.0, "label": "30 事件恐慌带", "tone": "danger"},
+            ],
+            history=vix9d_h,
+            digits=2,
+        ),
+        "VIX3M": build_series_v2(
+            series_id="VIX3M",
+            name="CBOE 3个月波动率指数 VIX3M",
+            en_name="CBOE 3-Month Volatility Index",
+            pillar="desk",
+            tier="market",
+            priority="primary",
+            unit="pts",
+            delta_unit="pts",
+            frequency="daily",
+            source=vix3m_src,
+            source_series=vix3m_code,
+            direction_semantics="higher_is_stress",
+            description="标普500未来3个月期权隐含波动率（CBOE官方日收盘），与30天VIX构成波动率期限结构之锚。",
+            thresholds=[{"value": 22.0, "label": "22 中期波动参考", "tone": "warning"}],
+            history=vix3m_h,
+            digits=2,
+        ),
+        "VVIX": build_series_v2(
+            series_id="VVIX",
+            name="CBOE VVIX（波动率的波动率）",
+            en_name="CBOE VIX of VIX Index",
+            pillar="desk",
+            tier="market",
+            priority="primary",
+            unit="pts",
+            delta_unit="pts",
+            frequency="daily",
+            source=vvix_src,
+            source_series=vvix_code,
+            direction_semantics="higher_is_stress",
+            description="VIX 期权隐含波动率，衡量期权市场对剧烈波动率跳升的尾险溢价。",
+            thresholds=[
+                {"value": 110.0, "label": "110 尾险观察线", "tone": "warning"},
+                {"value": 125.0, "label": "125 剧烈波动警戒线", "tone": "danger"},
+            ],
+            history=vvix_h,
+            digits=2,
+        ),
+        "SKEW": build_series_v2(
+            series_id="SKEW",
+            name="CBOE SKEW 左尾偏度指数",
+            en_name="CBOE SKEW Index",
+            pillar="desk",
+            tier="market",
+            priority="primary",
+            unit="pts",
+            delta_unit="pts",
+            frequency="daily",
+            source=skew_src,
+            source_series=skew_code,
+            direction_semantics="higher_is_stress",
+            description="标普500深度虚值看跌期权隐含左尾偏度，数值走高代表机构用真金白银抢购尾部崩盘保护。",
+            thresholds=[
+                {"value": 135.0, "label": "135 左尾保护观察线", "tone": "warning"},
+                {"value": 145.0, "label": "145 极端尾部警戒线", "tone": "danger"},
+            ],
+            history=skew_h,
+            digits=2,
+        ),
+        "VIX_VIX3M_RATIO": build_series_v2(
+            series_id="VIX_VIX3M_RATIO",
+            name="VIX / VIX3M 波动率期限结构比",
+            en_name="VIX to VIX3M Term Structure Ratio",
+            pillar="desk",
+            tier="market",
+            priority="primary",
+            unit="ratio",
+            delta_unit="ratio",
+            frequency="daily",
+            source=vix_vix3m_src,
+            source_series=vix_vix3m_code,
+            direction_semantics="higher_is_stress",
+            description="30日VIX与3个月VIX3M比值：<1.00 为正常升水（Contango），>=1.00 为贴水倒挂（Backwardation），标志机构恐慌性对冲即期风险。",
+            thresholds=[
+                {"value": 1.00, "label": "1.00 贴水倒挂红线", "tone": "danger"},
+            ],
+            history=vix_vix3m_h,
+            digits=3,
+        ),
+        "VIX9D_VIX_RATIO": build_series_v2(
+            series_id="VIX9D_VIX_RATIO",
+            name="VIX9D / VIX 短期事件溢价比",
+            en_name="VIX9D to VIX Short-Term Event Ratio",
+            pillar="desk",
+            tier="market",
+            priority="primary",
+            unit="ratio",
+            delta_unit="ratio",
+            frequency="daily",
+            source=vix9d_vix_src,
+            source_series=vix9d_vix_code,
+            direction_semantics="higher_is_stress",
+            description="9日VIX9D与30日VIX比值：>1.00 意味着期权市场正在为未来一周内的重磅催化或突发冲击支付额外事件溢价。",
+            thresholds=[
+                {"value": 1.00, "label": "1.00 短期事件溢价线", "tone": "warning"},
+            ],
+            history=vix9d_vix_h,
+            digits=3,
+        ),
+        "MOVE": build_series_v2(
+            series_id="MOVE",
+            name="美债波动率指数 MOVE",
+            en_name="ICE BofA MOVE Index",
+            pillar="desk",
+            tier="market",
+            priority="primary",
+            unit="pts",
+            delta_unit="pts",
+            frequency="daily",
+            source=move_src,
+            source_series=move_code,
+            direction_semantics="higher_is_stress",
+            description="美国国债期权隐含波动率（债市 VIX），直接决定国债抵押品 Haircut 与华尔街资产负债表杠杆约束。",
+            thresholds=[
+                {"value": 100.0, "label": "100 债市波动警戒线", "tone": "warning"},
+                {"value": 120.0, "label": "120 抵押品承压红线", "tone": "danger"},
+            ],
+            history=move_h,
+            digits=2,
+        ),
+        "IWM_SPY_RATIO": build_series_v2(
+            series_id="IWM_SPY_RATIO",
+            name="小盘 / 大盘风险偏好比 (IWM / SPY)",
+            en_name="Russell 2000 / S&P 500 ETF Ratio",
+            pillar="desk",
+            tier="market",
+            priority="primary",
+            unit="ratio",
+            delta_unit="ratio",
+            frequency="daily",
+            source=iwm_spy_src,
+            source_series=iwm_spy_code,
+            direction_semantics="higher_is_stronger",
+            description="罗素2000 ETF（IWM）与标普500 ETF（SPY）收盘价比率，以真金白银成交检验美国本土周期与中小盘融资风险偏好。",
+            thresholds=[],
+            history=iwm_spy_h,
+            digits=4,
+        ),
+        "RSP_SPY_RATIO": build_series_v2(
+            series_id="RSP_SPY_RATIO",
+            name="等权 / 市值加权广度比 (RSP / SPY)",
+            en_name="Equal-Weight / Cap-Weight S&P 500 Ratio",
+            pillar="desk",
+            tier="market",
+            priority="primary",
+            unit="ratio",
+            delta_unit="ratio",
+            frequency="daily",
+            source=rsp_spy_src,
+            source_series=rsp_spy_code,
+            direction_semantics="higher_is_stronger",
+            description="标普500等权 ETF（RSP）与市值加权 ETF（SPY）比值，衡量美股上涨是广泛扩散还是极端集中于少数权重股。",
+            thresholds=[],
+            history=rsp_spy_h,
+            digits=4,
+        ),
+        "COPPER_GOLD_RATIO": build_series_v2(
+            series_id="COPPER_GOLD_RATIO",
+            name="铜金比 (Copper / Gold × 1000)",
+            en_name="COMEX Copper to Gold Ratio (x1000)",
+            pillar="desk",
+            tier="market",
+            priority="primary",
+            unit="ratio",
+            delta_unit="ratio",
+            frequency="daily",
+            source=cu_au_src,
+            source_series=cu_au_code,
+            direction_semantics="higher_is_stronger",
+            description="COMEX 铜期货（HG=F）除以黄金期货（GC=F）乘以 1000，跨资产检验全球实体增长定价与避险需求，常与 10Y 美债收益率对照背离。",
+            thresholds=[],
+            history=cu_au_h,
+            digits=3,
+        ),
+        "DEXJPUS": build_series_v2(
+            series_id="DEXJPUS",
+            name="美元 / 日元汇率 (USD/JPY)",
+            en_name="Japanese Yen to U.S. Dollar Spot Exchange Rate",
+            pillar="desk",
+            tier="market",
+            priority="primary",
+            unit="JPY",
+            delta_unit="JPY",
+            frequency="daily",
+            source=dexjpus_src,
+            source_series=dexjpus_code,
+            direction_semantics="neutral",
+            description="美联储官方美元兑日元即期汇率（日元/美元），与 CFTC 日元期货头寸联动监测全球套息交易平仓风险" + ("" if dexjpus_h else "（需要配置 FRED_API_KEY）"),
+            thresholds=[{"value": 155.0, "label": "155 日元干预关注区", "tone": "warning"}],
+            history=dexjpus_h,
+            digits=2,
+        ),
+        "BAMLC0A0CM": build_series_v2(
+            series_id="BAMLC0A0CM",
+            name="投资级企业债信用利差 (IG OAS)",
+            en_name="ICE BofA US Corporate Index Option-Adjusted Spread",
+            pillar="desk",
+            tier="market",
+            priority="primary",
+            unit="%",
+            delta_unit="bps",
+            delta_scale=100.0,
+            frequency="daily",
+            source=ig_oas_src,
+            source_series=ig_oas_code,
+            direction_semantics="higher_is_stress",
+            description="美国投资级企业债期权调整利差（OAS），与高收益债利差（HY OAS）对照识别信用分层与系统性压力" + ("" if ig_oas_h else "（需要配置 FRED_API_KEY）"),
+            thresholds=[
+                {"value": 1.20, "label": "120bps 观察线", "tone": "warning"},
+                {"value": 1.50, "label": "150bps 信用警戒线", "tone": "danger"},
+            ],
+            history=ig_oas_h,
+            digits=2,
+        ),
     }
 
     # -----------------------------------------------------------------------
@@ -4951,9 +5767,9 @@ def main() -> int:
         nowcast_doc=cleveland_nowcast,
     )
 
-    # All unique series across 4 pillars
+    # All unique series across 5 pillars (markets, inflation, labor, growth, desk)
     all_unique_series: dict[str, dict[str, Any]] = {}
-    for mp in (markets_series, inflation_series, labor_series, growth_series):
+    for mp in (markets_series, inflation_series, labor_series, growth_series, desk_series):
         all_unique_series.update(mp)
 
     all_dates = [
@@ -5145,8 +5961,9 @@ def main() -> int:
         {
             "id": "vol_credit",
             "title": "波动率与信用利差",
-            "subtitle": "VIX、金融条件 NFCI、高收益债利差与美元",
+            "subtitle": "VIX 期限结构、债市 MOVE、信用利差与金融条件",
             "status_tone": vol_tone,
+            "target_view": "desk",
             "primary_metric": {
                 "label": "CBOE VIX 指数",
                 "value": markets_series["VIXCLS"]["latest"]["value"],
@@ -5157,9 +5974,10 @@ def main() -> int:
                 "percentile": markets_series["VIXCLS"]["latest"]["percentile_5y"],
             },
             "secondary_metrics": [
-                sec_metric("芝加哥联储 NFCI", markets_series["NFCI"]),
+                sec_metric("VIX / VIX3M 期限比", desk_series["VIX_VIX3M_RATIO"]),
+                sec_metric("美债波动率 MOVE", desk_series["MOVE"]),
                 sec_metric("高收益债利差 HY OAS", markets_series["BAMLH0A0HYM2"]),
-                sec_metric("广义美元指数", markets_series["DTWEXBGS"]),
+                sec_metric("芝加哥联储 NFCI", markets_series["NFCI"]),
             ],
         },
         {
@@ -5328,6 +6146,19 @@ def main() -> int:
         "series": growth_series,
     }
 
+    desk_doc = {
+        "meta": {
+            "schema_version": "2.0",
+            "generated_at": GENERATED_AT,
+            "as_of_date": as_of_date,
+            "sources": ["CBOE", "CFTC", "Yahoo", "FRED" if has_fred else "Existing"],
+            "boundary": BOUNDARY_NOTE,
+        },
+        "vol_curve_snapshot": vol_curve_snapshot,
+        "cot_positioning": cot_positioning,
+        "series": desk_series,
+    }
+
     if preserved_local_cache and not has_fred:
         source_status["FRED"] = {
             "status": "partial",
@@ -5352,6 +6183,7 @@ def main() -> int:
                 "manifest.json",
                 "overview.json",
                 "markets-liquidity.json",
+                "desk-vol-positioning.json",
                 "inflation.json",
                 "labor.json",
                 "growth.json",
@@ -5380,6 +6212,7 @@ def main() -> int:
     }
 
     write_json_file("markets-liquidity.json", markets_doc)
+    write_json_file("desk-vol-positioning.json", desk_doc)
     write_json_file("inflation.json", inflation_doc)
     write_json_file("labor.json", labor_doc)
     write_json_file("growth.json", growth_doc)
@@ -5389,7 +6222,7 @@ def main() -> int:
     write_json_file("manifest.json", manifest_doc)
 
     # Print clear summary for CLI / CI logs
-    print(f"Generated v2.1 datasets as of {as_of_date} (FRED_API_KEY={has_fred}).")
+    print(f"Generated v3.0 prop-desk datasets as of {as_of_date} (FRED_API_KEY={has_fred}).")
     print(f"Coverage: total={len(all_unique_series)}, ok={ok_n}, partial={part_n}, unavailable={unav_n}")
     for sid in sorted(all_unique_series.keys()):
         s = all_unique_series[sid]
@@ -5397,6 +6230,17 @@ def main() -> int:
         print(
             f"  {sid:18s} | {s['status']:11s} | {s['source']:8s} | "
             f"date={str(lat['date']):10s} | val={lat['value']} {s['unit']} | n={len(s['history'])}"
+        )
+    print(
+        f"Prop-Desk Vol Curve Snapshot: "
+        + ", ".join(f"{pt['tenor']}={pt['value']} ({pt['date']})" for pt in vol_curve_snapshot)
+    )
+    print("CFTC COT TFF Positioning:")
+    for c in cot_positioning:
+        print(
+            f"  {c['code']:4s} ({c['contract_code']}) | {c['status']:11s} | date={str(c['latest_date']):10s} | "
+            f"OI={c['open_interest']} | LevNet={c['lev_net']} ({c['lev_net_pct_oi']}% OI, p3y={c['lev_percentile_3y']}) | "
+            f"AMNet={c['asset_mgr_net']} ({c['asset_mgr_net_pct_oi']}% OI, p3y={c['asset_mgr_percentile_3y']}) | n={len(c['history'])}"
         )
     print(
         f"Treasury plumbing: status={treasury_plumbing['status']}, "

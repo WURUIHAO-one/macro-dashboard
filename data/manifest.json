@@ -1,7 +1,7 @@
 {
   "schema_version": "2.0",
-  "generated_at": "2026-12-18T17:31:36Z",
-  "as_of_date": "2026-12-17",
+  "generated_at": "2026-12-18T18:09:18Z",
+  "as_of_date": "2026-12-18",
   "sources": {
     "FRED": {
       "status": "partial",
@@ -64,6 +64,18 @@
       "status": "ok",
       "note": "Fetched live official data."
     },
+    "CBOE_VolSurface": {
+      "status": "ok",
+      "note": "CBOE Vol Surface fetched 4/4 series (VIX9D/VIX3M/VVIX/SKEW)."
+    },
+    "Yahoo_CrossAsset_MOVE": {
+      "status": "ok",
+      "note": "Yahoo Finance fetched 4/4 series (MOVE, IWM/SPY, RSP/SPY, Copper/Gold)."
+    },
+    "CFTC_COT_TFF": {
+      "status": "ok",
+      "note": "CFTC TFF Futures-Only fetched 4/4 contracts (ES, NQ, ZN, 6J)."
+    },
     "ChicagoFed_NFCI": {
       "status": "ok",
       "note": "Fetched live official data."
@@ -106,6 +118,7 @@
       "manifest.json",
       "overview.json",
       "markets-liquidity.json",
+      "desk-vol-positioning.json",
       "inflation.json",
       "labor.json",
       "growth.json",
@@ -124,10 +137,10 @@
     ]
   },
   "coverage_summary": {
-    "total_series": 41,
-    "ok": 41,
+    "total_series": 56,
+    "ok": 51,
     "partial": 0,
-    "unavailable": 0,
+    "unavailable": 5,
     "fred_api_key_configured": false,
     "preserved_local_cache": [
       "BAMLH0A0HYM2",
