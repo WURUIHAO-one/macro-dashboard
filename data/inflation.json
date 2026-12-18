@@ -1,7 +1,7 @@
 {
   "meta": {
     "schema_version": "2.0",
-    "generated_at": "2026-12-18T17:04:54Z",
+    "generated_at": "2026-12-18T17:13:20Z",
     "as_of_date": "2026-12-17",
     "sources": [
       "BLS",
@@ -22700,8 +22700,8 @@
       "priority": "primary",
       "unit": "%",
       "frequency": "monthly",
-      "source": "BEA",
-      "source_series": "DPCERG",
+      "source": "FRED",
+      "source_series": "PCEPI",
       "status": "ok",
       "latest": {
         "date": "2026-10-01",
@@ -22715,7 +22715,7 @@
         "ann_3m": 4.71,
         "ann_6m": 3.13,
         "percentile_3y": 100.0,
-        "percentile_5y": 69.5,
+        "percentile_5y": 85.4,
         "consensus": 3.8,
         "surprise": 0.04
       },
@@ -22734,50 +22734,6 @@
       "direction_semantics": "higher_is_hotter",
       "description": "BEA个人消费支出价格指数同比（由NIPA月度官方指数计算）。",
       "history": [
-        {
-          "date": "2021-12-01",
-          "value": 6.04
-        },
-        {
-          "date": "2022-01-01",
-          "value": 6.23
-        },
-        {
-          "date": "2022-02-01",
-          "value": 6.51
-        },
-        {
-          "date": "2022-03-01",
-          "value": 6.92
-        },
-        {
-          "date": "2022-04-01",
-          "value": 6.63
-        },
-        {
-          "date": "2022-05-01",
-          "value": 6.78
-        },
-        {
-          "date": "2022-06-01",
-          "value": 7.22
-        },
-        {
-          "date": "2022-07-01",
-          "value": 6.86
-        },
-        {
-          "date": "2022-08-01",
-          "value": 6.68
-        },
-        {
-          "date": "2022-09-01",
-          "value": 6.69
-        },
-        {
-          "date": "2022-10-01",
-          "value": 6.51
-        },
         {
           "date": "2022-11-01",
           "value": 6.09
@@ -23211,14 +23167,6 @@
       ],
       "history_3m_ann": [
         {
-          "date": "2021-12-01",
-          "value": 8.02
-        },
-        {
-          "date": "2022-01-01",
-          "value": 7.34
-        },
-        {
           "date": "2022-02-01",
           "value": 7.13
         },
@@ -23457,8 +23405,8 @@
       "priority": "primary",
       "unit": "%",
       "frequency": "monthly",
-      "source": "BEA",
-      "source_series": "DPCCRG",
+      "source": "FRED",
+      "source_series": "PCEPILFE",
       "status": "ok",
       "latest": {
         "date": "2026-10-01",
@@ -23472,7 +23420,7 @@
         "ann_3m": 3.63,
         "ann_6m": 2.98,
         "percentile_3y": 97.2,
-        "percentile_5y": 59.3,
+        "percentile_5y": 72.9,
         "consensus": 3.2,
         "surprise": 0.06
       },
@@ -23491,50 +23439,6 @@
       "direction_semantics": "higher_is_hotter",
       "description": "美联储货币政策首要通胀锚：BEA核心PCE价格指数同比及3M/6M折年动量。",
       "history": [
-        {
-          "date": "2021-12-01",
-          "value": 5.08
-        },
-        {
-          "date": "2022-01-01",
-          "value": 5.33
-        },
-        {
-          "date": "2022-02-01",
-          "value": 5.57
-        },
-        {
-          "date": "2022-03-01",
-          "value": 5.56
-        },
-        {
-          "date": "2022-04-01",
-          "value": 5.29
-        },
-        {
-          "date": "2022-05-01",
-          "value": 5.17
-        },
-        {
-          "date": "2022-06-01",
-          "value": 5.3
-        },
-        {
-          "date": "2022-07-01",
-          "value": 5.22
-        },
-        {
-          "date": "2022-08-01",
-          "value": 5.4
-        },
-        {
-          "date": "2022-09-01",
-          "value": 5.64
-        },
-        {
-          "date": "2022-10-01",
-          "value": 5.51
-        },
         {
           "date": "2022-11-01",
           "value": 5.29
@@ -23968,14 +23872,6 @@
       ],
       "history_3m_ann": [
         {
-          "date": "2021-12-01",
-          "value": 6.48
-        },
-        {
-          "date": "2022-01-01",
-          "value": 6.33
-        },
-        {
           "date": "2022-02-01",
           "value": 6.25
         },
@@ -24214,8 +24110,8 @@
       "priority": "primary",
       "unit": "%",
       "frequency": "daily",
-      "source": "Treasury",
-      "source_series": "5Y5Y_BE_DERIVED",
+      "source": "FRED",
+      "source_series": "T5YIFR",
       "status": "ok",
       "latest": {
         "date": "2026-12-17",
@@ -29373,22 +29269,22 @@
       "priority": "primary",
       "unit": "%",
       "frequency": "monthly",
-      "source": "Fed",
-      "source_series": "CLEVELAND_FED_MEDIAN_CPI",
+      "source": "FRED",
+      "source_series": "MEDCPIM158SFRBCLE",
       "status": "ok",
       "latest": {
         "date": "2026-11-01",
-        "value": 2.97,
+        "value": 3.49,
         "previous_date": "2026-10-01",
-        "previous_value": 2.8,
-        "delta": 0.17,
+        "previous_value": 3.66,
+        "delta": -0.17,
         "delta_unit": "pp",
-        "yoy": 2.97,
+        "yoy": 3.49,
         "mom": null,
         "ann_3m": null,
         "ann_6m": null,
-        "percentile_3y": 30.6,
-        "percentile_5y": 18.3,
+        "percentile_3y": 55.6,
+        "percentile_5y": 35.0,
         "consensus": null,
         "surprise": null
       },
@@ -29404,243 +29300,243 @@
       "history": [
         {
           "date": "2021-12-01",
-          "value": 3.74
+          "value": 4.86
         },
         {
           "date": "2022-01-01",
-          "value": 4.17
+          "value": 6.35
         },
         {
           "date": "2022-02-01",
-          "value": 4.5
+          "value": 6.4
         },
         {
           "date": "2022-03-01",
-          "value": 4.83
-        },
-        {
-          "date": "2022-04-01",
-          "value": 5.16
-        },
-        {
-          "date": "2022-05-01",
-          "value": 5.51
-        },
-        {
-          "date": "2022-06-01",
-          "value": 5.89
-        },
-        {
-          "date": "2022-07-01",
-          "value": 6.22
-        },
-        {
-          "date": "2022-08-01",
-          "value": 6.53
-        },
-        {
-          "date": "2022-09-01",
-          "value": 6.67
-        },
-        {
-          "date": "2022-10-01",
-          "value": 6.71
-        },
-        {
-          "date": "2022-11-01",
-          "value": 6.76
-        },
-        {
-          "date": "2022-12-01",
-          "value": 6.81
-        },
-        {
-          "date": "2023-01-01",
-          "value": 6.85
-        },
-        {
-          "date": "2023-02-01",
-          "value": 6.92
-        },
-        {
-          "date": "2023-03-01",
-          "value": 6.8
-        },
-        {
-          "date": "2023-04-01",
-          "value": 6.64
-        },
-        {
-          "date": "2023-05-01",
-          "value": 6.41
-        },
-        {
-          "date": "2023-06-01",
           "value": 6.15
         },
         {
+          "date": "2022-04-01",
+          "value": 6.86
+        },
+        {
+          "date": "2022-05-01",
+          "value": 7.51
+        },
+        {
+          "date": "2022-06-01",
+          "value": 7.84
+        },
+        {
+          "date": "2022-07-01",
+          "value": 6.97
+        },
+        {
+          "date": "2022-08-01",
+          "value": 7.75
+        },
+        {
+          "date": "2022-09-01",
+          "value": 6.96
+        },
+        {
+          "date": "2022-10-01",
+          "value": 7.61
+        },
+        {
+          "date": "2022-11-01",
+          "value": 5.95
+        },
+        {
+          "date": "2022-12-01",
+          "value": 5.45
+        },
+        {
+          "date": "2023-01-01",
+          "value": 6.78
+        },
+        {
+          "date": "2023-02-01",
+          "value": 7.25
+        },
+        {
+          "date": "2023-03-01",
+          "value": 4.69
+        },
+        {
+          "date": "2023-04-01",
+          "value": 4.94
+        },
+        {
+          "date": "2023-05-01",
+          "value": 4.85
+        },
+        {
+          "date": "2023-06-01",
+          "value": 4.7
+        },
+        {
           "date": "2023-07-01",
-          "value": 5.84
+          "value": 3.2
         },
         {
           "date": "2023-08-01",
-          "value": 5.54
+          "value": 4.21
         },
         {
           "date": "2023-09-01",
-          "value": 5.43
+          "value": 5.6
         },
         {
           "date": "2023-10-01",
-          "value": 5.18
+          "value": 4.58
         },
         {
           "date": "2023-11-01",
-          "value": 5.17
+          "value": 5.8
         },
         {
           "date": "2023-12-01",
-          "value": 5.06
-        },
-        {
-          "date": "2024-01-01",
-          "value": 4.96
-        },
-        {
-          "date": "2024-02-01",
-          "value": 4.73
-        },
-        {
-          "date": "2024-03-01",
-          "value": 4.74
-        },
-        {
-          "date": "2024-04-01",
-          "value": 4.67
-        },
-        {
-          "date": "2024-05-01",
-          "value": 4.46
-        },
-        {
-          "date": "2024-06-01",
-          "value": 4.28
-        },
-        {
-          "date": "2024-07-01",
           "value": 4.22
         },
         {
+          "date": "2024-01-01",
+          "value": 5.49
+        },
+        {
+          "date": "2024-02-01",
+          "value": 4.52
+        },
+        {
+          "date": "2024-03-01",
+          "value": 4.78
+        },
+        {
+          "date": "2024-04-01",
+          "value": 4.14
+        },
+        {
+          "date": "2024-05-01",
+          "value": 2.33
+        },
+        {
+          "date": "2024-06-01",
+          "value": 2.56
+        },
+        {
+          "date": "2024-07-01",
+          "value": 2.53
+        },
+        {
           "date": "2024-08-01",
-          "value": 4.18
+          "value": 3.7
         },
         {
           "date": "2024-09-01",
-          "value": 4.06
+          "value": 4.15
         },
         {
           "date": "2024-10-01",
-          "value": 4.01
+          "value": 3.97
         },
         {
           "date": "2024-11-01",
-          "value": 3.82
-        },
-        {
-          "date": "2024-12-01",
-          "value": 3.73
-        },
-        {
-          "date": "2025-01-01",
-          "value": 3.6
-        },
-        {
-          "date": "2025-02-01",
-          "value": 3.52
-        },
-        {
-          "date": "2025-03-01",
-          "value": 3.44
-        },
-        {
-          "date": "2025-04-01",
-          "value": 3.42
-        },
-        {
-          "date": "2025-05-01",
-          "value": 3.48
-        },
-        {
-          "date": "2025-06-01",
-          "value": 3.58
-        },
-        {
-          "date": "2025-07-01",
-          "value": 3.65
-        },
-        {
-          "date": "2025-08-01",
-          "value": 3.63
-        },
-        {
-          "date": "2025-09-01",
           "value": 3.49
         },
         {
+          "date": "2024-12-01",
+          "value": 3.17
+        },
+        {
+          "date": "2025-01-01",
+          "value": 3.93
+        },
+        {
+          "date": "2025-02-01",
+          "value": 3.5
+        },
+        {
+          "date": "2025-03-01",
+          "value": 3.88
+        },
+        {
+          "date": "2025-04-01",
+          "value": 3.85
+        },
+        {
+          "date": "2025-05-01",
+          "value": 3.07
+        },
+        {
+          "date": "2025-06-01",
+          "value": 3.77
+        },
+        {
+          "date": "2025-07-01",
+          "value": 3.37
+        },
+        {
+          "date": "2025-08-01",
+          "value": 3.48
+        },
+        {
+          "date": "2025-09-01",
+          "value": 2.44
+        },
+        {
           "date": "2025-10-01",
-          "value": 3.28
+          "value": 1.4
         },
         {
           "date": "2025-11-01",
-          "value": 3.1
+          "value": 1.4
         },
         {
           "date": "2025-12-01",
-          "value": 3.1
+          "value": 3.13
         },
         {
           "date": "2026-01-01",
-          "value": 2.97
+          "value": 2.35
         },
         {
           "date": "2026-02-01",
-          "value": 2.85
+          "value": 2.06
         },
         {
           "date": "2026-03-01",
-          "value": 2.72
+          "value": 2.31
         },
         {
           "date": "2026-04-01",
-          "value": 2.8
+          "value": 4.93
         },
         {
           "date": "2026-05-01",
-          "value": 2.85
+          "value": 3.66
         },
         {
           "date": "2026-06-01",
-          "value": 2.71
+          "value": 2.11
         },
         {
           "date": "2026-07-01",
-          "value": 2.69
+          "value": 3.11
         },
         {
           "date": "2026-08-01",
-          "value": 2.58
+          "value": 2.1
         },
         {
           "date": "2026-09-01",
-          "value": 2.61
+          "value": 2.81
         },
         {
           "date": "2026-10-01",
-          "value": 2.8
+          "value": 3.66
         },
         {
           "date": "2026-11-01",
-          "value": 2.97
+          "value": 3.49
         }
       ],
       "history_mom": [],
@@ -29655,8 +29551,8 @@
       "priority": "primary",
       "unit": "%",
       "frequency": "monthly",
-      "source": "Fed",
-      "source_series": "DALLAS_FED_TRIMMED_PCE",
+      "source": "FRED",
+      "source_series": "PCETRIM12M159SFRBDAL",
       "status": "ok",
       "latest": {
         "date": "2026-10-01",
@@ -29933,8 +29829,8 @@
       "priority": "primary",
       "unit": "USD/bbl",
       "frequency": "daily",
-      "source": "EIA",
-      "source_series": "EIA_RWTC_D",
+      "source": "FRED",
+      "source_series": "DCOILWTICO",
       "status": "ok",
       "latest": {
         "date": "2026-12-15",
