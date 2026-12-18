@@ -1,0 +1,87 @@
+{
+  "schema_version": "2.0",
+  "generated_at": "2026-12-18T15:10:34Z",
+  "as_of_date": "2026-12-17",
+  "sources": {
+    "FRED": {
+      "status": "unavailable",
+      "note": "未配置 FRED_API_KEY 且 FRED 免 Key CSV 不可达；已自动启用美国财政部/NYFed/Fed H.4.1/BLS/BEA/CBOE 官方免 Key 源。"
+    },
+    "BLS": {
+      "status": "ok",
+      "note": "Fetched live official data."
+    },
+    "Treasury_YieldCurve": {
+      "status": "ok",
+      "note": "Fetched live official data."
+    },
+    "Treasury_FiscalData_TGA": {
+      "status": "ok",
+      "note": "Fetched live official data."
+    },
+    "Treasury_Auctions": {
+      "status": "ok",
+      "note": "Fetched live official data."
+    },
+    "NYFed_RRP": {
+      "status": "ok",
+      "note": "Fetched live official data."
+    },
+    "CBOE_VIX": {
+      "status": "ok",
+      "note": "Fetched live official data."
+    },
+    "ChicagoFed_NFCI": {
+      "status": "ok",
+      "note": "Fetched live official data."
+    },
+    "ClevelandFed_MedianCPI": {
+      "status": "ok",
+      "note": "Fetched live official data."
+    },
+    "DallasFed_TrimmedPCE": {
+      "status": "ok",
+      "note": "Fetched live official data."
+    },
+    "BEA_NIPA": {
+      "status": "ok",
+      "note": "Fetched live official data."
+    },
+    "Fed_H41": {
+      "status": "ok",
+      "note": "Fetched live official data."
+    },
+    "Fed_RSS": {
+      "status": "ok",
+      "note": "Fetched live official data."
+    }
+  },
+  "files": {
+    "v2": [
+      "manifest.json",
+      "overview.json",
+      "markets-liquidity.json",
+      "inflation.json",
+      "labor.json",
+      "growth.json",
+      "schedule.json"
+    ],
+    "legacy": [
+      "cpi.json",
+      "ppi.json",
+      "nfp.json",
+      "eci.json",
+      "gdp.json",
+      "pce.json",
+      "fomc.json",
+      "schedule.json"
+    ]
+  },
+  "coverage_summary": {
+    "total_series": 34,
+    "ok": 25,
+    "partial": 2,
+    "unavailable": 7,
+    "fred_api_key_configured": false
+  }
+}

@@ -1,0 +1,251 @@
+# Macro Dashboard Data Schema v2 (`docs/data-schema.md`)
+
+本文档定义 `macro-dashboard` 数据层 v2 契约，供数据管道（`scripts/fetch_macro.py`）、自动校验器（`scripts/validate_data.py`）与静态前端零冲突对接。
+
+## 1. 核心设计原则
+
+1. **模板与数据彻底分离**：所有数据存于 `data/*.json`，前端只读 JSON，严禁硬编码数据。
+2. **纯事实口径**：仅记录官方原始读数及基于透明数学规则派生的指标（同比、环比、3M/6M 折年、分位数、净流动性等），**严禁**输出主观观点、预测猜测或投资/买卖建议。
+3. **严禁编造或插值**：任何官方源未返回、接口受限（如未配置 `FRED_API_KEY`）或当期尚未发布的指标，一律输出 JSON `null`（前端显示 `N/A`），并将 `status` 标为 `"unavailable"` 或 `"partial"`，绝不以预期值或估算值冒充官方公布值。
+4. **向后兼容**：完整保留并维护原有 8 个数据包（`cpi.json`、`ppi.json`、`nfp.json`、`eci.json`、`gdp.json`、`pce.json`、`fomc.json`、`schedule.json`），其中 `schedule.json` 在兼容原 `rows` 结构的同时补齐 v2 `meta` 与 `events`。
+5. **数值合法性**：所有 JSON 必须为合法 UTF-8，严禁出现 `NaN`、`Infinity`、`-Infinity`；所有历史数组按日期升序排列且日期不重复。
+
+---
+
+## 2. 通用序列对象：`SeriesV2`
+
+所有 v2 聚合数据文件的 `series` 字典中的每个条目均严格遵循 `SeriesV2` 结构：
+
+```json
+{
+  "id": "DGS10",
+  "name": "10年期美债收益率",
+  "en_name": "10-Year Treasury Yield",
+  "pillar": "markets",
+  "tier": "market",
+  "priority": "primary",
+  "unit": "%",
+  "frequency": "daily",
+  "source": "FRED|BLS|BEA|Treasury|NYFed|CBOE|Fed|Existing",
+  "source_series": "DGS10",
+  "status": "ok|partial|unavailable",
+  "latest": {
+    "date": "2026-12-17",
+    "value": 4.25,
+    "previous_date": "2026-12-16",
+    "previous_value": 4.21,
+    "delta": 0.04,
+    "delta_unit": "pp",
+    "yoy": null,
+    "mom": null,
+    "ann_3m": null,
+    "ann_6m": null,
+    "percentile_3y": 74.2,
+    "percentile_5y": 81.0,
+    "consensus": null,
+    "surprise": null
+  },
+  "thresholds": [
+    { "value": 2.0, "label": "Fed 目标 2.0%", "tone": "target" }
+  ],
+  "direction_semantics": "higher_is_tighter",
+  "description": "美国财政部10年期固定期限名义国债收益率（日频收盘）。",
+  "history": [{ "date": "2026-12-17", "value": 4.25 }],
+  "history_mom": [],
+  "history_3m_ann": []
+}
+```
+
+### 字段规范
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | `string` | 序列唯一键（与外层 `series` 字典键名一致） |
+| `name` / `en_name` | `string` | 中文名 / 英文名 |
+| `pillar` | `string` | 所属支柱：`markets` / `inflation` / `labor` / `growth` |
+| `tier` | `string` | 数据层级：`market` / `tier1` / `tier2` |
+| `priority` | `string` | 展示优先级：`primary` / `secondary` |
+| `unit` | `string` | 单位：`%`、`pp`、`T USD`、`M USD`、`B USD`、`K`、`pts`、`index` 等 |
+| `frequency` | `string` | `daily` / `weekly` / `monthly` / `quarterly` |
+| `source` | `string` | 枚举：`FRED` \| `BLS` \| `BEA` \| `Treasury` \| `NYFed` \| `CBOE` \| `Fed` \| `Existing` |
+| `source_series` | `string` | 官方原始序列编码或接口标识 |
+| `status` | `string` | 枚举：`ok`（有效数据且覆盖达标）\| `partial`（部分历史或仅最新值可用）\| `unavailable`（当前不可达/缺 API Key） |
+| `latest` | `object` | 最新读数对象，所有数值缺省为 `null`；`delta_unit` 枚举 `pp`/`bps`/`%`/`K`/`T USD`/`B USD`/`M USD`/`pts`/`index` |
+| `latest.percentile_3y` / `percentile_5y` | `number \| null` | 基于近 3 年 / 近 5 年历史窗口计算的客观百分位（0–100，保留 1 位小数）；样本不足 12 个有效点时置 `null` |
+| `latest.consensus` / `latest.surprise` | `number \| null` | 市场一致预期与预期差；首版纯官方 API 默认 `null`，若既有 `data/*.json` 已记录权威一致预期则原样透传 |
+| `thresholds` | `array` | 参考阈值线：`{ value, label, tone: "target" \| "warning" \| "danger" \| "neutral" }` |
+| `direction_semantics` | `string` | 枚举：`higher_is_hotter` \| `higher_is_tighter` \| `higher_is_stress` \| `higher_is_stronger` \| `neutral` |
+| `history` | `array` | 升序 `[{ "date": "YYYY-MM-DD", "value": number }]`；对通胀 YoY 序列为主同比序列 |
+| `history_mom` | `array` | 月度环比序列（非月频通胀序列可为空数组 `[]`） |
+| `history_3m_ann` | `array` | 3 个月折年率序列（`(I_t / I_{t-3})^4 - 1`，单位 `%`；无原始指数时为空数组 `[]`） |
+
+---
+
+## 3. 核心数学与单位换算约定
+
+1. **美联储净流动性（`NET_LIQUIDITY`）**：
+   - FRED 原始单位：`WALCL`（Millions of USD）、`WTREGEN`（Millions of USD）、`RRPONTSYD`（Billions of USD）。
+   - 精确换算公式（结果单位 `T USD`，即万亿美元）：
+     $$\text{Net Liquidity (T USD)} = \frac{\text{WALCL} - \text{WTREGEN} - \text{RRPONTSYD} \times 1000}{1{,}000{,}000}$$
+   - 周频对齐：以 `WALCL` / `WTREGEN` 的周三报告日为基准，匹配当日或最近前一个有效交易日的 `RRPONTSYD`。
+2. **通胀动量（月频指数序列）**：
+   - 同比（YoY %）：`(I_t / I_{t-12} - 1) * 100`
+   - 环比（MoM %）：`(I_t / I_{t-1} - 1) * 100`
+   - 3M 折年率（3M Ann %）：`((I_t / I_{t-3})^4 - 1) * 100`
+   - 6M 折年率（6M Ann %）：`((I_t / I_{t-6})^2 - 1) * 100`
+3. **财政部每日 TGA 余额（`treasury_plumbing.tga_daily`）**：
+   - FiscalData `dts/operating_cash_balance` 原始单位为 Millions of USD，统一换算为 **Billions of USD**（除以 `1000`，保留 2 位小数）。
+   - `delta_1w_b_usd` / `delta_4w_b_usd` 为最新交易日相对 7 个自然日前 / 28 个自然日前最近有效交易日的差值（正值 = 财政抽水，负值 = 财政放水）。
+4. **5Y5Y 远期通胀预期（`T5YIFR`）**：
+   - 当配置 `FRED_API_KEY` 时直接取 FRED `T5YIFR`；无 Key 时由美国财政部官方 5Y/10Y 名义与 TIPS 真实收益率曲线按标准复利公式派生：
+     `T10YIE = DGS10 - DFII10`，`T5YIE = DGS5 - DFII5`，`T5YIFR = (((1 + T10YIE/100)^10 / (1 + T5YIE/100)^5)^(1/5) - 1) * 100`。
+5. **萨姆规则（`SAHMREALTIME`）**：
+   - 当配置 `FRED_API_KEY` 时直接取 FRED `SAHMREALTIME`；无 Key 时由 BLS 官方季调失业率 `LNS14000000` 按标准定义计算：最近 3 个月失业率均值减去过去 12 个月（含前 12 期）3 个月失业率均值的最小值（单位 `pp`）。
+
+---
+
+## 4. 七个核心 v2 数据文件契约
+
+### 4.1 `data/manifest.json`
+```json
+{
+  "schema_version": "2.0",
+  "generated_at": "2026-12-18T15:00:00Z",
+  "as_of_date": "2026-12-17",
+  "sources": { "...": { "status": "ok|partial|unavailable", "note": "..." } },
+  "files": {
+    "v2": ["manifest.json", "overview.json", "markets-liquidity.json", "inflation.json", "labor.json", "growth.json", "schedule.json"],
+    "legacy": ["cpi.json", "ppi.json", "nfp.json", "eci.json", "gdp.json", "pce.json", "fomc.json", "schedule.json"]
+  },
+  "coverage_summary": {
+    "total_series": 35,
+    "ok": 25,
+    "partial": 0,
+    "unavailable": 10,
+    "fred_api_key_configured": false
+  }
+}
+```
+
+### 4.2 `data/overview.json`
+- `as_of_date`, `generated_at`
+- `regime`:
+  - `growth_score` (`number | null`, 标准化客观分值，-100 至 +100，基于可用增长/就业指标与历史中枢偏离)
+  - `inflation_score` (`number | null`, 标准化客观分值，-100 至 +100，基于核心通胀 YoY / 3M 折年与 2.0% 目标偏离)
+  - `quadrant`: `"goldilocks" | "reflation" | "stagflation" | "contraction" | "insufficient_data"`
+  - `quadrant_label`: 中文象限名
+  - `basis_note`: 完整公开象限判定规则与参与计算的客观数值
+  - `trajectory`: `[{ "period": "YYYY-MM", "growth_score": number, "inflation_score": number }]`
+- `thermometers`: 恰好 4 项，顺序与 `id` 固定为：
+  1. `rates_policy`（利率与政策预期）
+  2. `usd_liquidity`（美元流动性与财政管道，`secondary_metrics` 必含最新每日 `TGA 余额` 与 `TGA 4周变动`）
+  3. `vol_credit`（波动率与信用利差）
+  4. `growth_inflation`（增长与通胀动量）
+  每项字段：`{ id, title, subtitle, status_tone: "easing|neutral|tightening|stress|na", primary_metric: { label, value, unit, date, delta, delta_unit, percentile }, secondary_metrics: [{ label, value, unit, date }] }`
+- `transmission_chain`: 4 阶段（`stage`: `1..4`），`id` 固定为 `leading_market`, `real_activity`, `fed_policy`, `risk_assets`，每项含 `{ stage, id, title, subtitle, metrics: [{ series_id, label, value, unit, date, delta, delta_unit }] }`
+- `next_tier1_events`: 从 `data/schedule.json` 的 `events` 筛选未来最近的 Tier 1 事件（`FOMC`/`CPI`/`NFP`/`PCE`），按发布时间升序，最多 6 条。
+
+### 4.3 `data/markets-liquidity.json`
+- `meta`: `{ generated_at, as_of_date, sources, boundary }`
+- `fomc`: 承接自 `data/fomc.json`，结构化包含 `target_lower`, `target_upper`, `target_midpoint`, `range_text`, `latest_meeting_date`, `next_meeting_date`, `action`, `change_bp`, `vote`, `policy_rates`, `sep_median`, `sep_by_date`, `statement_notes`, `links`
+- `net_liquidity_formula`: `"Net Liquidity (T USD) = (WALCL - WTREGEN - RRPONTSYD * 1000) / 1,000,000"`
+- `treasury_plumbing`:
+  ```json
+  {
+    "source": "Treasury",
+    "status": "ok|partial|unavailable",
+    "tga_daily": {
+      "latest_date": "YYYY-MM-DD|null",
+      "balance_b_usd": 935.71,
+      "delta_1w_b_usd": 12.40,
+      "delta_4w_b_usd": -45.20,
+      "history": [{ "date": "YYYY-MM-DD", "value": 935.71 }]
+    },
+    "issuance_mix_monthly": [
+      {
+        "month": "2026-12",
+        "bills_b_usd": 1820.5,
+        "coupons_b_usd": 360.2,
+        "tips_frn_b_usd": 52.0,
+        "total_b_usd": 2232.7,
+        "bills_share_pct": 81.5
+      }
+    ],
+    "recent_key_auctions": [
+      {
+        "issue_date": "YYYY-MM-DD",
+        "record_date": "YYYY-MM-DD",
+        "security_type": "Note|Bond|TIPS",
+        "security_term": "10-Year",
+        "offering_b_usd": 39.0,
+        "accepted_b_usd": 39.0,
+        "bid_to_cover": 2.52,
+        "high_yield": 4.415
+      }
+    ]
+  }
+  ```
+- `fed_policy_directives`:
+  ```json
+  {
+    "source": "Fed",
+    "status": "ok|partial|unavailable",
+    "policy_tools": {
+      "fed_funds_target": "4.00%–4.25%",
+      "iorb_pct": 4.15,
+      "on_rrp_rate_pct": 4.0,
+      "qt_treasury_cap_b_usd": null,
+      "qt_mbs_cap_b_usd": null,
+      "note": "官方工具利率取自最新 FOMC 实施说明；未在最新官方公告中核实的 QT 月度减持上限保持 null，不杜撰。"
+    },
+    "recent_releases": [
+      {
+        "date": "YYYY-MM-DD",
+        "category": "monetary|regulatory|liquidity|legislation",
+        "title": "Official release title",
+        "summary": "纯事实短摘要",
+        "url": "https://www.federalreserve.gov/..."
+      }
+    ]
+  }
+  ```
+- `series`: 精确包含 15 个键：`DGS2`, `DGS10`, `T10Y2Y`, `T10Y3M`, `DFII10`, `T5YIFR`, `WALCL`, `WTREGEN`, `RRPONTSYD`, `NET_LIQUIDITY`, `NFCI`, `BAMLH0A0HYM2`, `VIXCLS`, `DTWEXBGS`, `SP500`
+
+### 4.4 `data/inflation.json`
+- `meta`
+- `cpi_breakdown`: 层级树结构（`period`, `released_at`, `source`, `notes`, `tree` 节点含 `id`, `label`, `en_label`, `series_id`, `weight_pct`, `mom`, `yoy`, `ann_3m`, `note`, `children`）
+- `pce_breakdown`: 承接自 `data/pce.json` 与 BEA 数据（`period`, `released_at`, `source`, `supercore`, `items`, `notes`）
+- `ppi_breakdown`: 承接自 `data/ppi.json` 与 BLS 最新 PPI（`period`, `released_at`, `source`, `core_bls`, `core_wallstreet`, `items`, `notes`）
+- `series`: 精确包含 9 个键：`PPI_YOY`, `PPI_CORE_YOY`, `CPI_YOY`, `CPI_CORE_YOY`, `PCE_YOY`, `PCE_CORE_YOY`, `T5YIFR`, `MEDIAN_CPI`, `TRIMMED_PCE`
+
+### 4.5 `data/labor.json`
+- `meta`
+- `nfp_breakdown`: 承接自 `data/nfp.json` 与 BLS 数据（`period`, `released_at`, `source`, `headline_payrolls_k`, `revision`, `identity`, `metrics`, `items`）
+- `eci_detail`: 承接自 `data/eci.json`，标记 `priority: "secondary"`（`period`, `released_at`, `source`, `measures`, `breakdown`, `real_wage`, `caliber_warning`）
+- `series`: 精确包含 7 个键：`ICSA`, `JTSJOL`, `NFP_PAYROLLS`, `UNRATE`, `AHE_YOY`, `SAHMREALTIME`, `ECI_YOY`（`ECI_YOY.priority = "secondary"`）
+
+### 4.6 `data/growth.json`
+- `meta`
+- `gdp_components`: 承接自 `data/gdp.json` 与 BEA 数据，标记 `priority: "secondary"`（`period`, `released_at`, `source`, `headline_saar`, `advance`, `previous_quarter`, `extras`, `contributions`, `identity`, `next_release`）
+- `series`: 精确包含 4 个键：`GDPNOW`, `GDP_REAL_QOQ_SAAR`, `INDPRO`, `PERMIT`
+
+### 4.7 `data/schedule.json`
+保留既有顶层字段（`id`, `title`, `window`, `updatedAt`, `lastSchedulerNote`, `rows`, `links`, `boundary`）以确保旧版页面兼容，并新增 v2 顶层字段：
+- `meta`: `{ generated_at, as_of_date, sources, boundary }`
+- `events`: 列表，每项包含：
+  `{ id, title, indicator, tier, release_utc, release_et, release_bjt, period, source, previous, consensus, actual, status }`
+  - `tier`: `"tier1"`（FOMC / CPI / NFP / PCE）或 `"tier2"`（PPI / GDP / ECI）
+  - `status`: `"released"` | `"scheduled"` | `"no_release"` | `"missed"`
+
+---
+
+## 5. 校验标准（`scripts/validate_data.py`）
+
+每次拉取后必须通过以下自动化校验：
+1. `data/*.json` 全部为合法 UTF-8 JSON，且不含 `NaN` / `Infinity`。
+2. 8 个原有数据包存在且可解析；7 个 v2 核心文件存在且顶层字段完整。
+3. 每个聚合文件的 `series` 键名与契约 100% 精确匹配，每条 `SeriesV2` 均包含必需字段且枚举合法。
+4. 所有 `history` / `history_mom` / `history_3m_ann` 日期严格升序无重复，且数值非 NaN。
+5. 当 `WALCL`、`WTREGEN`、`RRPONTSYD` 均可用时，校验 `NET_LIQUIDITY` 的单位换算精度（误差 `< 0.01 T USD`）。
+6. 校验 `overview.json` 恰好包含 4 个指定 `id` 的 `thermometers`（含 `usd_liquidity` 的 TGA 联动字段）及 4 阶段 `transmission_chain`。
+7. 校验 `markets-liquidity.json` 的 `treasury_plumbing` 与 `fed_policy_directives` 结构完整。

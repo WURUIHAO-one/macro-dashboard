@@ -1,0 +1,56 @@
+name: Update Macro Data
+
+on:
+  schedule:
+    # 08:30 ET US macro releases (EST=13:30 UTC, EDT=12:30 UTC)
+    - cron: '45 13 * * 1-5'
+    # 14:00 ET FOMC / intraday US Treasury updates (EST=19:00 UTC)
+    - cron: '15 19 * * 1-5'
+    # After US market close & NY Fed / Treasury daily updates (EST=22:00 UTC)
+    - cron: '30 22 * * 1-5'
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-macro-data
+  cancel-in-progress: false
+
+jobs:
+  fetch-and-commit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Fetch official macro data and build v2 datasets
+        env:
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+          BLS_API_KEY: ${{ secrets.BLS_API_KEY }}
+        run: |
+          python scripts/fetch_macro.py
+
+      - name: Validate generated JSON datasets
+        run: |
+          python scripts/validate_data.py
+
+      - name: Commit and push updated data if changed
+        run: |
+          if [ -z "$(git status --porcelain data/)" ]; then
+            echo "No data changes detected."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/*.json
+          STAMP="$(date -u '+%Y-%m-%d %H:%M UTC')"
+          git commit -m "chore(data): update macro datasets (${STAMP})"
+          git push

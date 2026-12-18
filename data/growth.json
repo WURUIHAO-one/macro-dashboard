@@ -1,0 +1,327 @@
+{
+  "meta": {
+    "schema_version": "2.0",
+    "generated_at": "2026-12-18T15:10:34Z",
+    "as_of_date": "2026-12-17",
+    "sources": [
+      "BEA",
+      "Existing"
+    ],
+    "boundary": "纯事实口径，不含观点推测或投资建议"
+  },
+  "gdp_components": {
+    "priority": "secondary",
+    "period": "2026 Q3 · 第二次估算",
+    "released_at": "2026-11-25",
+    "source": "美国经济分析局（BEA）｜公告 BEA 26-50",
+    "headline_saar": 4.3,
+    "advance": 3.4,
+    "previous_quarter": 2.2,
+    "extras": [
+      {
+        "label": "实际 GDP 同比（YoY）",
+        "value": 2.3,
+        "unit": "%"
+      },
+      {
+        "label": "名义 GDP（SAAR）",
+        "value": 6.2,
+        "unit": "%"
+      },
+      {
+        "label": "GDP 链式价格指数",
+        "value": 1.9,
+        "unit": "%"
+      },
+      {
+        "label": "国内购买总值价格指数",
+        "value": 2.7,
+        "unit": "%"
+      },
+      {
+        "label": "核心 PCE 价格指数（GDP 口径，SAAR）",
+        "value": 2.5,
+        "unit": "%"
+      },
+      {
+        "label": "核心 PCE 价格指数（GDP 口径，YoY）",
+        "value": 3.1,
+        "unit": "%"
+      }
+    ],
+    "contributions": [
+      {
+        "label": "个人消费支出",
+        "value": 2.78,
+        "unit": "pp",
+        "note": "初值 +2.52pp"
+      },
+      {
+        "label": "私人国内总投资",
+        "value": 3.74,
+        "unit": "pp",
+        "note": "固定投资 +2.10pp + 库存 +1.64pp"
+      },
+      {
+        "label": "净出口",
+        "value": -3.21,
+        "unit": "pp",
+        "note": "进口为减项，负值向左"
+      },
+      {
+        "label": "政府消费与投资",
+        "value": 0.97,
+        "unit": "pp",
+        "note": ""
+      }
+    ],
+    "identity": {
+      "label": "恒等式",
+      "formula": "2.78 + 3.74 − 3.21 + 0.97 = 4.28 ≈ 4.3（SAAR，百分点）"
+    },
+    "next_release": {
+      "date": "2026-12-23",
+      "label": "三次估算"
+    }
+  },
+  "series": {
+    "GDPNOW": {
+      "id": "GDPNOW",
+      "name": "亚特兰大联储 GDPNow 实时跟踪",
+      "en_name": "Atlanta Fed GDPNow Real-Time Estimate",
+      "pillar": "growth",
+      "tier": "tier1",
+      "priority": "primary",
+      "unit": "%",
+      "frequency": "weekly",
+      "source": "FRED",
+      "source_series": "GDPNOW",
+      "status": "unavailable",
+      "latest": {
+        "date": null,
+        "value": null,
+        "previous_date": null,
+        "previous_value": null,
+        "delta": null,
+        "delta_unit": "pp",
+        "yoy": null,
+        "mom": null,
+        "ann_3m": null,
+        "ann_6m": null,
+        "percentile_3y": null,
+        "percentile_5y": null,
+        "consensus": null,
+        "surprise": null
+      },
+      "thresholds": [
+        {
+          "value": 2.0,
+          "label": "2.0% 潜在增速参考",
+          "tone": "neutral"
+        }
+      ],
+      "direction_semantics": "higher_is_stronger",
+      "description": "亚特兰大联储当季实际GDP折年增速实时模型跟踪（需要配置 FRED_API_KEY）",
+      "history": [],
+      "history_mom": [],
+      "history_3m_ann": []
+    },
+    "GDP_REAL_QOQ_SAAR": {
+      "id": "GDP_REAL_QOQ_SAAR",
+      "name": "实际 GDP 季调环比折年率 (SAAR)",
+      "en_name": "Real GDP QoQ SAAR",
+      "pillar": "growth",
+      "tier": "tier2",
+      "priority": "secondary",
+      "unit": "%",
+      "frequency": "quarterly",
+      "source": "BEA",
+      "source_series": "A191RL",
+      "status": "ok",
+      "latest": {
+        "date": "2026-09-01",
+        "value": 4.3,
+        "previous_date": "2026-06-01",
+        "previous_value": 2.2,
+        "delta": 2.1,
+        "delta_unit": "pp",
+        "yoy": null,
+        "mom": null,
+        "ann_3m": null,
+        "ann_6m": null,
+        "percentile_3y": 100.0,
+        "percentile_5y": 90.0,
+        "consensus": null,
+        "surprise": null
+      },
+      "thresholds": [
+        {
+          "value": 2.0,
+          "label": "2.0% 趋势增速",
+          "tone": "neutral"
+        },
+        {
+          "value": 0.0,
+          "label": "0.0% 收缩线",
+          "tone": "danger"
+        }
+      ],
+      "direction_semantics": "higher_is_stronger",
+      "description": "BEA季度实际GDP季调环比折年率（滞后确认指标，次级优先级）。",
+      "history": [
+        {
+          "date": "2021-12-01",
+          "value": 6.8
+        },
+        {
+          "date": "2022-03-01",
+          "value": -1.0
+        },
+        {
+          "date": "2022-06-01",
+          "value": 0.6
+        },
+        {
+          "date": "2022-09-01",
+          "value": 2.7
+        },
+        {
+          "date": "2022-12-01",
+          "value": 2.7
+        },
+        {
+          "date": "2023-03-01",
+          "value": 3.4
+        },
+        {
+          "date": "2023-06-01",
+          "value": 2.2
+        },
+        {
+          "date": "2023-09-01",
+          "value": 4.5
+        },
+        {
+          "date": "2023-12-01",
+          "value": 3.6
+        },
+        {
+          "date": "2024-03-01",
+          "value": 1.4
+        },
+        {
+          "date": "2024-06-01",
+          "value": 3.6
+        },
+        {
+          "date": "2024-09-01",
+          "value": 3.2
+        },
+        {
+          "date": "2024-12-01",
+          "value": 2.4
+        },
+        {
+          "date": "2025-03-01",
+          "value": 0.1
+        },
+        {
+          "date": "2025-06-01",
+          "value": 4.0
+        },
+        {
+          "date": "2025-09-01",
+          "value": 3.9
+        },
+        {
+          "date": "2025-12-01",
+          "value": 0.2
+        },
+        {
+          "date": "2026-03-01",
+          "value": 2.5
+        },
+        {
+          "date": "2026-06-01",
+          "value": 2.2
+        },
+        {
+          "date": "2026-09-01",
+          "value": 4.3
+        }
+      ],
+      "history_mom": [],
+      "history_3m_ann": []
+    },
+    "INDPRO": {
+      "id": "INDPRO",
+      "name": "美国工业产出指数",
+      "en_name": "Industrial Production Index",
+      "pillar": "growth",
+      "tier": "tier2",
+      "priority": "primary",
+      "unit": "index",
+      "frequency": "monthly",
+      "source": "FRED",
+      "source_series": "INDPRO",
+      "status": "unavailable",
+      "latest": {
+        "date": null,
+        "value": null,
+        "previous_date": null,
+        "previous_value": null,
+        "delta": null,
+        "delta_unit": "pts",
+        "yoy": null,
+        "mom": null,
+        "ann_3m": null,
+        "ann_6m": null,
+        "percentile_3y": null,
+        "percentile_5y": null,
+        "consensus": null,
+        "surprise": null
+      },
+      "thresholds": [],
+      "direction_semantics": "higher_is_stronger",
+      "description": "美联储G.17工业产出总指数（制造业/采矿/公用事业）（需要配置 FRED_API_KEY）",
+      "history": [],
+      "history_mom": [],
+      "history_3m_ann": []
+    },
+    "PERMIT": {
+      "id": "PERMIT",
+      "name": "新屋营建许可 (SAAR)",
+      "en_name": "New Privately-Owned Housing Units Authorized (Permits)",
+      "pillar": "growth",
+      "tier": "tier2",
+      "priority": "primary",
+      "unit": "K",
+      "frequency": "monthly",
+      "source": "FRED",
+      "source_series": "PERMIT",
+      "status": "unavailable",
+      "latest": {
+        "date": null,
+        "value": null,
+        "previous_date": null,
+        "previous_value": null,
+        "delta": null,
+        "delta_unit": "K",
+        "yoy": null,
+        "mom": null,
+        "ann_3m": null,
+        "ann_6m": null,
+        "percentile_3y": null,
+        "percentile_5y": null,
+        "consensus": null,
+        "surprise": null
+      },
+      "thresholds": [],
+      "direction_semantics": "higher_is_stronger",
+      "description": "美国人口普查局月度新屋营建许可（季调折年，千套），利率敏感型领先指标（需要配置 FRED_API_KEY）",
+      "history": [],
+      "history_mom": [],
+      "history_3m_ann": []
+    }
+  }
+}
