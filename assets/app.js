@@ -2791,7 +2791,7 @@
             : '<span class="bd-leaf-label-plain">' + escapeHtml(node.label) + '</span>');
 
       rows.push(
-        '<tr class="' + rowCls + '"' + (isSelected ? ' style="--row-accent:' + seriesColor + '"' : '') + '>' +
+        '<tr class="' + rowCls + '">' +
         '<td>' +
         '<div class="bd-name-cell">' +
         toggleDotBtn +

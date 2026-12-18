@@ -2169,15 +2169,11 @@ button, select, input {
 }
 
 .bd-ledger-table tbody tr.is-charted {
-  background: rgba(27, 54, 93, 0.032);
+  background: rgba(27, 54, 93, 0.035);
 }
 
 .bd-ledger-table tbody tr.is-charted:hover {
   background: rgba(27, 54, 93, 0.06);
-}
-
-.bd-ledger-table tbody tr.is-charted td:first-child {
-  box-shadow: inset 3px 0 0 var(--row-accent, var(--navy));
 }
 
 .bd-name-cell {
