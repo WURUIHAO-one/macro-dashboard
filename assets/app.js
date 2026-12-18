@@ -4694,14 +4694,21 @@
       }
     });
 
-    // Global time window
+    // Global time window (3M | 1Y | 3Y | 5Y | MAX)
+    const ALLOWED_WINDOWS = ['3M', '1Y', '3Y', '5Y', 'MAX'];
     const winCtrl = document.getElementById('global-window-control');
     if (winCtrl) {
       winCtrl.addEventListener('click', (e) => {
         const btn = e.target.closest('[data-window]');
         if (!btn) return;
-        state.timeWindow = btn.dataset.window;
-        winCtrl.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('is-active', b === btn));
+        const nextWin = btn.dataset.window;
+        if (!ALLOWED_WINDOWS.includes(nextWin)) return;
+        state.timeWindow = nextWin;
+        winCtrl.querySelectorAll('.seg-btn').forEach((b) => {
+          const active = b === btn;
+          b.classList.toggle('is-active', active);
+          b.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
         renderCurrentRoute();
       });
     }

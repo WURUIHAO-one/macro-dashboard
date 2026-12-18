@@ -158,14 +158,15 @@
       .sort((a, b) => a.ms - b.ms);
 
     if (cleaned.length === 0 || !windowKey || windowKey === 'MAX') return cleaned;
-    const yearsMap = { '1Y': 1, '3Y': 3, '5Y': 5 };
-    const yrs = yearsMap[windowKey];
-    if (!yrs) return cleaned;
+    const daysMap = { '3M': 90, '1Y': 365.25, '3Y': 3 * 365.25, '5Y': 5 * 365.25 };
+    const days = daysMap[windowKey];
+    if (!days) return cleaned;
 
     const latestMs = cleaned[cleaned.length - 1].ms;
-    const cutoff = latestMs - yrs * 365.25 * 86400 * 1000;
+    const cutoff = latestMs - days * 86400 * 1000;
     const sliced = cleaned.filter((pt) => pt.ms >= cutoff);
-    return sliced.length >= 2 ? sliced : cleaned.slice(-Math.min(cleaned.length, 6));
+    const minPts = windowKey === '3M' ? 4 : 2;
+    return sliced.length >= minPts ? sliced : cleaned.slice(-Math.min(cleaned.length, 6));
   }
 
   function niceTicks(minVal, maxVal, targetCount) {
@@ -208,7 +209,10 @@
     return el;
   }
 
-  // --- Fixed Global Tooltip Manager ---
+  // --- Fixed Global Tooltip & Touch/Scroll Hover Cleanup Manager ---
+  let activeHoverDismiss = null;
+  let globalDismissBound = false;
+
   function getTooltipEl() {
     return document.getElementById('global-chart-tooltip');
   }
@@ -237,6 +241,59 @@
   function hideTooltip() {
     const tt = getTooltipEl();
     if (tt) tt.hidden = true;
+  }
+
+  function dismissActiveHover() {
+    const fn = activeHoverDismiss;
+    activeHoverDismiss = null;
+    if (typeof fn === 'function') {
+      fn();
+    } else {
+      hideTooltip();
+    }
+  }
+
+  function setActiveHoverDismiss(fn) {
+    if (activeHoverDismiss && activeHoverDismiss !== fn) {
+      const prev = activeHoverDismiss;
+      activeHoverDismiss = null;
+      prev();
+    }
+    activeHoverDismiss = fn;
+    if (!globalDismissBound && typeof window !== 'undefined') {
+      globalDismissBound = true;
+      window.addEventListener('scroll', dismissActiveHover, { passive: true, capture: true });
+      window.addEventListener('pointercancel', dismissActiveHover, { passive: true });
+      window.addEventListener('blur', dismissActiveHover);
+    }
+  }
+
+  function getEventPoint(ev) {
+    if (!ev) return null;
+    if (ev.touches && ev.touches.length > 0) {
+      return { clientX: ev.touches[0].clientX, clientY: ev.touches[0].clientY };
+    }
+    if (ev.changedTouches && ev.changedTouches.length > 0) {
+      return { clientX: ev.changedTouches[0].clientX, clientY: ev.changedTouches[0].clientY };
+    }
+    if (typeof ev.clientX === 'number' && typeof ev.clientY === 'number') {
+      return { clientX: ev.clientX, clientY: ev.clientY };
+    }
+    return null;
+  }
+
+  function clearStraySelection() {
+    if (typeof window === 'undefined' || !window.getSelection) return;
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed) {
+      try { sel.removeAllRanges(); } catch (_) {}
+    }
+  }
+
+  function guardSvgSelection(svg) {
+    svg.addEventListener('selectstart', (e) => e.preventDefault());
+    svg.addEventListener('dragstart', (e) => e.preventDefault());
+    svg.addEventListener('touchstart', clearStraySelection, { passive: true });
   }
 
   // --- ResizeObserver Management ---
@@ -377,6 +434,7 @@
         role: 'img',
         'aria-label': config.ariaLabel || '宏观趋势折线图'
       });
+      guardSvgSelection(svg);
 
       // Grid lines & Left Y labels
       const leftUnit = config.leftUnit != null ? config.leftUnit : (leftSeries[0] ? leftSeries[0].unit : '');
@@ -486,7 +544,8 @@
         }
       }
 
-      // Threshold dashed lines
+      // Threshold dashed lines (labels deferred after series paths so lines never cut across text)
+      const deferredThresholdLabels = [];
       for (const th of thresholds) {
         if (!isNum(th.value)) continue;
         const axis = th.axis || 'left';
@@ -505,19 +564,14 @@
         }));
         if (th.label) {
           const isLeft = th.align === 'left';
-          const labelY = y - 5 < padTop + 11 ? y + 13 : y - 5;
-          svg.appendChild(svgEl('text', {
+          const labelY = y - 6 < padTop + 11 ? y + 14 : y - 6;
+          deferredThresholdLabels.push({
             x: isLeft ? padLeft + 6 : padLeft + plotW - 4,
             y: labelY,
-            'text-anchor': isLeft ? 'start' : 'end',
-            fill: col,
-            'font-size': 10.5,
-            'font-weight': 600,
-            'paint-order': 'stroke',
-            stroke: COLORS.surface,
-            'stroke-width': 3,
-            'stroke-linejoin': 'round'
-          }, th.label));
+            anchor: isLeft ? 'start' : 'end',
+            col,
+            label: th.label
+          });
         }
       }
 
@@ -573,6 +627,23 @@
         }
       }
 
+      // Render threshold text labels above series paths with warm-paper halo for crisp contrast
+      for (const tl of deferredThresholdLabels) {
+        svg.appendChild(svgEl('text', {
+          x: tl.x,
+          y: tl.y,
+          'text-anchor': tl.anchor,
+          fill: tl.col,
+          'font-size': 10.5,
+          'font-weight': 600,
+          class: 'chart-threshold-label',
+          'paint-order': 'stroke',
+          stroke: COLORS.paper,
+          'stroke-width': 3,
+          'stroke-linejoin': 'round'
+        }, tl.label));
+      }
+
       // Crosshair hover layer
       const hoverLayer = svgEl('g', { style: 'display:none' });
       const crosshairLine = svgEl('line', {
@@ -625,9 +696,12 @@
       });
 
       function onMove(ev) {
+        const ptEv = getEventPoint(ev);
+        if (!ptEv) return;
         const rect = svg.getBoundingClientRect();
-        const clientX = ev.touches ? ev.touches[0].clientX : ev.clientX;
-        const clientY = ev.touches ? ev.touches[0].clientY : ev.clientY;
+        if (!rect.width) return;
+        const clientX = ptEv.clientX;
+        const clientY = ptEv.clientY;
         const relX = ((clientX - rect.left) / rect.width) * width;
         const clampedX = Math.max(padLeft, Math.min(padLeft + plotW, relX));
         const targetMs = xMin + ((clampedX - padLeft) / plotW) * (xMax - xMin);
@@ -684,11 +758,13 @@
           '<div class="tt-date tabular"><span>' + escapeHtml(snapped.date) + '</span><span>' + escapeHtml(windowKey) + '</span></div>' +
           rowsHtml +
           thresholdHtml;
+        setActiveHoverDismiss(onLeave);
         showTooltip(clientX, clientY, html);
       }
 
       function onLeave() {
         hoverLayer.style.display = 'none';
+        if (activeHoverDismiss === onLeave) activeHoverDismiss = null;
         hideTooltip();
       }
 
@@ -696,7 +772,9 @@
       overlay.addEventListener('mouseleave', onLeave);
       overlay.addEventListener('touchstart', onMove, { passive: true });
       overlay.addEventListener('touchmove', onMove, { passive: true });
-      overlay.addEventListener('touchend', onLeave);
+      overlay.addEventListener('touchend', onLeave, { passive: true });
+      overlay.addEventListener('touchcancel', onLeave, { passive: true });
+      overlay.addEventListener('pointercancel', onLeave, { passive: true });
       svg.appendChild(overlay);
 
       container.innerHTML = '';
@@ -765,6 +843,7 @@
         role: 'img',
         'aria-label': config.ariaLabel || '宏观柱状图'
       });
+      guardSvgSelection(svg);
 
       for (const tick of domain.ticks) {
         const y = yScale(tick);
@@ -788,6 +867,7 @@
       }
 
       // Thresholds
+      const barThresholdLabels = [];
       for (const th of thresholds) {
         if (!isNum(th.value)) continue;
         const y = yScale(toNum(th.value));
@@ -802,14 +882,7 @@
           'stroke-dasharray': '5 4'
         }));
         if (th.label) {
-          svg.appendChild(svgEl('text', {
-            x: padLeft + plotW - 4,
-            y: y - 4,
-            'text-anchor': 'end',
-            fill: col,
-            'font-size': 10.5,
-            'font-weight': 600
-          }, th.label));
+          barThresholdLabels.push({ y, col, label: th.label });
         }
       }
 
@@ -847,6 +920,22 @@
         }
       });
 
+      for (const tl of barThresholdLabels) {
+        svg.appendChild(svgEl('text', {
+          x: padLeft + plotW - 4,
+          y: tl.y - 5,
+          'text-anchor': 'end',
+          fill: tl.col,
+          'font-size': 10.5,
+          'font-weight': 600,
+          class: 'chart-threshold-label',
+          'paint-order': 'stroke',
+          stroke: COLORS.paper,
+          'stroke-width': 3,
+          'stroke-linejoin': 'round'
+        }, tl.label));
+      }
+
       // X axis labels
       const labelStep = Math.max(1, Math.ceil(pts.length / (width < 440 ? 4 : 6)));
       for (let i = 0; i < pts.length; i += labelStep) {
@@ -882,9 +971,12 @@
       });
 
       function onMove(ev) {
+        const ptEv = getEventPoint(ev);
+        if (!ptEv) return;
         const rect = svg.getBoundingClientRect();
-        const clientX = ev.touches ? ev.touches[0].clientX : ev.clientX;
-        const clientY = ev.touches ? ev.touches[0].clientY : ev.clientY;
+        if (!rect.width) return;
+        const clientX = ptEv.clientX;
+        const clientY = ptEv.clientY;
         const relX = ((clientX - rect.left) / rect.width) * width;
         const idx = Math.max(0, Math.min(pts.length - 1, Math.floor((relX - padLeft) / step)));
         const p = pts[idx];
@@ -901,18 +993,23 @@
           '<span class="tt-val tabular">' + escapeHtml(formatValue(p.value, config.unit, config.decimals)) +
           (dStr ? '<span class="tt-delta">(' + escapeHtml(dStr) + ')</span>' : '') +
           '</span></div>';
+        setActiveHoverDismiss(onLeave);
         showTooltip(clientX, clientY, html);
       }
 
       function onLeave() {
         hoverBand.style.display = 'none';
+        if (activeHoverDismiss === onLeave) activeHoverDismiss = null;
         hideTooltip();
       }
 
       overlay.addEventListener('mousemove', onMove);
       overlay.addEventListener('mouseleave', onLeave);
       overlay.addEventListener('touchstart', onMove, { passive: true });
-      overlay.addEventListener('touchend', onLeave);
+      overlay.addEventListener('touchmove', onMove, { passive: true });
+      overlay.addEventListener('touchend', onLeave, { passive: true });
+      overlay.addEventListener('touchcancel', onLeave, { passive: true });
+      overlay.addEventListener('pointercancel', onLeave, { passive: true });
       svg.appendChild(overlay);
 
       container.innerHTML = '';
@@ -970,6 +1067,7 @@
         role: 'img',
         'aria-label': config.ariaLabel || '财政部月度发债结构堆叠图'
       });
+      guardSvgSelection(svg);
 
       // Left axis grid + ticks ($B)
       for (const tick of leftDomain.ticks) {
@@ -1093,9 +1191,12 @@
       });
 
       function onMove(ev) {
+        const ptEv = getEventPoint(ev);
+        if (!ptEv) return;
         const rect = svg.getBoundingClientRect();
-        const clientX = ev.touches ? ev.touches[0].clientX : ev.clientX;
-        const clientY = ev.touches ? ev.touches[0].clientY : ev.clientY;
+        if (!rect.width) return;
+        const clientX = ptEv.clientX;
+        const clientY = ptEv.clientY;
         const relX = ((clientX - rect.left) / rect.width) * width;
         const idx = Math.max(0, Math.min(normalized.length - 1, Math.floor((relX - padLeft) / step)));
         const d = normalized[idx];
@@ -1110,18 +1211,23 @@
           (isNum(d.share)
             ? '<div class="tt-threshold tabular">短债占比 Bills Share：' + formatValue(d.share, '%', 1) + '</div>'
             : '');
+        setActiveHoverDismiss(onLeave);
         showTooltip(clientX, clientY, html);
       }
 
       function onLeave() {
         hoverBand.style.display = 'none';
+        if (activeHoverDismiss === onLeave) activeHoverDismiss = null;
         hideTooltip();
       }
 
       overlay.addEventListener('mousemove', onMove);
       overlay.addEventListener('mouseleave', onLeave);
       overlay.addEventListener('touchstart', onMove, { passive: true });
-      overlay.addEventListener('touchend', onLeave);
+      overlay.addEventListener('touchmove', onMove, { passive: true });
+      overlay.addEventListener('touchend', onLeave, { passive: true });
+      overlay.addEventListener('touchcancel', onLeave, { passive: true });
+      overlay.addEventListener('pointercancel', onLeave, { passive: true });
       svg.appendChild(overlay);
 
       container.innerHTML = '';
@@ -1178,13 +1284,14 @@
       const cy0 = yScale(0);
 
       const svg = svgEl('svg', {
-        class: 'chart-svg',
+        class: 'chart-svg quadrant-svg',
         viewBox: `0 0 ${width} ${height}`,
         width,
         height,
         role: 'img',
         'aria-label': '美国宏观增长与通胀四象限迁移轨迹图'
       });
+      guardSvgSelection(svg);
 
       // Subtle quadrant background fills
       const quads = [
@@ -1293,16 +1400,24 @@
           style: 'cursor:pointer'
         });
 
-        node.addEventListener('mousemove', (ev) => {
+        const onNodeHover = (ev) => {
+          const ptEv = getEventPoint(ev);
+          if (!ptEv) return;
           const html =
             '<div class="tt-date tabular"><span>' + escapeHtml(p.date || ('期数 ' + (idx + 1))) + '</span>' +
             (isCurrent ? '<span>当前坐标</span>' : '<span>历史轨迹</span>') + '</div>' +
             (p.quadrant ? '<div class="tt-row"><span class="tt-label">象限归类</span><span class="tt-val">' + escapeHtml(p.quadrant) + '</span></div>' : '') +
             '<div class="tt-row"><span class="tt-label">增长坐标 (X)</span><span class="tt-val tabular">' + formatSignedDelta(p.x, '', 2) + '</span></div>' +
             '<div class="tt-row"><span class="tt-label">通胀坐标 (Y)</span><span class="tt-val tabular">' + formatSignedDelta(p.y, '', 2) + '</span></div>';
-          showTooltip(ev.clientX, ev.clientY, html);
-        });
+          setActiveHoverDismiss(hideTooltip);
+          showTooltip(ptEv.clientX, ptEv.clientY, html);
+        };
+        node.addEventListener('mousemove', onNodeHover);
         node.addEventListener('mouseleave', hideTooltip);
+        node.addEventListener('touchstart', onNodeHover, { passive: true });
+        node.addEventListener('touchend', hideTooltip, { passive: true });
+        node.addEventListener('touchcancel', hideTooltip, { passive: true });
+        node.addEventListener('pointercancel', hideTooltip, { passive: true });
         svg.appendChild(node);
 
         if (isCurrent || idx === 0) {
@@ -1364,6 +1479,7 @@
         role: 'img',
         'aria-label': 'FOMC 点阵图利率路径中位数'
       });
+      guardSvgSelection(svg);
 
       for (const tick of domain.ticks) {
         const y = yScale(tick);
@@ -1403,16 +1519,24 @@
           stroke: COLORS.surface, 'stroke-width': 1.8,
           style: 'cursor:pointer'
         });
-        dot.addEventListener('mousemove', (ev) => {
+        const onDotHover = (ev) => {
+          const ptEv = getEventPoint(ev);
+          if (!ptEv) return;
           const html =
             '<div class="tt-date"><span>FOMC SEP · ' + escapeHtml(p.horizon) + '</span></div>' +
             '<div class="tt-row"><span class="tt-label">点阵中位数</span><span class="tt-val tabular">' + formatValue(p.median, '%', 2) + '</span></div>' +
             (isNum(p.prior_median)
               ? '<div class="tt-row"><span class="tt-label">上次 SEP</span><span class="tt-val tabular">' + formatValue(p.prior_median, '%', 2) + '</span></div>'
               : '');
-          showTooltip(ev.clientX, ev.clientY, html);
-        });
+          setActiveHoverDismiss(hideTooltip);
+          showTooltip(ptEv.clientX, ptEv.clientY, html);
+        };
+        dot.addEventListener('mousemove', onDotHover);
         dot.addEventListener('mouseleave', hideTooltip);
+        dot.addEventListener('touchstart', onDotHover, { passive: true });
+        dot.addEventListener('touchend', hideTooltip, { passive: true });
+        dot.addEventListener('touchcancel', hideTooltip, { passive: true });
+        dot.addEventListener('pointercancel', hideTooltip, { passive: true });
         svg.appendChild(dot);
 
         svg.appendChild(svgEl('text', {
@@ -1477,13 +1601,14 @@
       const color = config.color || COLORS.navy;
 
       const svg = svgEl('svg', {
-        class: 'chart-svg',
+        class: 'chart-svg sparkline',
         viewBox: `0 0 ${width} ${height}`,
         width,
         height,
         role: 'img',
         'aria-label': config.name || '走势图'
       });
+      guardSvgSelection(svg);
 
       for (const th of thresholds) {
         if (!isNum(th.value)) continue;
@@ -1520,9 +1645,12 @@
         x: padL, y: padT, width: plotW, height: plotH, fill: 'transparent', style: 'cursor:crosshair'
       });
 
-      overlay.addEventListener('mousemove', (ev) => {
+      function onSparkMove(ev) {
+        const ptEv = getEventPoint(ev);
+        if (!ptEv) return;
         const rect = svg.getBoundingClientRect();
-        const relX = ((ev.clientX - rect.left) / rect.width) * width;
+        if (!rect.width) return;
+        const relX = ((ptEv.clientX - rect.left) / rect.width) * width;
         const targetMs = xMin + ((Math.max(padL, Math.min(padL + plotW, relX)) - padL) / plotW) * (xMax - xMin);
         let best = 0;
         let minD = Infinity;
@@ -1547,13 +1675,24 @@
           '<div class="tt-row"><span class="tt-label">' + escapeHtml(config.name || '') + '</span>' +
           '<span class="tt-val tabular">' + formatValue(p.value, config.unit, config.decimals) +
           (dStr ? '<span class="tt-delta">(' + escapeHtml(dStr) + ')</span>' : '') + '</span></div>';
-        showTooltip(ev.clientX, ev.clientY, html);
-      });
-      overlay.addEventListener('mouseleave', () => {
+        setActiveHoverDismiss(onSparkLeave);
+        showTooltip(ptEv.clientX, ptEv.clientY, html);
+      }
+
+      function onSparkLeave() {
         hLine.style.display = 'none';
         hDot.style.display = 'none';
+        if (activeHoverDismiss === onSparkLeave) activeHoverDismiss = null;
         hideTooltip();
-      });
+      }
+
+      overlay.addEventListener('mousemove', onSparkMove);
+      overlay.addEventListener('mouseleave', onSparkLeave);
+      overlay.addEventListener('touchstart', onSparkMove, { passive: true });
+      overlay.addEventListener('touchmove', onSparkMove, { passive: true });
+      overlay.addEventListener('touchend', onSparkLeave, { passive: true });
+      overlay.addEventListener('touchcancel', onSparkLeave, { passive: true });
+      overlay.addEventListener('pointercancel', onSparkLeave, { passive: true });
       svg.appendChild(overlay);
 
       container.innerHTML = '';
@@ -1783,6 +1922,7 @@
         role: 'img',
         'aria-label': config.ariaLabel || '当日波动率期限结构曲线'
       });
+      guardSvgSelection(svg);
 
       // Horizontal grid lines
       for (const tick of domain.ticks) {
@@ -1870,8 +2010,8 @@
           style: 'cursor:pointer'
         });
         const onEnter = (ev) => {
-          const clientX = ev.touches ? ev.touches[0].clientX : ev.clientX;
-          const clientY = ev.touches ? ev.touches[0].clientY : ev.clientY;
+          const ptEv = getEventPoint(ev);
+          if (!ptEv) return;
           const diff30 = v30 ? c.value - v30.value : null;
           const html =
             '<div class="tt-date tabular"><span>' + escapeHtml(c.label) + '</span><span>' + escapeHtml(c.date) + '</span></div>' +
@@ -1879,12 +2019,15 @@
             (diff30 !== null && c.tenor !== '30D'
               ? '<div class="tt-threshold tabular">较 30D VIX 利差：' + escapeHtml(formatSignedDelta(diff30, '', 2)) + ' pts</div>'
               : '');
-          showTooltip(clientX, clientY, html);
+          setActiveHoverDismiss(hideTooltip);
+          showTooltip(ptEv.clientX, ptEv.clientY, html);
         };
         hit.addEventListener('mousemove', onEnter);
         hit.addEventListener('mouseleave', hideTooltip);
         hit.addEventListener('touchstart', onEnter, { passive: true });
-        hit.addEventListener('touchend', hideTooltip);
+        hit.addEventListener('touchend', hideTooltip, { passive: true });
+        hit.addEventListener('touchcancel', hideTooltip, { passive: true });
+        hit.addEventListener('pointercancel', hideTooltip, { passive: true });
         svg.appendChild(hit);
       });
 
