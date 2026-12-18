@@ -102,6 +102,9 @@ LATEST_REQUIRED_KEYS = {
 
 PILLAR_SERIES_KEYS = {
     "markets-liquidity.json": {
+        "DGS3MO",
+        "DGS6MO",
+        "DGS1",
         "DGS2",
         "DGS10",
         "T10Y2Y",
@@ -124,6 +127,9 @@ PILLAR_SERIES_KEYS = {
         "DGS2_EFFR_SPREAD",
         "ACM_TP10",
         "TOTBKCR",
+        "RESERVES_BANK_ASSETS_RATIO",
+        "RESERVES_GDP_RATIO",
+        "CP_TBILL_SPREAD",
     },
     "desk-vol-positioning.json": {
         "VIX9D",
@@ -147,6 +153,10 @@ PILLAR_SERIES_KEYS = {
         "PCE_YOY",
         "PCE_CORE_YOY",
         "T5YIFR",
+        "T5YIE",
+        "EXPINF1YR",
+        "EXPINF2YR",
+        "INFL_EXP_SLOPE_2Y_5Y5Y",
         "MEDIAN_CPI",
         "TRIMMED_PCE",
         "WTI_CRUDE",
@@ -272,13 +282,27 @@ class Validator:
             if dt is not None and (not isinstance(dt, str) or not DATE_RE.match(dt)):
                 self.err(f"{ctx}.latest.date: invalid format {dt!r}")
 
-            for pkey in ("percentile_3y", "percentile_5y"):
+            for pkey in ("percentile_3y", "percentile_5y", "percentile_20y"):
                 pv = latest.get(pkey)
                 if pv is not None:
                     if not isinstance(pv, (int, float)) or isinstance(pv, bool) or not (0.0 <= pv <= 100.0):
                         self.err(f"{ctx}.latest.{pkey}: out of [0,100] range ({pv!r})")
+            zv = latest.get("zscore_20y")
+            if zv is not None and (not isinstance(zv, (int, float)) or isinstance(zv, bool)):
+                self.err(f"{ctx}.latest.zscore_20y: non-numeric ({zv!r})")
+            rb = latest.get("regime_basis")
+            if rb is not None and rb not in {"20y_structural", "3y_tactical", "5y_cycle"}:
+                self.err(f"{ctx}.latest.regime_basis: invalid value ({rb!r})")
 
-        self.validate_history_list(s.get("history"), f"{ctx}.history")
+        hist_list = s.get("history")
+        self.validate_history_list(hist_list, f"{ctx}.history")
+        # Anti-bloat guard: serialized history must stay <= 6.5Y (never dump 20Y daily points into JSON)
+        if isinstance(hist_list, list) and len(hist_list) >= 2:
+            d0 = hist_list[0].get("date") if isinstance(hist_list[0], dict) else None
+            d1 = hist_list[-1].get("date") if isinstance(hist_list[-1], dict) else None
+            if isinstance(d0, str) and isinstance(d1, str) and DATE_RE.match(d0) and DATE_RE.match(d1):
+                if int(d1[:4]) - int(d0[:4]) > 7:
+                    self.err(f"{ctx}.history: spans >7 years ({d0}..{d1}); must truncate to 5Y to prevent JSON bloat")
         self.validate_history_list(s.get("history_mom"), f"{ctx}.history_mom")
         self.validate_history_list(s.get("history_3m_ann"), f"{ctx}.history_3m_ann")
 
@@ -357,13 +381,38 @@ class Validator:
     def _validate_markets(self, doc: Any) -> None:
         if not isinstance(doc, dict):
             return
-        for key in ("fomc", "net_liquidity_formula", "treasury_plumbing", "fed_policy_directives"):
+        for key in ("fomc", "market_implied_path", "net_liquidity_formula", "treasury_plumbing", "fed_policy_directives"):
             if key not in doc:
                 self.err(f"markets-liquidity.json: missing top-level key '{key}'")
 
-        # Net liquidity unit check
+        mip = doc.get("market_implied_path")
+        if isinstance(mip, dict):
+            if mip.get("source") not in {"CME_ZQ_Futures", "Treasury_Forward_Fallback"}:
+                self.err(f"markets-liquidity.json.market_implied_path.source invalid: {mip.get('source')!r}")
+            for mk in ("status", "contracts", "meeting_implied", "dotplot_overlay", "methodology_note"):
+                if mk not in mip:
+                    self.err(f"markets-liquidity.json.market_implied_path: missing '{mk}'")
+            if not isinstance(mip.get("contracts"), list):
+                self.err("markets-liquidity.json.market_implied_path.contracts: must be list")
+            if not isinstance(mip.get("meeting_implied"), list):
+                self.err("markets-liquidity.json.market_implied_path.meeting_implied: must be list")
+            if not isinstance(mip.get("dotplot_overlay"), list):
+                self.err("markets-liquidity.json.market_implied_path.dotplot_overlay: must be list")
+
+        # Net liquidity & LCLoR Reserve Ratios unit plausibility checks
         series = doc.get("series", {})
         if isinstance(series, dict):
+            rba = series.get("RESERVES_BANK_ASSETS_RATIO", {})
+            if isinstance(rba, dict) and rba.get("status") == "ok":
+                rv = rba.get("latest", {}).get("value")
+                if not isinstance(rv, (int, float)) or not (5.0 <= rv <= 30.0):
+                    self.err(f"markets-liquidity.json: RESERVES_BANK_ASSETS_RATIO={rv} outside plausible [5%, 30%]")
+            rgdp = series.get("RESERVES_GDP_RATIO", {})
+            if isinstance(rgdp, dict) and rgdp.get("status") == "ok":
+                gv = rgdp.get("latest", {}).get("value")
+                if not isinstance(gv, (int, float)) or not (3.0 <= gv <= 25.0):
+                    self.err(f"markets-liquidity.json: RESERVES_GDP_RATIO={gv} outside plausible [3%, 25%]")
+
             walcl = series.get("WALCL", {}).get("latest", {}).get("value")
             tga = series.get("WTREGEN", {}).get("latest", {}).get("value")
             rrp = series.get("RRPONTSYD", {}).get("latest", {}).get("value")
@@ -691,6 +740,15 @@ class Validator:
                 self.err(f"fed-speakers.json: missing top-level key '{k}'")
         allowed_stances = {"hawkish", "leaning_hawkish", "neutral", "leaning_dovish", "dovish"}
         allowed_shifts = {"more_hawkish", "unchanged", "more_dovish", "initial"}
+        summary = doc.get("summary")
+        if isinstance(summary, dict):
+            for sk in ("weighted_stance_score", "core_trio_score"):
+                if sk not in summary:
+                    self.err(f"fed-speakers.json.summary: missing '{sk}'")
+                else:
+                    sv = summary.get(sk)
+                    if sv is not None and (not isinstance(sv, (int, float)) or isinstance(sv, bool) or not (-2.0 <= sv <= 2.0)):
+                        self.err(f"fed-speakers.json.summary.{sk} out of [-2,2]: {sv!r}")
         officials = doc.get("officials")
         if not isinstance(officials, list):
             self.err("fed-speakers.json.officials: must be list")
@@ -704,6 +762,7 @@ class Validator:
                     "name_zh",
                     "name_en",
                     "role_zh",
+                    "policy_weight",
                     "latest_date",
                     "latest_score",
                     "latest_stance_code",
@@ -714,6 +773,9 @@ class Validator:
                 ):
                     if ok not in off:
                         self.err(f"fed-speakers.json.officials[{idx}]: missing '{ok}'")
+                pw = off.get("policy_weight")
+                if not isinstance(pw, (int, float)) or isinstance(pw, bool) or pw <= 0:
+                    self.err(f"fed-speakers.json.officials[{idx}].policy_weight invalid: {pw!r}")
                 sc = off.get("latest_score")
                 if not isinstance(sc, (int, float)) or isinstance(sc, bool) or not (-2.0 <= sc <= 2.0):
                     self.err(f"fed-speakers.json.officials[{idx}].latest_score out of [-2,2]: {sc!r}")
@@ -763,17 +825,57 @@ class Validator:
     def _validate_overview(self, doc: Any) -> None:
         if not isinstance(doc, dict):
             return
-        for key in ("as_of_date", "generated_at", "regime", "thermometers", "transmission_chain", "next_tier1_events"):
+        for key in ("as_of_date", "generated_at", "regime", "divergences", "thermometers", "transmission_chain", "next_tier1_events"):
             if key not in doc:
                 self.err(f"overview.json: missing '{key}'")
 
         regime = doc.get("regime")
         if isinstance(regime, dict):
-            for k in ("growth_score", "inflation_score", "quadrant", "quadrant_label", "basis_note", "trajectory"):
+            for k in (
+                "growth_score",
+                "inflation_score",
+                "inflation_momentum_delta",
+                "inflation_momentum_label",
+                "growth_momentum_delta",
+                "growth_momentum_label",
+                "quadrant",
+                "quadrant_label",
+                "basis_note",
+                "trajectory",
+            ):
                 if k not in regime:
                     self.err(f"overview.json.regime: missing '{k}'")
             if regime.get("quadrant") not in ALLOWED_QUADRANTS:
                 self.err(f"overview.json.regime.quadrant: invalid value {regime.get('quadrant')!r}")
+
+        divs = doc.get("divergences")
+        expected_div_ids = [
+            "policy_vs_market",
+            "hard_data_vs_credit_breadth",
+            "yields_vs_copper_gold",
+            "liquidity_vs_vol",
+            "sticky_inflation_vs_commodities",
+        ]
+        allowed_div_status = {"divergence", "mild_split", "aligned", "na"}
+        if not isinstance(divs, list) or len(divs) != 5:
+            self.err("overview.json.divergences: must be list of exactly 5 items")
+        else:
+            got_div_ids = [d.get("id") if isinstance(d, dict) else None for d in divs]
+            if got_div_ids != expected_div_ids:
+                self.err(f"overview.json.divergences: expected ids {expected_div_ids}, got {got_div_ids}")
+            for idx, d in enumerate(divs):
+                if not isinstance(d, dict):
+                    self.err(f"overview.json.divergences[{idx}]: must be object")
+                    continue
+                for dk in ("id", "title", "status", "status_label", "left_leg", "right_leg", "objective_note", "target_route"):
+                    if dk not in d:
+                        self.err(f"overview.json.divergences[{idx}]: missing '{dk}'")
+                if d.get("status") not in allowed_div_status:
+                    self.err(f"overview.json.divergences[{idx}].status invalid: {d.get('status')!r}")
+                for leg_k in ("left_leg", "right_leg"):
+                    leg = d.get(leg_k)
+                    if not isinstance(leg, dict) or not all(k in leg for k in ("label", "value", "tone")):
+                        self.err(f"overview.json.divergences[{idx}].{leg_k}: malformed leg object")
 
         thermos = doc.get("thermometers")
         expected_ids = ["rates_policy", "usd_liquidity", "vol_credit", "growth_inflation"]

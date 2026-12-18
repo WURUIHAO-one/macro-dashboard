@@ -43,7 +43,10 @@ export function renderMarketsView(root) {
   const effr = getSeries('markets', 'EFFR');
   const sofrIorb = getSeries('markets', 'SOFR_IORB_SPREAD');
   const wresbal = getSeries('markets', 'WRESBAL');
+  const resBankAssets = getSeries('markets', 'RESERVES_BANK_ASSETS_RATIO');
+  const resGdp = getSeries('markets', 'RESERVES_GDP_RATIO');
   const totbkcr = getSeries('markets', 'TOTBKCR');
+  const mip = mkt.market_implied_path || null;
 
   const dgs2 = getSeries('markets', 'DGS2');
   const dgs10 = getSeries('markets', 'DGS10');
@@ -58,6 +61,7 @@ export function renderMarketsView(root) {
     { key: 'VIXCLS', title: 'VIX 波动率指数', color: C.COLORS.vermilion },
     { key: 'BAMLH0A0HYM2', title: '高收益信用利差 HY OAS', color: C.COLORS.ochre },
     { key: 'NFCI', title: '芝加哥联储金融条件 NFCI', color: C.COLORS.navy },
+    { key: 'CP_TBILL_SPREAD', title: '3M AA 商票 − 国库券利差', color: C.COLORS.vermilion },
     { key: 'DTWEXBGS', title: '广义贸易加权美元指数', color: C.COLORS.pine }
   ];
 
@@ -98,11 +102,31 @@ export function renderMarketsView(root) {
       : `<span class="status-stamp is-cool">回购充裕 (${escapeHtml(formatSignedDelta(siVal, 'bp', 1))})</span>`;
 
   const wrVal = isSeriesAvailable(wresbal) ? toNum(wresbal.latest.value) : null;
-  const wrBadge = wrVal === null
-    ? '<span class="status-stamp">待同步准备金序列</span>'
-    : wrVal < 3.0
-      ? `<span class="status-stamp is-warn">低于 $3.0T 参考带 (${escapeHtml(formatValue(wrVal, '$T', 2))})</span>`
-      : `<span class="status-stamp is-cool">高于 $3.0T 充裕带 (${escapeHtml(formatValue(wrVal, '$T', 2))})</span>`;
+  const rbaVal = isSeriesAvailable(resBankAssets) ? toNum(resBankAssets.latest.value) : null;
+  const rgdpVal = isSeriesAvailable(resGdp) ? toNum(resGdp.latest.value) : null;
+  const wrBadge = rbaVal !== null
+    ? (rbaVal < 12.0
+        ? `<span class="status-stamp is-hot">准备金/银行资产 ${rbaVal.toFixed(1)}% (&lt;12% LCLoR红线)</span>`
+        : rbaVal < 13.0
+          ? `<span class="status-stamp is-warn">准备金/银行资产 ${rbaVal.toFixed(1)}% (12–13% 警戒带)</span>`
+          : `<span class="status-stamp is-cool">准备金/银行资产 ${rbaVal.toFixed(1)}% (充裕带)</span>`)
+    : rgdpVal !== null
+      ? (rgdpVal < 10.0
+          ? `<span class="status-stamp is-hot">准备金/GDP ${rgdpVal.toFixed(1)}% (&lt;10% LCLoR红线)</span>`
+          : rgdpVal < 11.0
+            ? `<span class="status-stamp is-warn">准备金/GDP ${rgdpVal.toFixed(1)}% (10–11% 警戒带)</span>`
+            : `<span class="status-stamp is-cool">准备金/GDP ${rgdpVal.toFixed(1)}% (充裕带)</span>`)
+      : wrVal === null
+        ? '<span class="status-stamp">待同步准备金序列</span>'
+        : wrVal < 3.0
+          ? `<span class="status-stamp is-warn">低于 $3.0T 参考带 (${escapeHtml(formatValue(wrVal, '$T', 2))})</span>`
+          : `<span class="status-stamp is-cool">高于 $3.0T 充裕带 (${escapeHtml(formatValue(wrVal, '$T', 2))})</span>`;
+
+  const mipGapBps = mip && isNum(mip.market_vs_sep_gap_bps) ? toNum(mip.market_vs_sep_gap_bps) : null;
+  const mipGapTone = mipGapBps === null ? 'neutral' : (mipGapBps >= 15 ? 'hot' : mipGapBps <= -15 ? 'cool' : 'anchor');
+  const mipGapBadge = mip && mip.market_vs_sep_label
+    ? '<span class="status-stamp is-' + mipGapTone + ' tabular">市场 vs 点阵图：' + escapeHtml(mip.market_vs_sep_label) + '</span>'
+    : '';
 
   // DGS2 - EFFR implied pricing badge & SEP 2027 reference
   const deVal = isSeriesAvailable(dgs2Effr) ? toNum(dgs2Effr.latest.value) : null;
@@ -157,11 +181,19 @@ export function renderMarketsView(root) {
     '</div>' +
     readingGuideHTML('IORB（准备金余额利率）与 ON RRP 利率构成联邦基金利率走廊上下沿；QT 月度减持上限决定联储资产负债表被动收缩速度。') +
     '</div>' +
-    '<div>' +
-    '<div class="kpi-ribbon-label" style="margin-bottom:4px">SEP 点阵图利率路径中位数</div>' +
+    '<div class="dotplot-col">' +
+    '<div class="dotplot-col-head">' +
+    '<span class="kpi-ribbon-label">SEP 点阵图 vs 市场隐含路径</span>' +
+    mipGapBadge +
+    '</div>' +
+    '<div class="dotplot-legend">' +
+    '<span><i class="dp-swatch is-sep"></i>SEP 点阵中位数</span>' +
+    '<span><i class="dp-swatch is-mkt"></i>' + escapeHtml(mip && mip.source === 'CME_ZQ_Futures' ? 'CME ZQ 期货隐含路径' : '美债远期隐含路径') + '</span>' +
+    '</div>' +
     '<div class="chart-host is-dotplot" id="chart-fomc-dotplot"></div>' +
     '</div>' +
     renderPolicyToolsStripHTML(tools, targetRange) +
+    renderMarketImpliedStripHTML(mip) +
     '</div>' +
     '</section>' +
 
@@ -225,23 +257,40 @@ export function renderMarketsView(root) {
     '</div>' +
     '</div>' +
 
-    // Right: Commercial Bank Reserve Balances (WRESBAL)
+    // Right: Commercial Bank Reserve Balances (WRESBAL) + Post-RRP LCLoR Ratios (v4.0)
     '<div class="data-sheet">' +
     '<div class="sheet-header">' +
     '<div class="sheet-title-group">' +
-    '<h4 class="sheet-title">商业银行准备金余额（WRESBAL）</h4>' +
-    '<p class="sheet-subtitle tabular">最新周频：' + escapeHtml((wresbal && wresbal.latest && wresbal.latest.date) || 'N/A') + ' · 周均值口径</p>' +
+    '<h4 class="sheet-title" id="reserves-chart-title">' + getReservesChartTitle() + '</h4>' +
+    '<p class="sheet-subtitle tabular">后 RRP 时代 LCLoR 充裕准备金监测 · 最新：' + escapeHtml((wresbal && wresbal.latest && wresbal.latest.date) || 'N/A') + '</p>' +
     '</div>' +
-    wrBadge +
+    '<div class="segmented-control" id="reserves-mode-ctrl">' +
+    '<button type="button" class="seg-btn' + (state.reservesMode === 'balance' ? ' is-active' : '') + '" data-reserves="balance">准备金 ($T)</button>' +
+    '<button type="button" class="seg-btn' + (state.reservesMode === 'bank_assets' ? ' is-active' : '') + '" data-reserves="bank_assets">占银行资产</button>' +
+    '<button type="button" class="seg-btn' + (state.reservesMode === 'gdp' ? ' is-active' : '') + '" data-reserves="gdp">占名义GDP</button>' +
     '</div>' +
-    readingGuideHTML('商业银行存放在美联储的准备金是金融体系的真实超额现金垫；净流动性回落叠加 TGA 抽水时，准备金跌向 $3.0T 下方往往伴随回购利率抬升。') +
+    '</div>' +
+    readingGuideHTML('ON RRP 接近见底后，银行体系准备金进入后 RRP 时代非线性拐点：周频「准备金 / 商业银行总资产」（12% 红线 / 13% 警戒）为主尺，「准备金 / 名义 GDP」（季频 GDP 前向对齐参考，10% LCLoR 红线 / 11% 警戒）为宏观辅尺。') +
     '<div class="kpi-ribbon">' +
-    kpiRibbonItem('商业银行准备金', renderSeriesValue(wresbal), formatSeriesDelta(wresbal), wrVal !== null && wrVal < 3.0 ? 'warn' : 'anchor') +
-    kpiRibbonItem('近 5 年分位', wresbal && wresbal.latest && isNum(wresbal.latest.percentile_5y) ? escapeHtml(Math.round(toNum(wresbal.latest.percentile_5y)) + '%') : 'N/A', '周频历史水位', 'neutral') +
-    kpiRibbonItem('ON RRP 缓冲垫', renderSeriesValue(rrp), formatSeriesDelta(rrp), 'neutral') +
+    kpiRibbonItem('准备金余额 WRESBAL', renderSeriesValue(wresbal), formatSeriesDelta(wresbal), wrVal !== null && wrVal < 3.0 ? 'warn' : 'anchor') +
+    kpiRibbonItem(
+      '准备金 / 银行资产 (主)',
+      renderSeriesValue(resBankAssets),
+      isSeriesAvailable(resBankAssets) ? '12% 红线 · 13% 警戒' : '待 FRED_API_KEY 同步',
+      rbaVal !== null ? (rbaVal < 12.0 ? 'hot' : rbaVal < 13.0 ? 'warn' : 'cool') : 'neutral'
+    ) +
+    kpiRibbonItem(
+      '准备金 / 名义 GDP (辅)',
+      renderSeriesValue(resGdp),
+      '季频 GDP 前向对齐参考 · 10% 红线',
+      rgdpVal !== null ? (rgdpVal < 10.0 ? 'hot' : rgdpVal < 11.0 ? 'warn' : 'cool') : 'neutral'
+    ) +
     '</div>' +
     '<div class="chart-host" id="chart-wresbal"></div>' +
-    C.renderPercentileBarHTML(wresbal && wresbal.latest ? wresbal.latest.percentile_5y : null, wresbal && wresbal.latest ? wresbal.latest.percentile_3y : null, wrVal !== null && wrVal < 3.0 ? 'warn' : 'anchor') +
+    '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:4px">' +
+    wrBadge +
+    '<span class="metric-label-sub tabular">ON RRP 缓冲垫：' + renderSeriesValue(rrp) + '</span>' +
+    '</div>' +
     '</div>' +
     '</div>' +
 
@@ -338,6 +387,16 @@ export function renderMarketsView(root) {
     kpiRibbonItem('10Y-3M 利差', renderSeriesValue(t10y3m), formatSeriesDelta(t10y3m), inferSeriesTone(t10y3m)) +
     '</div>' +
     '<div class="chart-host" id="chart-rates"></div>' +
+    C.renderPercentileBarHTML(
+      t10y2y && t10y2y.latest ? t10y2y.latest.percentile_5y : null,
+      t10y2y && t10y2y.latest ? t10y2y.latest.percentile_3y : null,
+      inferSeriesTone(t10y2y),
+      {
+        pct20y: t10y2y && t10y2y.latest ? t10y2y.latest.percentile_20y : null,
+        zscore20y: t10y2y && t10y2y.latest ? t10y2y.latest.zscore_20y : null,
+        regimeBasis: t10y2y && t10y2y.latest ? t10y2y.latest.regime_basis : '20y_structural'
+      }
+    ) +
     '</div>' +
 
     // Right: 10Y TIPS Real Yield vs SP500 Dual Axis
@@ -356,6 +415,16 @@ export function renderMarketsView(root) {
     kpiRibbonItem('S&P 500 指数', renderSeriesValue(sp500), formatSeriesDelta(sp500), 'anchor') +
     '</div>' +
     '<div class="chart-host" id="chart-real-sp500"></div>' +
+    C.renderPercentileBarHTML(
+      dfii10 && dfii10.latest ? dfii10.latest.percentile_5y : null,
+      dfii10 && dfii10.latest ? dfii10.latest.percentile_3y : null,
+      inferSeriesTone(dfii10),
+      {
+        pct20y: dfii10 && dfii10.latest ? dfii10.latest.percentile_20y : null,
+        zscore20y: dfii10 && dfii10.latest ? dfii10.latest.zscore_20y : null,
+        regimeBasis: dfii10 && dfii10.latest ? dfii10.latest.regime_basis : '20y_structural'
+      }
+    ) +
     '</div>' +
     '</div>' +
 
@@ -390,21 +459,36 @@ export function renderMarketsView(root) {
     readingGuideHTML('将 10Y 名义收益率剥离政策路径预期后，剩余部分即期限溢价：持续走高反映市场对财政赤字发债与长久期波动要求更高风险补偿。') +
     '<div class="kpi-ribbon">' +
     kpiRibbonItem('ACM 10Y 期限溢价', renderSeriesValue(acmTp10), formatSeriesDelta(acmTp10), acmTag.tone) +
-    kpiRibbonItem('近 5 年分位', acmTp10 && acmTp10.latest && isNum(acmTp10.latest.percentile_5y) ? escapeHtml(Math.round(toNum(acmTp10.latest.percentile_5y)) + '%') : 'N/A', '历史溢价水位', 'neutral') +
+    kpiRibbonItem(
+      '20Y 跨周期分位',
+      acmTp10 && acmTp10.latest && isNum(acmTp10.latest.percentile_20y) ? escapeHtml(Math.round(toNum(acmTp10.latest.percentile_20y)) + '%') : 'N/A',
+      acmTp10 && acmTp10.latest && isNum(acmTp10.latest.zscore_20y) ? 'Z ' + (toNum(acmTp10.latest.zscore_20y) > 0 ? '+' : '') + toNum(acmTp10.latest.zscore_20y).toFixed(2) : '跨周期溢价水位',
+      'neutral'
+    ) +
     kpiRibbonItem('10Y 名义收益率', renderSeriesValue(dgs10), '', 'anchor') +
     '</div>' +
     '<div class="chart-host" id="chart-acm-tp10"></div>' +
+    C.renderPercentileBarHTML(
+      acmTp10 && acmTp10.latest ? acmTp10.latest.percentile_5y : null,
+      acmTp10 && acmTp10.latest ? acmTp10.latest.percentile_3y : null,
+      acmTag.tone,
+      {
+        pct20y: acmTp10 && acmTp10.latest ? acmTp10.latest.percentile_20y : null,
+        zscore20y: acmTp10 && acmTp10.latest ? acmTp10.latest.zscore_20y : null,
+        regimeBasis: acmTp10 && acmTp10.latest ? acmTp10.latest.regime_basis : '20y_structural'
+      }
+    ) +
     '</div>' +
     '</div>' +
     '</section>' +
 
-    // 5. Financial Conditions & Risk Thermometer 4-Panel
+    // 5. Financial Conditions & Risk Thermometer 5-Panel (with 20Y Cross-Cycle Percentiles & CP-TBill Spread)
     '<section class="editorial-section" id="sec-conditions">' +
     '<div class="section-bar">' +
-    '<h3 class="section-title">金融条件与风险温度计</h3>' +
-    '<span class="section-meta">3Y / 5Y 历史分位尺标 · 悬停读取明细</span>' +
+    '<h3 class="section-title">金融条件、商票融资与风险温度计</h3>' +
+    '<span class="section-meta">结构指标优先 20Y 跨周期分位 · Z-score · 战术指标 3Y/5Y 分位</span>' +
     '</div>' +
-    '<div class="conditions-grid">' +
+    '<div class="conditions-grid is-5col">' +
     condKeys.map((cfg) => renderConditionCellHTML(cfg, getSeries('markets', cfg.key))).join('') +
     '</div>' +
     '</section>';
@@ -412,6 +496,49 @@ export function renderMarketsView(root) {
   // Bind events & Draw Charts
   bindMarketsInteractions(root, mkt, upcomingAuctions, auctions);
   drawMarketsCharts(mkt, fomc, tgaDaily, issuanceMix, condKeys);
+}
+
+function getReservesChartTitle() {
+  if (state.reservesMode === 'bank_assets') return '准备金 / 商业银行总资产（LCLoR 主比率）';
+  if (state.reservesMode === 'gdp') return '准备金 / 名义 GDP（季频 GDP 前向对齐参考）';
+  return '商业银行准备金余额（WRESBAL）';
+}
+
+function renderMarketImpliedStripHTML(mip) {
+  if (!mip || mip.status !== 'ok') return '';
+  const meetings = Array.isArray(mip.meeting_implied) ? mip.meeting_implied : [];
+  const srcTag = mip.source === 'CME_ZQ_Futures' ? 'CME ZQ 期货主源' : '美债远期兜底';
+  const meetingCells = meetings.slice(0, 4).map((m) => {
+    const bps = isNum(m.cumulative_change_bps) ? toNum(m.cumulative_change_bps) : null;
+    const bpTone = bps === null ? 'neutral' : (bps >= 12 ? 'hot' : bps <= -12 ? 'cool' : 'anchor');
+    return (
+      '<div class="mip-cell">' +
+      '<span class="mip-cell-head tabular">' + escapeHtml(m.meeting_date || m.period || '') + ' FOMC</span>' +
+      '<span class="mip-cell-val tabular">' + (isNum(m.implied_rate) ? escapeHtml(formatValue(m.implied_rate, '%', 2)) : 'N/A') +
+      (bps !== null ? ' <em class="tone-' + bpTone + '">' + escapeHtml(formatSignedDelta(bps, 'bp', 0)) + '</em>' : '') + '</span>' +
+      '<span class="mip-cell-sub tabular">' + escapeHtml(m.clean_month_symbol || '') +
+      (isNum(m.clean_month_price) ? ' @ ' + toNum(m.clean_month_price).toFixed(3) : '') +
+      (m.jumped_clean_month ? ' · Clean Month' : '') + '</span>' +
+      '</div>'
+    );
+  }).join('');
+
+  const fwdStr = [
+    isNum(mip.fwd_3m3m) ? '3m3m ' + formatValue(mip.fwd_3m3m, '%', 2) : null,
+    isNum(mip.fwd_6m6m) ? '6m6m ' + formatValue(mip.fwd_6m6m, '%', 2) : null,
+    isNum(mip.fwd_1y1y) ? '1y1y ' + formatValue(mip.fwd_1y1y, '%', 2) : null
+  ].filter(Boolean).join(' · ');
+
+  return (
+    '<div class="mip-strip">' +
+    '<div class="mip-strip-head">' +
+    '<span class="kpi-ribbon-label">市场隐含政策路径（Clean Month 跳月剥离会前天数）</span>' +
+    '<span class="metric-label-sub tabular">' + escapeHtml(srcTag) +
+    (fwdStr ? ' · 美债远期参考：' + escapeHtml(fwdStr) : '') + '</span>' +
+    '</div>' +
+    (meetingCells ? '<div class="mip-grid">' + meetingCells + '</div>' : '') +
+    '</div>'
+  );
 }
 
 function renderPolicyToolsStripHTML(tools, targetRange) {
@@ -508,11 +635,12 @@ function renderConditionCellHTML(cfg, s) {
   const tag = buildObjectiveTag(s);
   const valStr = isSeriesAvailable(s) ? formatValue(s.latest.value, s.unit || '', inferDecimals(s)) : 'N/A';
   const dStr = formatSeriesDelta(s);
+  const lat = (s && s.latest) || {};
   return (
     '<article class="condition-cell">' +
     '<div class="broadsheet-col-head">' +
     '<h4 class="broadsheet-col-title">' + escapeHtml(cfg.title) + '</h4>' +
-    '<span class="series-code">' + escapeHtml(cfg.key) + '</span>' +
+    '<span class="series-code">' + escapeHtml((s && s.source_series) || cfg.key) + '</span>' +
     '</div>' +
     '<div class="metric-primary-row">' +
     '<span class="metric-value-md tabular">' + escapeHtml(valStr) + '</span>' +
@@ -520,7 +648,12 @@ function renderConditionCellHTML(cfg, s) {
     '</div>' +
     '<span class="status-stamp is-' + tag.tone + '">' + escapeHtml(tag.text) + '</span>' +
     '<div class="chart-host is-compact" id="spark-' + escapeHtml(cfg.key) + '"></div>' +
-    C.renderPercentileBarHTML(s && s.latest ? s.latest.percentile_5y : null, s && s.latest ? s.latest.percentile_3y : null, tag.tone) +
+    C.renderPercentileBarHTML(lat.percentile_5y, lat.percentile_3y, tag.tone, {
+      pct20y: lat.percentile_20y,
+      zscore20y: lat.zscore_20y,
+      regimeBasis: lat.regime_basis,
+      sampleYears: lat.regime_sample_years
+    }) +
     '</article>'
   );
 }
@@ -563,6 +696,19 @@ function bindMarketsInteractions(root, mkt, upcomingAuctions, recentAuctions) {
           : '短端基准利率走廊（SOFR vs EFFR）';
       }
       drawFundingSpreadChart();
+    });
+  }
+
+  const reservesCtrl = document.getElementById('reserves-mode-ctrl');
+  if (reservesCtrl) {
+    reservesCtrl.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-reserves]');
+      if (!btn) return;
+      state.reservesMode = btn.dataset.reserves;
+      reservesCtrl.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('is-active', b === btn));
+      const titleEl = document.getElementById('reserves-chart-title');
+      if (titleEl) titleEl.textContent = getReservesChartTitle();
+      drawReservesChart();
     });
   }
 
@@ -637,20 +783,56 @@ function drawFundingSpreadChart() {
   }
 }
 
-function drawMarketsCharts(mkt, fomc, tgaDaily, issuanceMix, condKeys) {
-  // FOMC Dot Plot
-  const dotHost = document.getElementById('chart-fomc-dotplot');
-  if (dotHost) {
-    const sepPts = normalizeSepPoints(fomc);
-    C.renderDotPlotChart(dotHost, { points: sepPts });
-  }
-
-  drawNetLiquidityChart();
-  drawFundingSpreadChart();
-
-  // WRESBAL Chart
+function drawReservesChart() {
   const wrHost = document.getElementById('chart-wresbal');
-  if (wrHost) {
+  if (!wrHost) return;
+  if (state.reservesMode === 'bank_assets') {
+    const rba = getSeries('markets', 'RESERVES_BANK_ASSETS_RATIO');
+    C.renderLineChart(wrHost, {
+      windowKey: state.timeWindow,
+      height: 235,
+      leftUnit: '%',
+      leftDecimals: 1,
+      thresholds: [
+        { value: 13.0, label: '13.0% 警戒带', tone: 'warn' },
+        { value: 12.0, label: '12.0% LCLoR 下限红线', tone: 'hot' }
+      ],
+      series: [{
+        key: 'RESERVES_BANK_ASSETS_RATIO',
+        name: '准备金 / 商业银行总资产 (%)',
+        data: rba ? rba.history : [],
+        color: C.COLORS.navy,
+        area: true,
+        unit: '%',
+        decimals: 2
+      }],
+      emptyTitle: '准备金 / 银行总资产比率暂缺',
+      emptySub: getUnavailableHint(rba)
+    });
+  } else if (state.reservesMode === 'gdp') {
+    const rgdp = getSeries('markets', 'RESERVES_GDP_RATIO');
+    C.renderLineChart(wrHost, {
+      windowKey: state.timeWindow,
+      height: 235,
+      leftUnit: '%',
+      leftDecimals: 1,
+      thresholds: [
+        { value: 11.0, label: '11.0% LCLoR 警戒带', tone: 'warn' },
+        { value: 10.0, label: '10.0% LCLoR 下限红线', tone: 'hot' }
+      ],
+      series: [{
+        key: 'RESERVES_GDP_RATIO',
+        name: '准备金 / 名义 GDP (季频前向对齐 %)',
+        data: rgdp ? rgdp.history : [],
+        color: C.COLORS.ochre,
+        area: true,
+        unit: '%',
+        decimals: 2
+      }],
+      emptyTitle: '准备金 / 名义 GDP 比率暂缺',
+      emptySub: getUnavailableHint(rgdp)
+    });
+  } else {
     const wr = getSeries('markets', 'WRESBAL');
     C.renderLineChart(wrHost, {
       windowKey: state.timeWindow,
@@ -671,6 +853,22 @@ function drawMarketsCharts(mkt, fomc, tgaDaily, issuanceMix, condKeys) {
       emptySub: '待 Federal Reserve H.4.1 数据管线同步。'
     });
   }
+}
+
+function drawMarketsCharts(mkt, fomc, tgaDaily, issuanceMix, condKeys) {
+  // FOMC Dot Plot (+ Market Implied Path overlay)
+  const dotHost = document.getElementById('chart-fomc-dotplot');
+  if (dotHost) {
+    const sepPts = normalizeSepPoints(fomc);
+    const overlay = mkt.market_implied_path && Array.isArray(mkt.market_implied_path.dotplot_overlay)
+      ? mkt.market_implied_path.dotplot_overlay
+      : [];
+    C.renderDotPlotChart(dotHost, { points: sepPts, marketOverlay: overlay });
+  }
+
+  drawNetLiquidityChart();
+  drawFundingSpreadChart();
+  drawReservesChart();
 
   // TOTBKCR Commercial Bank Credit Chart
   const bkcrHost = document.getElementById('chart-totbkcr');

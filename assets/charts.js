@@ -1596,7 +1596,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
   }
 
   // =========================================================================
-  // 5. FOMC Policy Path / SEP Dot Plot SVG
+  // 5. FOMC Policy Path / SEP Dot Plot SVG (+ v4.0 Market Implied Overlay)
   // =========================================================================
   function renderDotPlotChart(container, config) {
     const pts = Array.isArray(config.points)
@@ -1607,19 +1607,34 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
       return;
     }
 
+    const rawOverlay = Array.isArray(config.marketOverlay) ? config.marketOverlay : [];
+    const overlayByHorizon = new Map();
+    for (const o of rawOverlay) {
+      if (o && o.horizon && isNum(o.rate)) {
+        overlayByHorizon.set(String(o.horizon), {
+          horizon: String(o.horizon),
+          rate: toNum(o.rate),
+          label: o.label || '市场隐含',
+          contract: o.contract || ''
+        });
+      }
+    }
+
     const vals = [];
     for (const p of pts) {
       vals.push(toNum(p.median));
       if (isNum(p.prior_median)) vals.push(toNum(p.prior_median));
+      const ov = overlayByHorizon.get(String(p.horizon));
+      if (ov) vals.push(ov.rate);
     }
-    const domain = niceTicks(Math.min(...vals) - 0.35, Math.max(...vals) + 0.35, 4);
+    const domain = niceTicks(Math.min(...vals) - 0.35, Math.max(...vals) + 0.4, 4);
 
     observeResponsive(container, (measuredW) => {
       const width = Math.max(260, measuredW || 460);
-      const height = 152;
+      const height = 166;
       const padL = 42;
-      const padR = 20;
-      const padT = 18;
+      const padR = 22;
+      const padT = 22;
       const padB = 26;
       const plotW = width - padL - padR;
       const plotH = height - padT - padB;
@@ -1634,7 +1649,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
         width,
         height,
         role: 'img',
-        'aria-label': 'FOMC 点阵图利率路径中位数'
+        'aria-label': 'FOMC 点阵图利率路径中位数与市场隐含路径'
       });
       guardSvgSelection(svg);
 
@@ -1655,7 +1670,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
       if (priorPts.length >= 2) {
         svg.appendChild(svgEl('path', {
           d: priorPts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' '),
-          fill: 'none', stroke: COLORS.slate, 'stroke-width': 1.5, 'stroke-dasharray': '4 3'
+          fill: 'none', stroke: COLORS.slate, 'stroke-width': 1.4, 'stroke-dasharray': '3 3', opacity: 0.75
         }));
       }
 
@@ -1667,27 +1682,50 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
         }));
       }
 
+      // Market Implied Path dashed curve overlay (v4.0: ZQ Futures primary / Treasury Forward fallback)
+      const mktPts = pts
+        .map((p, i) => {
+          const ov = overlayByHorizon.get(String(p.horizon));
+          return ov ? { x: xOf(i), y: yScale(ov.rate), ...ov, sep: toNum(p.median) } : null;
+        })
+        .filter(Boolean);
+      if (mktPts.length >= 2) {
+        svg.appendChild(svgEl('path', {
+          d: mktPts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' '),
+          fill: 'none', stroke: COLORS.ochre, 'stroke-width': 2.1, 'stroke-dasharray': '5 3'
+        }));
+      }
+
       pts.forEach((p, i) => {
         const x = xOf(i);
         const y = yScale(toNum(p.median));
-        const dot = svgEl('circle', {
-          cx: x, cy: y, r: p.isCurrent ? 5.5 : 4.5,
-          fill: p.isCurrent ? COLORS.vermilion : COLORS.navy,
-          stroke: COLORS.surface, 'stroke-width': 1.8,
-          style: 'cursor:pointer'
-        });
+        const ov = overlayByHorizon.get(String(p.horizon)) || null;
+        const mktY = ov ? yScale(ov.rate) : null;
+        const gapBps = ov ? normalizeZero((ov.rate - toNum(p.median)) * 100, 0) : null;
+
         const onDotHover = (ev) => {
           const ptEv = getEventPoint(ev);
           if (!ptEv) return;
           const html =
             '<div class="tt-date"><span>FOMC SEP · ' + escapeHtml(p.horizon) + '</span></div>' +
             '<div class="tt-row"><span class="tt-label">点阵中位数</span><span class="tt-val tabular">' + formatValue(p.median, '%', 2) + '</span></div>' +
+            (ov
+              ? '<div class="tt-row"><span class="tt-label">' + escapeHtml(ov.label) + '</span><span class="tt-val tabular">' + formatValue(ov.rate, '%', 2) + '</span></div>' +
+                '<div class="tt-row"><span class="tt-label">市场 − 点阵差</span><span class="tt-val tabular">' + escapeHtml(formatSignedDelta(gapBps, 'bp', 0)) + '</span></div>'
+              : '') +
             (isNum(p.prior_median)
               ? '<div class="tt-row"><span class="tt-label">上次 SEP</span><span class="tt-val tabular">' + formatValue(p.prior_median, '%', 2) + '</span></div>'
               : '');
           setActiveHoverDismiss(hideTooltip);
           showTooltip(ptEv.clientX, ptEv.clientY, html);
         };
+
+        const dot = svgEl('circle', {
+          cx: x, cy: y, r: p.isCurrent ? 5.2 : 4.3,
+          fill: p.isCurrent ? COLORS.vermilion : COLORS.navy,
+          stroke: COLORS.surface, 'stroke-width': 1.8,
+          style: 'cursor:pointer'
+        });
         dot.addEventListener('mousemove', onDotHover);
         dot.addEventListener('mouseleave', hideTooltip);
         dot.addEventListener('touchstart', onDotHover, { passive: true });
@@ -1696,11 +1734,41 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
         dot.addEventListener('pointercancel', hideTooltip, { passive: true });
         svg.appendChild(dot);
 
+        // Label placement: prevent collision when market overlay dot is close to SEP dot
+        const closeOverlay = mktY !== null && Math.abs(mktY - y) < 16;
+        const sepAbove = !closeOverlay || (mktY >= y);
+        const sepLabelY = sepAbove ? Math.max(padT - 5, y - 9) : Math.min(padT + plotH - 2, y + 15);
         svg.appendChild(svgEl('text', {
-          x, y: y - 9, 'text-anchor': 'middle',
+          x, y: sepLabelY, 'text-anchor': 'middle',
           fill: p.isCurrent ? COLORS.vermilion : COLORS.ink,
-          'font-size': 11, 'font-weight': 700, class: 'tabular'
+          'font-size': 10.5, 'font-weight': 700, class: 'tabular'
         }, formatValue(p.median, '%', 2)));
+
+        if (ov && mktY !== null) {
+          const mDot = svgEl('circle', {
+            cx: x, cy: mktY, r: 4.0,
+            fill: COLORS.surface,
+            stroke: COLORS.ochre, 'stroke-width': 2.0,
+            style: 'cursor:pointer'
+          });
+          mDot.addEventListener('mousemove', onDotHover);
+          mDot.addEventListener('mouseleave', hideTooltip);
+          mDot.addEventListener('touchstart', onDotHover, { passive: true });
+          mDot.addEventListener('touchend', hideTooltip, { passive: true });
+          svg.appendChild(mDot);
+
+          // Show market rate label cleanly opposite the SEP label if close
+          if (Math.abs(ov.rate - toNum(p.median)) >= 0.04 || i > 0) {
+            const mktLabelY = closeOverlay
+              ? (sepAbove ? Math.min(padT + plotH - 2, mktY + 14) : Math.max(padT - 5, mktY - 8))
+              : (mktY < y ? Math.max(padT - 5, mktY - 8) : Math.min(padT + plotH - 2, mktY + 14));
+            svg.appendChild(svgEl('text', {
+              x, y: mktLabelY, 'text-anchor': 'middle',
+              fill: COLORS.ochre,
+              'font-size': 9.8, 'font-weight': 700, class: 'tabular'
+            }, formatValue(ov.rate, '%', 2)));
+          }
+        }
 
         svg.appendChild(svgEl('text', {
           x, y: height - 6, 'text-anchor': 'middle',
@@ -1858,14 +1926,22 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
   }
 
   // =========================================================================
-  // 7. Percentile Scale Bar HTML Helper
+  // 7. Percentile Scale Bar HTML Helper (+ v4.0 20Y Cross-Cycle & Z-score)
   // =========================================================================
-  function renderPercentileBarHTML(pct5y, pct3y, tone) {
-    const primary = isNum(pct5y) ? toNum(pct5y) : (isNum(pct3y) ? toNum(pct3y) : null);
-    const labelPrimary = isNum(pct5y) ? '近 5 年分位' : (isNum(pct3y) ? '近 3 年分位' : '历史分位');
+  function renderPercentileBarHTML(pct5y, pct3y, tone, opts) {
+    const o = opts || {};
+    const has20y = isNum(o.pct20y);
+    const primary = has20y
+      ? toNum(o.pct20y)
+      : (isNum(pct5y) ? toNum(pct5y) : (isNum(pct3y) ? toNum(pct3y) : null));
+    const isTactical = o.regimeBasis === '3y_tactical';
+    const labelPrimary = has20y
+      ? '20Y 跨周期分位'
+      : (isTactical && isNum(pct3y) ? '3Y 战术分位' : (isNum(pct5y) ? '近 5 年分位' : (isNum(pct3y) ? '近 3 年分位' : '历史分位')));
+    const displayVal = (!has20y && isTactical && isNum(pct3y)) ? toNum(pct3y) : primary;
     const toneClass = tone ? ' is-' + tone : '';
 
-    if (primary === null) {
+    if (displayVal === null) {
       return (
         '<div class="pct-block">' +
         '<div class="pct-labels"><span>历史分位</span><span class="tabular">N/A</span></div>' +
@@ -1874,8 +1950,26 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
       );
     }
 
-    const clamped = Math.max(0, Math.min(100, primary));
-    const secondaryStr = isNum(pct5y) && isNum(pct3y) ? (' · 3Y ' + Math.round(toNum(pct3y)) + '%') : '';
+    const clamped = Math.max(0, Math.min(100, displayVal));
+    let secondaryStr = '';
+    if (has20y) {
+      if (isNum(o.zscore20y)) {
+        const z = normalizeZero(o.zscore20y, 2);
+        secondaryStr = ' · Z ' + (z > 0 ? '+' : '') + z.toFixed(2);
+      } else if (isNum(pct5y)) {
+        secondaryStr = ' · 5Y ' + Math.round(toNum(pct5y)) + '%';
+      }
+    } else if (isTactical && isNum(pct5y)) {
+      secondaryStr = ' · 5Y ' + Math.round(toNum(pct5y)) + '%';
+    } else if (o.regimeBasis === '20y_structural') {
+      secondaryStr = ' · 待 20Y 同步';
+    } else if (isNum(pct5y) && isNum(pct3y)) {
+      secondaryStr = ' · 3Y ' + Math.round(toNum(pct3y)) + '%';
+    }
+
+    const titleText = has20y
+      ? `20Y 跨周期分位 ${Math.round(clamped)}%` + (isNum(o.zscore20y) ? ` (Z=${toNum(o.zscore20y).toFixed(2)})` : '') + (isNum(pct5y) ? ` · 5Y ${Math.round(toNum(pct5y))}%` : '')
+      : `${labelPrimary} ${Math.round(clamped)}%`;
 
     return (
       '<div class="pct-block">' +
@@ -1883,7 +1977,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
       '<span>' + escapeHtml(labelPrimary) + '</span>' +
       '<span class="tabular"><strong>' + Math.round(clamped) + '%</strong>' + escapeHtml(secondaryStr) + '</span>' +
       '</div>' +
-      '<div class="pct-track" title="' + escapeHtml(labelPrimary + ' ' + Math.round(clamped) + '%') + '">' +
+      '<div class="pct-track" title="' + escapeHtml(titleText) + '">' +
       '<div class="pct-ticks"></div>' +
       '<div class="pct-fill' + toneClass + '" style="width:' + clamped.toFixed(1) + '%"></div>' +
       '<div class="pct-pin' + toneClass + '" style="left:' + clamped.toFixed(1) + '%"></div>' +

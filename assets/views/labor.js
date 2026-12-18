@@ -215,7 +215,19 @@ function renderLaborKpiCol(title, sub, s, extraS, extraLabel) {
     (dStr ? '<span class="metric-delta tabular tone-' + tag.tone + '">' + escapeHtml(dStr) + '</span>' : '') +
     '</div>' +
     '<span class="status-stamp is-' + tag.tone + '">' + escapeHtml(tag.text) + '</span>' +
-    C.renderPercentileBarHTML(s && s.latest ? s.latest.percentile_5y : null, s && s.latest ? s.latest.percentile_3y : null, tag.tone) +
+    C.renderPercentileBarHTML(
+      s && s.latest ? s.latest.percentile_5y : null,
+      s && s.latest ? s.latest.percentile_3y : null,
+      tag.tone,
+      s && s.latest
+        ? {
+            pct20y: s.latest.percentile_20y,
+            zscore20y: s.latest.zscore_20y,
+            regimeBasis: s.latest.regime_basis,
+            sampleYears: s.latest.regime_sample_years
+          }
+        : undefined
+    ) +
     extraHtml +
     '</article>'
   );

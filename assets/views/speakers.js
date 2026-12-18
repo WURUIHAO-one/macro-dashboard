@@ -150,6 +150,13 @@ function renderFedSpeakersSectionHTML(doc) {
   const speeches = (doc && Array.isArray(doc.speeches)) ? doc.speeches : [];
   const selectedOff = officials.find((o) => o.id === state.speakerId) || null;
   const avgScore = isNum(sum.avg_stance_score) ? normalizeZero(sum.avg_stance_score, 2) : null;
+  const weightedScore = isNum(sum.weighted_stance_score) ? normalizeZero(sum.weighted_stance_score, 2) : avgScore;
+  const trioScore = isNum(sum.core_trio_score) ? normalizeZero(sum.core_trio_score, 2) : null;
+  const activeCnt = isNum(sum.active_officials_count) ? sum.active_officials_count : officials.filter((o) => o.is_active_member !== false).length;
+
+  const fmtSigned2 = (v) => (v !== null ? ((v > 0 ? '+' : '') + v.toFixed(2)) : 'N/A');
+  const scoreTone = (v) => (v === null ? 'neutral' : (v >= 0.25 ? 'hot' : v <= -0.25 ? 'cool' : 'anchor'));
+  const scoreDesc = (v) => (v === null ? '' : (v >= 0.75 ? '偏鹰' : v >= 0.25 ? '中性偏鹰' : v <= -0.75 ? '偏鸽' : v <= -0.25 ? '中性偏鸽' : '整体中性'));
 
   return (
     '<div class="section-bar">' +
@@ -170,12 +177,23 @@ function renderFedSpeakersSectionHTML(doc) {
     '</div>' +
     '</div>' +
     '<div class="data-sheet">' +
-    readingGuideHTML('直连 Federal Reserve 与 NY Fed 官方讲话库，按透明政策关键词规则量化每场讲话立场（-2.0 偏鸽至 +2.0 偏鹰）及相对前期态度转变；点击下方任意官员卡片筛选其完整历史轨迹。') +
+    readingGuideHTML('直连 Federal Reserve 与 NY Fed 官方讲话库，采用分句级让步降权（0.35×）与 4 词否定窗口过滤量化每场讲话（-2.0 偏鸽至 +2.0 偏鹰）；汇总按公开政策权重加权（主席 3.0× / 副主席与 NY Fed 2.0× / 现任理事 1.5×，前任卸任官员 0.5× 且不污染现任委员会加权分）。') +
     '<div class="kpi-ribbon">' +
-    kpiRibbonItem('覆盖核心票委', escapeHtml(String(sum.officials_count || officials.length)) + ' 位', '理事会 + 纽约联储', 'anchor') +
-    kpiRibbonItem('近 18 月官方讲话', escapeHtml(String(sum.total_speeches || speeches.length)) + ' 篇', '含政策主题 ' + (sum.policy_speeches || 0) + ' 篇', 'neutral') +
+    kpiRibbonItem(
+      'FOMC 政策加权立场分',
+      escapeHtml(fmtSigned2(weightedScore)),
+      (weightedScore !== null ? scoreDesc(weightedScore) + ' · ' : '') +
+      `现任 ${activeCnt} 位加权` + (avgScore !== null ? ` (等权 ${fmtSigned2(avgScore)})` : ''),
+      scoreTone(weightedScore)
+    ) +
+    kpiRibbonItem(
+      '核心三巨头立场',
+      escapeHtml(fmtSigned2(trioScore)),
+      (trioScore !== null ? scoreDesc(trioScore) + ' · ' : '') + '主席 + 副主席 + NY Fed',
+      scoreTone(trioScore)
+    ) +
     kpiRibbonItem('鹰 / 中 / 鸽 分布', escapeHtml(`${sum.hawkish_officials || 0} 鹰 · ${sum.neutral_officials || 0} 中 · ${sum.dovish_officials || 0} 鸽`), '按最新政策讲话统计', (sum.hawkish_officials || 0) > (sum.dovish_officials || 0) ? 'hot' : 'cool') +
-    kpiRibbonItem('委员会立场均值', avgScore !== null ? escapeHtml((avgScore > 0 ? '+' : '') + avgScore.toFixed(2)) : 'N/A', avgScore !== null ? (avgScore >= 0.25 ? '整体偏鹰' : avgScore <= -0.25 ? '整体偏鸽' : '整体中性') : '', avgScore !== null && avgScore >= 0.25 ? 'hot' : avgScore !== null && avgScore <= -0.25 ? 'cool' : 'neutral') +
+    kpiRibbonItem('近 18 月官方讲话', escapeHtml(String(sum.total_speeches || speeches.length)) + ' 篇', `覆盖 ${sum.officials_count || officials.length} 位 · 政策主题 ${sum.policy_speeches || 0} 篇`, 'neutral') +
     '</div>' +
     '<div id="speakers-matrix-host">' +
     renderSpeakersMatrixHTML(officials) +
@@ -183,7 +201,7 @@ function renderFedSpeakersSectionHTML(doc) {
     '<div id="speeches-stream-host" style="margin-top:6px">' +
     renderSpeechesStreamHTML(speeches) +
     '</div>' +
-    '<p class="sheet-footnote">口径说明：立场与转变基于官方演讲文本关键词规则自动统计，附原话与原文链接供核验。' +
+    '<p class="sheet-footnote">口径说明：' + escapeHtml((doc && doc.methodology) || '立场与转变基于官方演讲文本分句级否定/转折过滤与政策加权规则自动统计。') +
     (doc && doc.meta && doc.meta.as_of_date ? ' · 最新收录讲话日期：' + escapeHtml(doc.meta.as_of_date) : '') + '</p>' +
     '</div>'
   );
@@ -201,13 +219,17 @@ function renderSpeakersMatrixHTML(officials) {
       const shTone = shiftTone(o.stance_shift);
       const scoreNorm = isNum(o.latest_score) ? normalizeZero(o.latest_score, 2) : null;
       const scoreStr = scoreNorm !== null ? ((scoreNorm > 0 ? '+' : '') + scoreNorm.toFixed(2)) : 'N/A';
+      const weightNum = isNum(o.policy_weight) ? Number(o.policy_weight) : 1.0;
+      const isFormer = o.is_active_member === false || weightNum < 1.0;
+      const weightCls = isFormer ? 'is-former' : (weightNum >= 2.5 ? 'is-chair' : weightNum >= 2.0 ? 'is-trio' : '');
+      const weightLabel = isFormer ? `历史降权 ${weightNum.toFixed(1)}×` : `权重 ${weightNum.toFixed(1)}×`;
       return (
-        '<button type="button" class="speaker-card' + (isSel ? ' is-selected' : '') + '" data-speaker-id="' + escapeHtml(o.id) + '" aria-pressed="' + (isSel ? 'true' : 'false') + '" title="点击筛选 ' + escapeHtml(o.name_zh) + ' 全部历史讲话">' +
+        '<button type="button" class="speaker-card' + (isSel ? ' is-selected' : '') + (isFormer ? ' is-former' : '') + '" data-speaker-id="' + escapeHtml(o.id) + '" aria-pressed="' + (isSel ? 'true' : 'false') + '" title="点击筛选 ' + escapeHtml(o.name_zh) + ' 全部历史讲话">' +
         '<div class="speaker-card-head">' +
         '<span class="speaker-name">' + escapeHtml(o.name_zh) + '</span>' +
-        '<span class="speaker-voter">' + escapeHtml(o.voter_status || '') + '</span>' +
+        '<span class="speaker-weight-pill ' + weightCls + ' tabular">' + escapeHtml(weightLabel) + '</span>' +
         '</div>' +
-        '<div class="speaker-role">' + escapeHtml(o.role_zh || o.role_en || '') + '</div>' +
+        '<div class="speaker-role">' + escapeHtml(o.role_zh || o.role_en || '') + (o.is_core_trio ? ' · 核心三巨头' : '') + '</div>' +
         '<div class="speaker-badges">' +
         '<span class="status-stamp is-' + stTone + '">' + escapeHtml(o.latest_stance_label || '中性') + '</span>' +
         '<span class="status-stamp is-' + shTone + '">' + escapeHtml(o.stance_shift_label || '维持 →') + '</span>' +

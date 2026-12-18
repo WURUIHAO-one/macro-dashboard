@@ -28,10 +28,28 @@ export function renderInflationView(root) {
   const coreCpi = getSeries('inflation', 'CPI_CORE_YOY');
   const corePce = getSeries('inflation', 'PCE_CORE_YOY');
   const t5y = getSeries('inflation', 'T5YIFR');
+  const t5yie = getSeries('inflation', 'T5YIE');
+  const exp1y = getSeries('inflation', 'EXPINF1YR');
+  const exp2y = getSeries('inflation', 'EXPINF2YR');
+  const slope2y5y = getSeries('inflation', 'INFL_EXP_SLOPE_2Y_5Y5Y');
   const medCpi = getSeries('inflation', 'MEDIAN_CPI');
   const trimPce = getSeries('inflation', 'TRIMMED_PCE');
   const wti = getSeries('inflation', 'WTI_CRUDE');
   const wtiTag = buildObjectiveTag(wti);
+
+  const slopeVal = isSeriesAvailable(slope2y5y) ? toNum(slope2y5y.latest.value) : null;
+  const beSpread5y = (isSeriesAvailable(t5yie) && isSeriesAvailable(t5y))
+    ? normalizeZero(toNum(t5yie.latest.value) - toNum(t5y.latest.value), 2)
+    : null;
+  const slopeBadge = slopeVal !== null
+    ? (slopeVal > 0.15
+        ? `<span class="status-stamp is-hot tabular">2Y − 5Y5Y ${escapeHtml(formatSignedDelta(slopeVal, 'pp', 2))} · 短期冲击高于远期锚</span>`
+        : slopeVal < -0.15
+          ? `<span class="status-stamp is-warn tabular">2Y − 5Y5Y ${escapeHtml(formatSignedDelta(slopeVal, 'pp', 2))} · 远期锚偏高</span>`
+          : `<span class="status-stamp is-cool tabular">2Y − 5Y5Y ${escapeHtml(formatSignedDelta(slopeVal, 'pp', 2))} · 期限结构平缓</span>`)
+    : beSpread5y !== null
+      ? `<span class="status-stamp is-anchor tabular">5Y BE − 5Y5Y ${escapeHtml(formatSignedDelta(beSpread5y, 'pp', 2))} · 1Y/2Y 待 FRED 同步</span>`
+      : '<span class="status-stamp">待同步短端通胀预期</span>';
 
   const metricLabels = { yoy: 'YoY 同比', mom: 'MoM 环比', ann_3m: '3M 年化动量' };
 
@@ -68,6 +86,45 @@ export function renderInflationView(root) {
     '</div>' +
     '<div class="chart-legend" id="legend-inflation"></div>' +
     '<div class="chart-host" id="chart-inflation-main"></div>' +
+    '</div>' +
+    '</section>' +
+
+    // Short-End vs Forward Inflation Expectations Slope (v4.0)
+    '<section class="editorial-section" id="section-inflation-expectations">' +
+    '<div class="section-bar">' +
+    '<h3 class="section-title">短端 vs 远端通胀预期斜率（1Y / 2Y / 5Y BE vs 5Y5Y）</h3>' +
+    slopeBadge +
+    '</div>' +
+    '<div class="split-equal">' +
+    '<div class="data-sheet">' +
+    '<div class="sheet-header">' +
+    '<div class="sheet-title-group">' +
+    '<h4 class="sheet-title">短端 / 中期 / 远期通胀预期曲线对比</h4>' +
+    '<p class="sheet-subtitle">区分「短期油价/关税冲击」与「长期通胀锚脱锚」</p>' +
+    '</div>' +
+    '</div>' +
+    readingGuideHTML('当 1Y/2Y 预期或 5Y Breakeven 冲高而 5Y5Y 远期预期稳守 2.0%–2.3% 附近，代表市场仅定价一次性短期供给冲击；若 5Y5Y 同步抬升突破 2.5%，则意味着长期通胀预期脱锚。') +
+    '<div class="kpi-ribbon">' +
+    kpiRibbonItem('1Y 预期 (EXPINF1YR)', renderSeriesValue(exp1y), isSeriesAvailable(exp1y) ? formatSeriesDelta(exp1y) : '待 FRED 同步', inferSeriesTone(exp1y)) +
+    kpiRibbonItem('2Y 预期 (EXPINF2YR)', renderSeriesValue(exp2y), isSeriesAvailable(exp2y) ? formatSeriesDelta(exp2y) : '待 FRED 同步', inferSeriesTone(exp2y)) +
+    kpiRibbonItem('5Y Breakeven', renderSeriesValue(t5yie), formatSeriesDelta(t5yie), inferSeriesTone(t5yie)) +
+    kpiRibbonItem('5Y5Y 远期锚', renderSeriesValue(t5y), formatSeriesDelta(t5y), inferSeriesTone(t5y)) +
+    '</div>' +
+    '<div class="chart-host" id="chart-inf-exp-curve"></div>' +
+    '</div>' +
+    '<div class="data-sheet">' +
+    '<div class="sheet-header">' +
+    '<div class="sheet-title-group">' +
+    '<h4 class="sheet-title">2Y − 5Y5Y 通胀预期斜率（INFL_EXP_SLOPE）</h4>' +
+    '<p class="sheet-subtitle tabular">参考零轴 0.00pp · 正值=短期冲击偏高 · 负值=远期锚偏高</p>' +
+    '</div>' +
+    '</div>' +
+    '<div class="kpi-ribbon">' +
+    kpiRibbonItem('2Y − 5Y5Y 斜率', isSeriesAvailable(slope2y5y) ? escapeHtml(formatSignedDelta(slope2y5y.latest.value, 'pp', 2)) : 'N/A', isSeriesAvailable(slope2y5y) ? formatSeriesDelta(slope2y5y) : '待 FRED_API_KEY 同步', slopeVal !== null ? (slopeVal > 0.15 ? 'hot' : slopeVal < -0.15 ? 'warn' : 'cool') : 'neutral') +
+    kpiRibbonItem('5Y BE − 5Y5Y', beSpread5y !== null ? escapeHtml(formatSignedDelta(beSpread5y, 'pp', 2)) : 'N/A', '日频实时利差对照', beSpread5y !== null && beSpread5y > 0.15 ? 'hot' : 'anchor') +
+    '</div>' +
+    '<div class="chart-host" id="chart-inf-exp-slope"></div>' +
+    '</div>' +
     '</div>' +
     '</section>' +
 
@@ -321,6 +378,60 @@ function drawInflationCharts(medCpi, trimPce) {
       });
     }
   });
+
+  // Short-End vs Long-End Inflation Expectations Curves & Slope (v4.0)
+  const expCurveHost = document.getElementById('chart-inf-exp-curve');
+  if (expCurveHost) {
+    const exp1y = getSeries('inflation', 'EXPINF1YR');
+    const exp2y = getSeries('inflation', 'EXPINF2YR');
+    const t5yie = getSeries('inflation', 'T5YIE');
+    const t5y = getSeries('inflation', 'T5YIFR');
+    const expSeries = [
+      { key: 'EXPINF1YR', name: '1Y 预期 (Cleveland Fed)', data: exp1y ? exp1y.history : [], color: C.COLORS.vermilion, unit: '%', decimals: 2 },
+      { key: 'EXPINF2YR', name: '2Y 预期 (Cleveland Fed)', data: exp2y ? exp2y.history : [], color: C.COLORS.ochre, unit: '%', decimals: 2 },
+      { key: 'T5YIE', name: '5Y Breakeven', data: t5yie ? t5yie.history : [], color: C.COLORS.navy, width: 2.1, unit: '%', decimals: 2 },
+      { key: 'T5YIFR', name: '5Y5Y 远期锚', data: t5y ? t5y.history : [], color: C.COLORS.pine, dash: '4 3', width: 2.0, unit: '%', decimals: 2 }
+    ].filter((s) => Array.isArray(s.data) && s.data.length >= 2);
+
+    C.renderLineChart(expCurveHost, {
+      windowKey: state.timeWindow,
+      height: 235,
+      leftUnit: '%',
+      leftDecimals: 2,
+      thresholds: [
+        { value: 2.0, label: '2.0% 联储锚', tone: 'anchor' },
+        { value: 2.5, label: '2.5% 偏热警戒', tone: 'warn' }
+      ],
+      series: expSeries,
+      emptyTitle: '通胀预期曲线暂不可用',
+      emptySub: '待 Treasury 5Y/10Y 曲线或 FRED 通胀预期序列同步。'
+    });
+  }
+
+  const expSlopeHost = document.getElementById('chart-inf-exp-slope');
+  if (expSlopeHost) {
+    const slope = getSeries('inflation', 'INFL_EXP_SLOPE_2Y_5Y5Y');
+    C.renderLineChart(expSlopeHost, {
+      windowKey: state.timeWindow,
+      height: 235,
+      leftUnit: 'pp',
+      leftDecimals: 2,
+      includeZero: true,
+      shadeBelowZero: true,
+      thresholds: [{ value: 0.0, label: '0.00pp 期限平水线', tone: 'anchor' }],
+      series: [{
+        key: 'INFL_EXP_SLOPE_2Y_5Y5Y',
+        name: '2Y − 5Y5Y 斜率 (pp)',
+        data: slope ? slope.history : [],
+        color: C.COLORS.ochre,
+        area: true,
+        unit: 'pp',
+        decimals: 2
+      }],
+      emptyTitle: '2Y − 5Y5Y 斜率待 FRED_API_KEY 同步',
+      emptySub: '配置 FRED_API_KEY 后将自动拉取克利夫兰联储 EXPINF1YR / EXPINF2YR 并绘出月频斜率曲线；左侧 5Y Breakeven vs 5Y5Y 已实时直连美债曲线。'
+    });
+  }
 
   // WTI Crude Oil Energy Anchor Chart
   const wtiHost = document.getElementById('chart-inflation-wti');

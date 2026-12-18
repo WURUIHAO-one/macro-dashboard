@@ -72,6 +72,7 @@
 | `status` | `string` | 枚举：`ok`（有效数据且覆盖达标）\| `partial`（部分历史或仅最新值可用）\| `unavailable`（当前不可达/缺 API Key） |
 | `latest` | `object` | 最新读数对象，所有数值缺省为 `null`；`delta_unit` 枚举 `pp`/`bps`/`%`/`K`/`T USD`/`B USD`/`M USD`/`pts`/`index` |
 | `latest.percentile_3y` / `percentile_5y` | `number \| null` | 基于近 3 年 / 近 5 年历史窗口计算的客观百分位（0–100，保留 1 位小数）；样本不足 12 个有效点时置 `null` |
+| `latest.percentile_20y` / `zscore_20y` / `regime_basis` / `regime_sample_years` | `number \| string \| null` | v4.0 跨周期结构标量：对 7 条结构性指标（`BAMLH0A0HYM2`/`BAMLC0A0CM`/`NFCI`/`DFII10`/`ACM_TP10`/`T10Y2Y`/`UNRATE`）在后端基于 20 年历史（2006 至今）预计算标量写入 `latest`，**绝不将 20 年日频历史塞入 `history` 数组**；`regime_basis` 区分 `"20y_structural"` / `"3y_tactical"` / `"5y_cycle"` |
 | `latest.consensus` / `latest.surprise` | `number \| null` | 市场一致预期与预期差；首版纯官方 API 默认 `null`，若既有 `data/*.json` 已记录权威一致预期则原样透传 |
 | `thresholds` | `array` | 参考阈值线：`{ value, label, tone: "target" \| "warning" \| "danger" \| "neutral" }` |
 | `direction_semantics` | `string` | 枚举：`higher_is_hotter` \| `higher_is_tighter` \| `higher_is_stress` \| `higher_is_stronger` \| `neutral` |
@@ -101,12 +102,17 @@
      `T10YIE = DGS10 - DFII10`，`T5YIE = DGS5 - DFII5`，`T5YIFR = (((1 + T10YIE/100)^10 / (1 + T5YIE/100)^5)^(1/5) - 1) * 100`。
 5. **萨姆规则（`SAHMREALTIME`）**：
    - 当配置 `FRED_API_KEY` 时直接取 FRED `SAHMREALTIME`；无 Key 时由 BLS 官方季调失业率 `LNS14000000` 按标准定义计算：最近 3 个月失业率均值减去过去 12 个月（含前 12 期）3 个月失业率均值的最小值（单位 `pp`）。
-6. **银行间短期资金面与隐含利率差（v2.1 新增）**：
+6. **银行间短期资金面与隐含利率差（v2.1 / v4.0）**：
    - `SOFR_IORB_SPREAD`（单位 `bps`）：`(SOFR - IORB) * 100`，`SOFR` 取自 NY Fed 官方接口，`IORB` 优先取 FRED `IORB` 或美联储官方 `FRB_PRATES_xml.zip`（`RESBM_N.D`），`0 bps` 为回购市场紧绷警戒红线。
    - `DGS2_EFFR_SPREAD`（单位 `bps`）：`(DGS2 - EFFR) * 100`，正值反映市场定价加息预期，负值反映市场押注降息空间，`0 bps` 为政策中性线。
    - `WRESBAL`（单位 `T USD`）：商业银行准备金余额（美联储 H.4.1 `RESH4R_XAW_N.WW` 周均值百万美元 ÷ 1,000,000，或 FRED `WRESBAL` 十亿美元 ÷ 1,000）。
+   - `RESERVES_BANK_ASSETS_RATIO`（v4.0 主比率，单位 `%`）：`(WRESBAL_T_USD * 1000 / TLAACBW027SBOG_B_USD) * 100`，周频对齐，强制量纲自检 `[5%, 30%]`；`12.0%` 下限红线 / `13.0%` 警戒带。
+   - `RESERVES_GDP_RATIO`（v4.0 宏观辅比率，单位 `%`）：`(WRESBAL_T_USD * 1000 / GDP_B_USD) * 100`，周频准备金前向对齐季频名义 GDP（FRED `GDP` 或 BEA `A191RC`），强制量纲自检 `[3%, 25%]`；`10.0%` LCLoR 下限红线 / `11.0%` 警戒带。
+   - `CP_TBILL_SPREAD`（v4.0，单位 `bps`）：`(DCPF3M - DTB3) * 100`（`DCPF3M` 3M AA 金融商票为主，不可用时自动降级 `DCPN3M` 3M AA 非金融商票）；遇 FRED 缺失值 `"."` 单日跳过不截断历史，按最近有效 `DTB3`（≤3 日）对齐；`25 bps` 观察线 / `50 bps` 红线。
+   - `market_implied_path`（v4.0）：主源为 Yahoo Finance 未来 12–13 个月 CME 30-Day Fed Funds Futures（`ZQ<M><YY>.CBT`，`implied_rate = 100 - close`），对下旬（>15 日）FOMC 会议自动跳取次月 Clean Month 合约；仅在期货不足时自动降级使用 `DGS3MO/DGS6MO/DGS1/DGS2` 无套利远期公式（`fwd_3m3m` / `fwd_6m6m` / `fwd_1y1y`）。
    - `ACM_TP10`（单位 `%`）：纽约联储 ACM 10Y 美债期限溢价（优先 FRED `THREEFYTP10`，免 Key 直解析官方 `ACMTermPremium.xls` 的 `ACM Daily` 工作表 `ACMTP10` 列）。
    - `WTI_CRUDE`（单位 `USD/bbl`）：WTI 原油现货价（优先 FRED `DCOILWTICO`，免 Key 直解析 EIA 官方 `RWTCd.xls`），归属 `inflation.json` 作为能源供给验证锚。
+   - `INFL_EXP_SLOPE_2Y_5Y5Y`（v4.0，单位 `pp`）：`EXPINF2YR - T5YIFR`（克利夫兰 2Y 预期通胀减 5Y5Y 远期预期，`0.00 pp` 期限平水线），归属 `inflation.json`。
 
 ---
 
@@ -136,12 +142,16 @@
 ### 4.2 `data/overview.json`
 - `as_of_date`, `generated_at`
 - `regime`:
-  - `growth_score` (`number | null`, 标准化客观分值，-100 至 +100，基于可用增长/就业指标与历史中枢偏离)
-  - `inflation_score` (`number | null`, 标准化客观分值，-100 至 +100，基于核心通胀 YoY / 3M 折年与 2.0% 目标偏离)
+  - `growth_score` (`number | null`, 绝对底线客观分值，-100 至 +100；采用萨姆规则、失业率/续请同比、实际 GDP/GDPNow、实际零售绝对增速，去静态 NFP 100K 陷阱且绝不用滚动 Z-score 洗白绝对水平)
+  - `inflation_score` (`number | null`, 标准化客观分值，-100 至 +100；50% 绝对水平偏离 2.0% + 50% 核心 3M 折年偏离 2.0%)
+  - `inflation_level_score`, `inflation_momentum_delta`, `inflation_momentum_label`（独立二阶导 `3M年化 − YoY` 徽章）
+  - `growth_momentum_delta`, `growth_momentum_label`（独立增长边际加速/减速徽章）
   - `quadrant`: `"goldilocks" | "reflation" | "stagflation" | "contraction" | "insufficient_data"`
   - `quadrant_label`: 中文象限名
   - `basis_note`: 完整公开象限判定规则与参与计算的客观数值
   - `trajectory`: `[{ "period": "YYYY-MM", "growth_score": number, "inflation_score": number }]`
+- `divergences`（v4.0 跨维度背离雷达）：恰好 5 项，固定 `id` 顺序为 `policy_vs_market`, `hard_data_vs_credit_breadth`, `yields_vs_copper_gold`, `liquidity_vs_vol`, `sticky_inflation_vs_commodities`；采用双边极端分位/硬阈值且持续 `>= 5` 交易日防噪音规则，100% 由实时数据动态生成。
+- `divergence_summary`: `{ triggered_count, mild_count, aligned_count, total }`
 - `thermometers`: 恰好 4 项，顺序与 `id` 固定为：
   1. `rates_policy`（利率与政策预期）
   2. `usd_liquidity`（美元流动性与财政管道，`secondary_metrics` 必含最新每日 `TGA 余额` 与 `TGA 4周变动`）
@@ -154,6 +164,7 @@
 ### 4.3 `data/markets-liquidity.json`
 - `meta`: `{ generated_at, as_of_date, sources, boundary }`
 - `fomc`: 承接自 `data/fomc.json`，结构化包含 `target_lower`, `target_upper`, `target_midpoint`, `range_text`, `latest_meeting_date`, `next_meeting_date`, `action`, `change_bp`, `vote`, `policy_rates`, `sep_median`, `sep_by_date`, `statement_notes`, `links`
+- `market_implied_path`（v4.0 新增）：CME 30天联邦基金期货 `ZQ*.CBT` 主源（含 Clean Month 跳月规则、`contracts` 12 月曲线、`meeting_implied` 未来 4 次会议、`dotplot_overlay` 点阵图叠加曲线、`market_vs_sep_gap_bps` 与 `gap_streak_days`）及美债远期兜底。
 - `net_liquidity_formula`: `"Net Liquidity (T USD) = (WALCL - WTREGEN - RRPONTSYD * 1000) / 1,000,000"`
 - `treasury_plumbing`:
   ```json
@@ -231,7 +242,7 @@
     ]
   }
   ```
-- `series`: 精确包含 22 个键：`DGS2`, `DGS10`, `T10Y2Y`, `T10Y3M`, `DFII10`, `T5YIFR`, `WALCL`, `WTREGEN`, `RRPONTSYD`, `NET_LIQUIDITY`, `NFCI`, `BAMLH0A0HYM2`, `VIXCLS`, `DTWEXBGS`, `SP500`, `SOFR`, `EFFR`, `SOFR_IORB_SPREAD`, `WRESBAL`, `DGS2_EFFR_SPREAD`, `ACM_TP10`, `TOTBKCR`
+- `series`: 精确包含 28 个键：`DGS3MO`, `DGS6MO`, `DGS1`, `DGS2`, `DGS10`, `T10Y2Y`, `T10Y3M`, `DFII10`, `T5YIFR`, `WALCL`, `WTREGEN`, `RRPONTSYD`, `NET_LIQUIDITY`, `NFCI`, `BAMLH0A0HYM2`, `VIXCLS`, `DTWEXBGS`, `SP500`, `SOFR`, `EFFR`, `SOFR_IORB_SPREAD`, `WRESBAL`, `DGS2_EFFR_SPREAD`, `ACM_TP10`, `TOTBKCR`, `RESERVES_BANK_ASSETS_RATIO`, `RESERVES_GDP_RATIO`, `CP_TBILL_SPREAD`
 
 ### 4.3B `data/desk-vol-positioning.json`（v3.0 纯真钱交易台新增）
 - `meta`: `{ schema_version: "2.0", generated_at, as_of_date, sources, boundary }`
@@ -248,7 +259,7 @@
 - `cpi_breakdown`: 层级树结构（`period`, `released_at`, `source`, `notes`, `tree` 节点含 `id`, `label`, `en_label`, `series_id`, `nsa_series_id`, `weight_pct`, `mom`, `yoy`, `ann_3m`, `note`, `history`, `history_mom`, `history_3m_ann`, `children`），各节点三口径 5 年月度历史序列均由 BLS Public API 原始指数计算
 - `pce_breakdown`: 承接自 `data/pce.json` 与 BEA NIPA `T20804` 月度官方表（`period`, `released_at`, `source`, `supercore`, `savings_rate`, `items`, `notes`）；`supercore`（`IA001260`）与 `items`（`DGDSRG`/`DSERRG`/`DFXARG`/`DNRGRG`/`DHSGRG`/`DPCXRG`）均附带真实 `history`、`history_mom`、`history_3m_ann` 三口径历史序列
 - `ppi_breakdown`: 承接自 `data/ppi.json` 与 BLS 最新 PPI（`period`, `released_at`, `source`, `core_bls`, `core_wallstreet`, `items`, `notes`）；`core_bls`、`core_wallstreet` 与各分项均附带真实 `history`、`history_mom`、`history_3m_ann` 三口径 5 年历史序列
-- `series`: 精确包含 10 个键：`PPI_YOY`, `PPI_CORE_YOY`, `CPI_YOY`, `CPI_CORE_YOY`, `PCE_YOY`, `PCE_CORE_YOY`, `T5YIFR`, `MEDIAN_CPI`, `TRIMMED_PCE`, `WTI_CRUDE`
+- `series`: 精确包含 14 个键：`PPI_YOY`, `PPI_CORE_YOY`, `CPI_YOY`, `CPI_CORE_YOY`, `PCE_YOY`, `PCE_CORE_YOY`, `T5YIFR`, `T5YIE`, `EXPINF1YR`, `EXPINF2YR`, `INFL_EXP_SLOPE_2Y_5Y5Y`, `MEDIAN_CPI`, `TRIMMED_PCE`, `WTI_CRUDE`
 
 ### 4.5 `data/labor.json`
 - `meta`
@@ -277,8 +288,8 @@
 ### 4.8 `data/fed-speakers.json`（v2.1 新增）
 - `meta`: `{ schema_version: "2.1", generated_at, as_of_date, sources, window_months, boundary }`
 - `methodology`: 公开透明的政策文本关键词/短语打分与态度转变规则说明。
-- `summary`: `{ total_speeches, policy_speeches, officials_count, hawkish_officials, neutral_officials, dovish_officials, avg_stance_score, status }`
-- `officials`: 核心官员立场矩阵列表，每项包含 `id`, `name_zh`, `name_en`, `role_zh`, `role_en`, `voter_status`, `speech_count`, `policy_speech_count`, `latest_date`, `latest_title`, `latest_url`, `latest_quote`, `latest_score` (`-2.0..+2.0`), `latest_stance_code`, `latest_stance_label`, `stance_shift` (`more_hawkish|unchanged|more_dovish|initial`), `stance_shift_label`, `score_delta`, `trajectory`。
+- `summary`: `{ total_speeches, policy_speeches, officials_count, active_officials_count, hawkish_officials, neutral_officials, dovish_officials, avg_stance_score, weighted_stance_score, core_trio_score, status }`
+- `officials`: 核心官员立场矩阵列表，每项包含 `id`, `name_zh`, `name_en`, `role_zh`, `role_en`, `voter_status`, `policy_weight`, `is_active_member`, `is_core_trio`, `speech_count`, `policy_speech_count`, `latest_date`, `latest_title`, `latest_url`, `latest_quote`, `latest_score` (`-2.0..+2.0`), `latest_stance_code`, `latest_stance_label`, `stance_shift` (`more_hawkish|unchanged|more_dovish|initial`), `stance_shift_label`, `score_delta`, `trajectory`。
 - `speeches`: 近 18 个月真实历史讲话流（按日期降序），每项含 `id`, `date`, `official_id`, `speaker_zh`, `speaker_en`, `role_zh`, `title`, `location`, `source`, `url`（直达 `federalreserve.gov` / `newyorkfed.org` 原文）, `policy_relevant`, `stance_score`, `stance_code`, `stance_label`, `hawkish_hits`, `dovish_hits`, `quotes`（1–2 句官方原话摘录）, `stance_shift`, `stance_shift_label`, `score_delta`。
 
 ---

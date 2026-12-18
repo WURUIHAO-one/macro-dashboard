@@ -70,6 +70,7 @@ export const SOURCE_DISPLAY_NAMES = {
   CBOE_VIX: 'CBOE VIX 波动率指数',
   CBOE_VolSurface: 'CBOE 波动率期限曲面',
   Yahoo_CrossAsset_MOVE: 'Yahoo 跨资产与 MOVE',
+  Yahoo_ZQ_FedFundsFutures: 'CME 30天联邦基金期货 (ZQ*.CBT)',
   CFTC_COT_TFF: 'CFTC COT 机构期货持仓',
   ChicagoFed_NFCI: '芝加哥联储 NFCI 金融条件',
   ClevelandFed_MedianCPI: '克利夫兰联储中位数 CPI',
@@ -90,6 +91,8 @@ export const state = {
   netLiqMode: 'total', // 'total' | 'components' | 'overlay'
   netLiqHidden: new Set(),
   fundingMode: 'spread', // 'spread' | 'rates'
+  reservesMode: 'balance', // 'balance' | 'bank_assets' | 'gdp'
+  divExpanded: false,
   auctionTab: 'both', // 'both' | 'upcoming' | 'recent'
   ratesMode: 'levels', // 'levels' | 'spreads'
   showSp500Overlay: true,
@@ -351,8 +354,9 @@ export function inferDecimals(s) {
     if (s.id === 'IWM_SPY_RATIO' || s.id === 'RSP_SPY_RATIO') return 4;
     return 3;
   }
-  if (s.id === 'SOFR_IORB_SPREAD') return 1;
+  if (s.id === 'SOFR_IORB_SPREAD' || s.id === 'CP_TBILL_SPREAD') return 1;
   if (s.id === 'DGS2_EFFR_SPREAD') return 0;
+  if (s.id === 'RESERVES_BANK_ASSETS_RATIO' || s.id === 'RESERVES_GDP_RATIO') return 1;
   if (s.id === 'CPI_YOY' || s.id === 'CPI_CORE_YOY' || s.id === 'PCE_YOY' || s.id === 'PCE_CORE_YOY' || s.id === 'PPI_YOY' || s.id === 'UNRATE') return 1;
   return 2;
 }

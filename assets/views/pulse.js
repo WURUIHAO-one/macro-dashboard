@@ -26,6 +26,7 @@ export function renderPulseView(root) {
 
   // Build 4 Trader Thermometers (prefer overview.thermometers, gracefully enrich/fallback)
   const thermometers = buildThermometers(ov, mkt, tgaDaily);
+  const divergences = Array.isArray(ov.divergences) ? ov.divergences : [];
   const regime = normalizeRegime(ov.regime);
   const chain = normalizeTransmissionChain(ov.transmission_chain);
   const catalysts = getUpcomingTier1Events().slice(0, 4);
@@ -34,7 +35,7 @@ export function renderPulseView(root) {
     '<div class="view-header">' +
     '<div>' +
     '<h2 class="view-title">宏观主线总览</h2>' +
-    '<p class="view-lead">15 秒速览增长 × 通胀象限、美联储政策锚、美元净流动性（含财政 TGA 抽放水）与风险定价水位。</p>' +
+    '<p class="view-lead">15 秒速览增长 × 通胀象限、跨维度背离雷达、美联储政策锚、美元净流动性（含财政 TGA 抽放水）与风险定价水位。</p>' +
     '</div>' +
     '</div>' +
 
@@ -49,15 +50,20 @@ export function renderPulseView(root) {
     '</div>' +
     '</section>' +
 
+    // Section: Cross-Dimensional Divergence Radar (v4.0)
+    '<section class="editorial-section" id="sec-divergence-radar">' +
+    renderDivergenceRadarHTML(divergences) +
+    '</section>' +
+
     // Section: Growth x Inflation 4-Quadrant Trajectory
     '<section class="editorial-section">' +
     '<div class="section-bar">' +
     '<h3 class="section-title">增长 × 通胀四象限迁移轨迹</h3>' +
-    '<span class="section-meta">客观规则坐标 · 近 6 期路径</span>' +
+    '<span class="section-meta">绝对水平底线规则 · 独立动量二阶导 · 近 6 期路径</span>' +
     '</div>' +
     '<div class="split-asymmetric">' +
     '<div class="data-sheet">' +
-    readingGuideHTML('横轴反映增长动量（扩张 vs 放缓），纵轴反映通胀压力（偏热 vs 回落）；箭头指向最新一期所处象限，用于识别宏观主线拐点而非主观预测。') +
+    readingGuideHTML('横轴以萨姆规则、失业率/续请同比、实际 GDP/GDPNow 与实际零售绝对增速守住扩张/收缩底线；纵轴结合核心通胀相对 2.0% 绝对偏离与 3M 年化二阶导，避免滚动 Z-score 洗白高位风险。') +
     '<div class="chart-host is-quadrant" id="chart-pulse-quadrant"></div>' +
     '</div>' +
     renderRegimeBriefHTML(regime) +
@@ -90,6 +96,139 @@ export function renderPulseView(root) {
   if (qEl) {
     C.renderQuadrantChart(qEl, { trajectory: regime.trajectory });
   }
+
+  const divSec = document.getElementById('sec-divergence-radar');
+  if (divSec) {
+    divSec.addEventListener('click', (e) => {
+      const toggleBtn = e.target.closest('#btn-toggle-div-details');
+      if (!toggleBtn) return;
+      state.divExpanded = !state.divExpanded;
+      divSec.innerHTML = renderDivergenceRadarHTML(divergences);
+    });
+  }
+}
+
+function divStatusTone(st) {
+  if (st === 'divergence') return 'hot';
+  if (st === 'mild_split') return 'warn';
+  if (st === 'aligned') return 'cool';
+  return 'neutral';
+}
+
+function renderDivergenceCardHTML(d) {
+  const tone = divStatusTone(d.status);
+  const route = escapeHtml(d.target_route || '#markets');
+  const left = d.left_leg || {};
+  const right = d.right_leg || {};
+  return (
+    '<a href="' + route + '" class="div-card is-' + escapeHtml(d.status || 'na') + '" data-div-id="' + escapeHtml(d.id || '') + '">' +
+    '<div class="div-card-head">' +
+    '<h4 class="div-card-title">' + escapeHtml(d.title || '') + '</h4>' +
+    '<span class="status-stamp is-' + tone + '">' + escapeHtml(d.status_label || '同向共振') + '</span>' +
+    '</div>' +
+    '<div class="div-legs">' +
+    '<div class="div-leg">' +
+    '<span class="div-leg-label">' + escapeHtml(left.label || '') + '</span>' +
+    '<span class="div-leg-val tabular tone-' + escapeHtml(normalizeTone(left.tone)) + '">' + escapeHtml(left.value || 'N/A') + '</span>' +
+    '</div>' +
+    '<span class="div-vs" aria-hidden="true">vs</span>' +
+    '<div class="div-leg">' +
+    '<span class="div-leg-label">' + escapeHtml(right.label || '') + '</span>' +
+    '<span class="div-leg-val tabular tone-' + escapeHtml(normalizeTone(right.tone)) + '">' + escapeHtml(right.value || 'N/A') + '</span>' +
+    '</div>' +
+    '</div>' +
+    '<p class="div-note">' + escapeHtml(d.objective_note || '') + '</p>' +
+    '<div class="div-card-foot">' +
+    (d.trigger_rule ? '<span class="div-rule">阈值：' + escapeHtml(d.trigger_rule) + '</span>' : '<span></span>') +
+    '<span class="col-link">查看支柱 ' + ICONS.arrowRight + '</span>' +
+    '</div>' +
+    '</a>'
+  );
+}
+
+function renderDivergenceCompactRowHTML(d) {
+  const tone = divStatusTone(d.status);
+  const route = escapeHtml(d.target_route || '#markets');
+  const left = d.left_leg || {};
+  const right = d.right_leg || {};
+  return (
+    '<a href="' + route + '" class="div-ref-row is-' + escapeHtml(d.status || 'na') + '" data-div-id="' + escapeHtml(d.id || '') + '">' +
+    '<div class="div-ref-title">' +
+    '<span class="status-stamp is-' + tone + '">' + escapeHtml(d.status_label || '同向共振') + '</span>' +
+    '<span class="div-ref-name">' + escapeHtml(d.title || '') + '</span>' +
+    '</div>' +
+    '<div class="div-ref-legs tabular">' +
+    '<span class="div-ref-leg"><span class="div-ref-k">' + escapeHtml(left.label || '') + '</span> <strong>' + escapeHtml(left.value || 'N/A') + '</strong></span>' +
+    '<span class="div-ref-sep">vs</span>' +
+    '<span class="div-ref-leg"><span class="div-ref-k">' + escapeHtml(right.label || '') + '</span> <strong>' + escapeHtml(right.value || 'N/A') + '</strong></span>' +
+    '</div>' +
+    '<span class="div-ref-jump">' + ICONS.arrowRight + '</span>' +
+    '</a>'
+  );
+}
+
+function renderDivergenceRadarHTML(divergences) {
+  if (!Array.isArray(divergences) || divergences.length === 0) {
+    return (
+      '<div class="section-bar">' +
+      '<h3 class="section-title">跨维度背离雷达（Divergence Radar）</h3>' +
+      '<span class="section-meta">待同步 5 组跨资产信号监控</span>' +
+      '</div>' +
+      '<div class="div-quiet-banner">' +
+      '<span class="status-stamp is-neutral">待数据就绪</span>' +
+      '<span class="div-quiet-text">运行 v4.0 数据管道后自动监测 5 组核心宏观信号背离。</span>' +
+      '</div>'
+    );
+  }
+
+  const triggered = divergences.filter((d) => d.status === 'divergence');
+  const others = divergences.filter((d) => d.status !== 'divergence');
+  const mildCnt = divergences.filter((d) => d.status === 'mild_split').length;
+  const alignedCnt = divergences.filter((d) => d.status === 'aligned').length;
+
+  const metaCounts = `${triggered.length} 显著背离 · ${mildCnt} 轻度分化 · ${alignedCnt} 同向共振`;
+
+  if (triggered.length === 0) {
+    return (
+      '<div class="section-bar">' +
+      '<h3 class="section-title">跨维度背离雷达（Divergence Radar）</h3>' +
+      '<div class="section-controls">' +
+      '<span class="section-meta tabular">双边极端 + ≥5 交易日防噪音阈值 · ' + escapeHtml(metaCounts) + '</span>' +
+      '<button type="button" class="btn-outline btn-xs" id="btn-toggle-div-details">' +
+      (state.divExpanded ? '收起双边细目' : '展开详细口径') +
+      '</button>' +
+      '</div>' +
+      '</div>' +
+      '<div class="div-radar-shell is-quiet">' +
+      '<div class="div-quiet-banner">' +
+      '<span class="status-stamp is-cool">无显著背离</span>' +
+      '<div class="div-quiet-copy">' +
+      '<strong class="div-quiet-headline">当前无显著跨维度背离 · 5 组核心宏观信号未出现极端打架</strong>' +
+      '<span class="div-quiet-sub">严格要求双边同时落入极端分位/硬阈值且持续 ≥5 个交易日才触发红灯；下方保留 5 组实时双边只读参考，点击直达对应支柱页。</span>' +
+      '</div>' +
+      '</div>' +
+      (state.divExpanded
+        ? '<div class="div-cards-grid">' + divergences.map(renderDivergenceCardHTML).join('') + '</div>'
+        : '<div class="div-ref-list">' + divergences.map(renderDivergenceCompactRowHTML).join('') + '</div>') +
+      '</div>'
+    );
+  }
+
+  return (
+    '<div class="section-bar">' +
+    '<h3 class="section-title">跨维度背离雷达（Divergence Radar）</h3>' +
+    '<span class="section-meta tabular">双边极端 + ≥5 交易日严格触发 · ' + escapeHtml(metaCounts) + '</span>' +
+    '</div>' +
+    '<div class="div-radar-shell is-triggered">' +
+    '<div class="div-cards-grid">' +
+    triggered.map(renderDivergenceCardHTML).join('') +
+    '</div>' +
+    (others.length > 0
+      ? '<div class="div-ref-header">其余常态 / 轻度分化参考（点击跳转对应支柱）</div>' +
+        '<div class="div-ref-list">' + others.map(renderDivergenceCompactRowHTML).join('') + '</div>'
+      : '') +
+    '</div>'
+  );
 }
 
 function buildThermometers(ov, mkt, tgaDaily) {
@@ -301,7 +440,11 @@ function normalizeRegime(reg) {
     label: reg.quadrant_label || reg.current_quadrant || reg.label || reg.name || (last && last.quadrant) || '待定',
     growthScore: isNum(reg.growth_score) ? toNum(reg.growth_score) : (isNum(reg.x) ? toNum(reg.x) : (last ? last.x : null)),
     inflationScore: isNum(reg.inflation_score) ? toNum(reg.inflation_score) : (isNum(reg.y) ? toNum(reg.y) : (last ? last.y : null)),
-    basisNote: reg.basis_note || reg.methodology || reg.summary || '基于官方实体增长动量与核心通胀相对 2% 目标偏离度合成。',
+    infMomDelta: isNum(reg.inflation_momentum_delta) ? toNum(reg.inflation_momentum_delta) : null,
+    infMomLabel: reg.inflation_momentum_label || '',
+    grMomDelta: isNum(reg.growth_momentum_delta) ? toNum(reg.growth_momentum_delta) : null,
+    grMomLabel: reg.growth_momentum_label || '',
+    basisNote: reg.basis_note || reg.methodology || reg.summary || '基于官方实体增长绝对底线与核心通胀相对 2% 目标偏离度合成。',
     trajectory
   };
 }
@@ -316,22 +459,51 @@ function renderRegimeBriefHTML(regime) {
     '</div>'
   ).join('');
 
+  const infMomTone = regime.infMomDelta === null
+    ? 'neutral'
+    : (regime.infMomDelta >= 0.25 ? 'hot' : regime.infMomDelta <= -0.25 ? 'cool' : 'warn');
+  const grMomTone = regime.grMomDelta === null
+    ? 'neutral'
+    : (regime.grMomDelta >= 0.5 ? 'cool' : regime.grMomDelta <= -0.3 ? 'warn' : 'anchor');
+
+  const momentumBadgesHtml = (regime.infMomLabel || regime.grMomLabel)
+    ? '<div class="regime-momentum-strip">' +
+      (regime.infMomLabel
+        ? '<div class="regime-mom-pill is-' + infMomTone + '">' +
+          '<span class="regime-mom-k">通胀二阶导 (3M年化−YoY)</span>' +
+          '<span class="regime-mom-v tabular">' +
+          (regime.infMomDelta !== null ? escapeHtml(formatSignedDelta(regime.infMomDelta, 'pp', 2)) + ' · ' : '') +
+          escapeHtml(regime.infMomLabel) +
+          '</span></div>'
+        : '') +
+      (regime.grMomLabel
+        ? '<div class="regime-mom-pill is-' + grMomTone + '">' +
+          '<span class="regime-mom-k">增长边际动量</span>' +
+          '<span class="regime-mom-v tabular">' +
+          (regime.grMomDelta !== null ? escapeHtml(formatSignedDelta(regime.grMomDelta, 'pp', 2)) + ' · ' : '') +
+          escapeHtml(regime.grMomLabel) +
+          '</span></div>'
+        : '') +
+      '</div>'
+    : '';
+
   return (
     '<div class="regime-brief">' +
     '<div class="regime-headline">' +
     '<h4 class="regime-name">' + escapeHtml(regime.label) + '</h4>' +
-    '<span class="status-stamp is-anchor">客观象限归类</span>' +
+    '<span class="status-stamp is-anchor">绝对底线象限</span>' +
     '</div>' +
     '<div class="regime-coords">' +
     '<div class="regime-axis-item">' +
-    '<span class="kpi-ribbon-label">增长动量轴 (X)</span>' +
+    '<span class="kpi-ribbon-label">增长绝对底线轴 (X)</span>' +
     '<span class="metric-value-md tabular">' + (isNum(regime.growthScore) ? formatSignedDelta(regime.growthScore, '', scoreDec) : 'N/A') + '</span>' +
     '</div>' +
     '<div class="regime-axis-item">' +
-    '<span class="kpi-ribbon-label">通胀压力轴 (Y)</span>' +
+    '<span class="kpi-ribbon-label">通胀综合压力轴 (Y)</span>' +
     '<span class="metric-value-md tabular">' + (isNum(regime.inflationScore) ? formatSignedDelta(regime.inflationScore, '', scoreDec) : 'N/A') + '</span>' +
     '</div>' +
     '</div>' +
+    momentumBadgesHtml +
     '<p class="regime-basis"><strong>口径说明：</strong>' + escapeHtml(regime.basisNote) + '</p>' +
     (trailRows
       ? '<div><div class="kpi-ribbon-label" style="margin-bottom:6px">近 6 期迁移记录</div><div class="regime-trail-list">' + trailRows + '</div></div>'

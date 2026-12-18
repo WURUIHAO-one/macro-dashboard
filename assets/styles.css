@@ -2013,13 +2013,17 @@ button, select, input {
   text-decoration: underline;
 }
 
-/* Financial Conditions 4-Panel Grid */
+/* Financial Conditions 4/5-Panel Grid */
 .conditions-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   border: 1px solid var(--rule);
   border-radius: var(--radius-sm);
   background: var(--surface);
+}
+
+.conditions-grid.is-5col {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 
 .condition-cell {
@@ -3261,14 +3265,486 @@ svg *,
 }
 
 /* ==========================================================================
+   v4.0 Decision Engine — Divergence Radar, Regime Momentum, FOMC ZQ Path & Weights
+   ========================================================================== */
+
+.div-radar-shell {
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.div-radar-shell.is-triggered {
+  border-top: 2px solid var(--vermilion);
+}
+
+.div-radar-shell.is-quiet {
+  border-top: 2px solid var(--pine);
+}
+
+.div-quiet-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 13px 16px;
+  background: var(--paper);
+  border-bottom: 1px solid var(--rule);
+}
+
+.div-quiet-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.div-quiet-headline {
+  font-family: var(--font-serif);
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.35;
+}
+
+.div-quiet-sub {
+  font-size: 12px;
+  color: var(--ink-muted);
+  line-height: 1.45;
+}
+
+.div-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  background: var(--surface);
+}
+
+.div-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 14px 16px;
+  border-right: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+  text-decoration: none;
+  color: inherit;
+  min-width: 0;
+  transition: background var(--transition);
+}
+
+.div-card:hover {
+  background: var(--paper);
+}
+
+.div-card.is-divergence {
+  background: rgba(184, 59, 40, 0.03);
+}
+
+.div-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.div-card-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.div-legs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--paper);
+  border: 1px solid var(--rule-soft);
+  border-radius: var(--radius-sm);
+}
+
+.div-leg {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.div-leg-label {
+  font-size: 11px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.div-leg-val {
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  word-break: break-word;
+}
+
+.div-vs {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  text-transform: uppercase;
+  padding: 1px 5px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.div-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+
+.div-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 6px;
+  border-top: 1px solid var(--rule-soft);
+  font-size: 11px;
+}
+
+.div-rule {
+  color: var(--ink-muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.div-ref-header {
+  padding: 8px 16px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  background: var(--paper-band);
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+}
+
+.div-ref-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.div-ref-row {
+  display: grid;
+  grid-template-columns: 274px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 9px 16px;
+  border-bottom: 1px solid var(--rule-soft);
+  text-decoration: none;
+  color: var(--ink);
+  font-size: 12.5px;
+  transition: background var(--transition);
+}
+
+.div-ref-row:last-child {
+  border-bottom: 0;
+}
+
+.div-ref-row:hover {
+  background: var(--paper);
+}
+
+.div-ref-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.div-ref-name {
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.div-ref-legs {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.div-ref-leg {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+}
+
+.div-ref-k {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.div-ref-sep {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+
+.div-ref-jump {
+  color: var(--navy);
+  display: inline-flex;
+  align-items: center;
+}
+
+/* Regime Independent Momentum Badges */
+.regime-momentum-strip {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.regime-mom-pill {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  min-width: 0;
+}
+
+.regime-mom-pill.is-hot {
+  background: var(--vermilion-wash);
+  border-color: var(--vermilion-line);
+}
+
+.regime-mom-pill.is-warn {
+  background: var(--ochre-wash);
+  border-color: var(--ochre-line);
+}
+
+.regime-mom-pill.is-cool {
+  background: var(--pine-wash);
+  border-color: var(--pine-line);
+}
+
+.regime-mom-pill.is-anchor {
+  background: var(--navy-wash);
+  border-color: var(--navy-line);
+}
+
+.regime-mom-k {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+
+.regime-mom-v {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.regime-mom-pill.is-hot .regime-mom-v { color: var(--vermilion); }
+.regime-mom-pill.is-warn .regime-mom-v { color: var(--ochre); }
+.regime-mom-pill.is-cool .regime-mom-v { color: var(--pine); }
+.regime-mom-pill.is-anchor .regime-mom-v { color: var(--navy); }
+
+/* FOMC Dot Plot Overlay Header & Clean Month Futures Strip */
+.dotplot-col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dotplot-col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dotplot-legend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.dotplot-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.dp-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 2px;
+}
+
+.dp-swatch.is-sep {
+  background: var(--navy);
+}
+
+.dp-swatch.is-mkt {
+  border-top: 2px dashed var(--ochre);
+  height: 0;
+}
+
+.mip-strip {
+  grid-column: 1 / -1;
+  padding-top: 12px;
+  border-top: 1px solid var(--rule);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mip-strip-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mip-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  overflow: hidden;
+}
+
+.mip-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 12px;
+  border-right: 1px solid var(--rule);
+  min-width: 0;
+}
+
+.mip-cell:last-child {
+  border-right: 0;
+}
+
+.mip-cell-head {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.mip-cell-val {
+  font-family: var(--font-serif);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.2;
+}
+
+.mip-cell-val em {
+  font-style: normal;
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.mip-cell-sub {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Speakers Policy Weight Pill */
+.speaker-weight-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.speaker-weight-pill.is-chair {
+  background: var(--navy-wash);
+  border-color: var(--navy-line);
+  color: var(--navy);
+}
+
+.speaker-weight-pill.is-trio {
+  background: var(--ochre-wash);
+  border-color: var(--ochre-line);
+  color: var(--ochre);
+}
+
+.speaker-weight-pill.is-former {
+  background: var(--slate-wash);
+  border-color: var(--rule);
+  color: var(--ink-muted);
+  font-weight: 500;
+}
+
+.speaker-card.is-former {
+  background: rgba(243, 237, 226, 0.32);
+}
+
+/* ==========================================================================
    Responsive Breakpoints (1440px → 1024px → 768px → 390px)
    ========================================================================== */
 
 @media (max-width: 1140px) {
   .broadsheet-4col,
   .conditions-grid,
+  .conditions-grid.is-5col,
   .transmission-chain {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .mip-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .mip-cell:nth-child(2n) {
+    border-right: 0;
+  }
+
+  .mip-cell:nth-child(-n+2) {
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .div-ref-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .div-ref-legs {
+    grid-column: 1 / -1;
   }
 
   .broadsheet-col:nth-child(2n),
@@ -3422,9 +3898,52 @@ svg *,
 
   .broadsheet-4col,
   .conditions-grid,
+  .conditions-grid.is-5col,
   .transmission-chain,
   .skel-grid {
     grid-template-columns: 1fr;
+  }
+
+  .regime-momentum-strip,
+  .mip-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .mip-cell {
+    border-right: 0;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .mip-cell:last-child {
+    border-bottom: 0;
+  }
+
+  .div-quiet-banner {
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 13px;
+  }
+
+  .div-ref-row {
+    padding: 9px 12px;
+  }
+
+  .div-cards-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .div-card {
+    border-right: 0;
+    padding: 12px 13px;
+  }
+
+  .div-legs {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+
+  .div-vs {
+    justify-self: start;
   }
 
   .broadsheet-col,
