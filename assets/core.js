@@ -349,15 +349,16 @@ export function inferDecimals(s) {
   const u = String(s.unit || '');
   if (u === 'M USD' || u === '$M') return undefined;
   if (u === 'K' || u === '千人' || u === '$B' || u === 'B') return 0;
+  if (s.id === 'SRF_USAGE' || s.id === 'WLCFLPCL') return 3;
   if (u === 'B USD') return 1;
   if (u === 'index' || s.id === 'SP500' || s.id === 'ICSA' || s.id === 'CCSA' || s.id === 'NFP_PAYROLLS') return 0;
   if (u === '$T' || u === 'T' || u === 'T USD') return 2;
-  if (u === 'USD/bbl' || u === 'JPY') return 2;
+  if (u === 'USD/bbl' || u === 'JPY' || u === 'USD') return 2;
   if (u === 'ratio') {
-    if (s.id === 'IWM_SPY_RATIO' || s.id === 'RSP_SPY_RATIO') return 4;
+    if (s.id === 'IWM_SPY_RATIO' || s.id === 'RSP_SPY_RATIO' || s.id === 'SMH_SPY_RATIO') return 4;
     return 3;
   }
-  if (s.id === 'SOFR_IORB_SPREAD' || s.id === 'CP_TBILL_SPREAD') return 1;
+  if (s.id === 'SOFR_IORB_SPREAD' || s.id === 'SOFR_99_MEDIAN_SPREAD' || s.id === 'CP_TBILL_SPREAD') return 1;
   if (s.id === 'DGS2_EFFR_SPREAD') return 0;
   if (s.id === 'RESERVES_BANK_ASSETS_RATIO' || s.id === 'RESERVES_GDP_RATIO') return 1;
   if (s.id === 'CPI_YOY' || s.id === 'CPI_CORE_YOY' || s.id === 'PCE_YOY' || s.id === 'PCE_CORE_YOY' || s.id === 'PPI_YOY' || s.id === 'UNRATE') return 1;
@@ -368,8 +369,8 @@ export function formatSeriesDelta(s) {
   if (!isSeriesAvailable(s) || !isNum(s.latest.delta)) return '';
   const dUnit = s.latest.delta_unit || (s.unit === '%' ? 'pp' : s.unit || '');
   const dec = (dUnit === 'bps' || dUnit === 'bp')
-    ? (s.id === 'SOFR_IORB_SPREAD' ? 1 : 0)
-    : (dUnit === 'M USD' || dUnit === 'B USD' ? undefined : inferDecimals(s));
+    ? (s.id === 'SOFR_IORB_SPREAD' || s.id === 'SOFR_99_MEDIAN_SPREAD' ? 1 : 0)
+    : (s.id === 'SRF_USAGE' || s.id === 'WLCFLPCL' ? 3 : (dUnit === 'M USD' || dUnit === 'B USD' ? undefined : inferDecimals(s)));
   return formatSignedDelta(s.latest.delta, dUnit, dec);
 }
 

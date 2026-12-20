@@ -41,6 +41,11 @@ export function renderMarketsView(root) {
   const tgaSer = getSeries('markets', 'WTREGEN');
   const rrp = getSeries('markets', 'RRPONTSYD');
   const sofr = getSeries('markets', 'SOFR');
+  const sofrP75 = getSeries('markets', 'SOFR_P75');
+  const sofrP99 = getSeries('markets', 'SOFR_P99');
+  const sofr99Spread = getSeries('markets', 'SOFR_99_MEDIAN_SPREAD');
+  const srfUsage = getSeries('markets', 'SRF_USAGE');
+  const discountWin = getSeries('markets', 'WLCFLPCL');
   const effr = getSeries('markets', 'EFFR');
   const sofrIorb = getSeries('markets', 'SOFR_IORB_SPREAD');
   const wresbal = getSeries('markets', 'WRESBAL');
@@ -96,6 +101,12 @@ export function renderMarketsView(root) {
 
   // SOFR-IORB badge & WRESBAL badge
   const siVal = isSeriesAvailable(sofrIorb) ? toNum(sofrIorb.latest.value) : null;
+  const s99Val = isSeriesAvailable(sofr99Spread) ? toNum(sofr99Spread.latest.value) : null;
+  const srfVal = isSeriesAvailable(srfUsage) ? toNum(srfUsage.latest.value) : null;
+  const dwVal = isSeriesAvailable(discountWin) ? toNum(discountWin.latest.value) : null;
+  const sofrPctNote = (isSeriesAvailable(sofrP75) && isSeriesAvailable(sofrP99))
+    ? 'P75 ' + formatValue(sofrP75.latest.value, '%', 2) + ' · P99 ' + formatValue(sofrP99.latest.value, '%', 2)
+    : 'NY Fed SOFR 分位';
   const siBadge = siVal === null
     ? '<span class="status-stamp">待同步 SOFR−IORB</span>'
     : siVal > 0
@@ -250,6 +261,26 @@ export function renderMarketsView(root) {
     kpiRibbonItem('EFFR 联邦基金', renderSeriesValue(effr), formatSeriesDelta(effr), 'neutral') +
     kpiRibbonItem('SOFR − IORB', isSeriesAvailable(sofrIorb) ? escapeHtml(formatSignedDelta(sofrIorb.latest.value, 'bp', 1)) : 'N/A', formatSeriesDelta(sofrIorb), siVal !== null && siVal > 0 ? 'hot' : 'cool') +
     kpiRibbonItem('准备金利率 IORB', isNum(tools.iorb_pct) ? escapeHtml(formatValue(tools.iorb_pct, '%', 2)) : 'N/A', '官方利率走廊锚', 'anchor') +
+    '</div>' +
+    '<div class="kpi-ribbon" style="margin-top:8px">' +
+    kpiRibbonItem(
+      'SOFR 99th−中位',
+      isSeriesAvailable(sofr99Spread) ? escapeHtml(formatValue(sofr99Spread.latest.value, 'bp', 1)) : 'N/A',
+      sofrPctNote,
+      s99Val !== null ? (s99Val >= 20 ? 'hot' : s99Val >= 10 ? 'warn' : 'cool') : 'neutral'
+    ) +
+    kpiRibbonItem(
+      'SRF 常备回购',
+      renderSeriesValue(srfUsage, { decimals: 3 }),
+      isSeriesAvailable(srfUsage) ? 'NY Fed 隔夜注水 · ' + escapeHtml((srfUsage.latest.date || '').slice(5)) : '待同步 SRF',
+      srfVal !== null ? (srfVal >= 10 ? 'hot' : srfVal >= 1 ? 'warn' : 'cool') : 'neutral'
+    ) +
+    kpiRibbonItem(
+      '贴现窗口一级信贷',
+      renderSeriesValue(discountWin, { decimals: 3 }),
+      isSeriesAvailable(discountWin) ? 'WLCFLPCL 周三 · ' + escapeHtml((discountWin.latest.date || '').slice(5)) : '待同步 WLCFLPCL',
+      dwVal !== null ? (dwVal >= 25 ? 'hot' : dwVal >= 10 ? 'warn' : 'anchor') : 'neutral'
+    ) +
     '</div>' +
     '<div class="chart-host" id="chart-funding-spread"></div>' +
     '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">' +
@@ -611,6 +642,17 @@ function renderAuctionsTableHTML(auctions) {
     const acc = isNum(a.accepted_b_usd) ? formatValue(a.accepted_b_usd, '$B', 1) : null;
     const sizeStr = (acc && acc !== offer) ? `${offer} / ${acc}` : offer;
     const hy = isNum(a.high_yield) ? formatValue(a.high_yield, '%', 3) : 'N/A';
+    const dealerPct = isNum(a.primary_dealer_pct) ? toNum(a.primary_dealer_pct) : null;
+    const indPct = isNum(a.indirect_bidder_pct) ? toNum(a.indirect_bidder_pct) : null;
+    const dirPct = isNum(a.direct_bidder_pct) ? toNum(a.direct_bidder_pct) : null;
+    const tailVal = isNum(a.tail_bps) ? toNum(a.tail_bps) : null;
+    const hmBps = isNum(a.high_minus_median_bps) ? toNum(a.high_minus_median_bps) : null;
+    const tailTitle = a.tail_note
+      ? String(a.tail_note) + (hmBps !== null ? ` (参考：High−Median=${formatSignedDelta(hmBps, 'bp', 1)}，非WI尾差)` : '')
+      : '';
+    const tailHtml = tailVal !== null
+      ? '<span class="heat-cell ' + (tailVal > 1.5 ? 'is-hot' : tailVal < -0.5 ? 'is-cool' : 'is-neutral') + '">' + escapeHtml(formatSignedDelta(tailVal, 'bp', 1)) + '</span>'
+      : '<span class="metric-label-sub" title="' + escapeHtml(tailTitle) + '">N/A</span>';
     return (
       '<tr>' +
       '<td class="tabular"><strong>' + escapeHtml(aucDate) + '</strong><span class="cal-sub-time">结算 ' + escapeHtml(issDate) + '</span></td>' +
@@ -618,6 +660,10 @@ function renderAuctionsTableHTML(auctions) {
       '<td class="is-num tabular">' + escapeHtml(sizeStr) + '</td>' +
       '<td class="is-num tabular"><span class="heat-cell ' + btcTone + '">' + (btc !== null ? btc.toFixed(2) + 'x' : 'N/A') + '</span></td>' +
       '<td class="is-num tabular"><strong>' + escapeHtml(hy) + '</strong></td>' +
+      '<td class="is-num tabular">' + (dealerPct !== null ? dealerPct.toFixed(1) + '%' : 'N/A') + '</td>' +
+      '<td class="is-num tabular">' + (indPct !== null ? indPct.toFixed(1) + '%' : 'N/A') + '</td>' +
+      '<td class="is-num tabular">' + (dirPct !== null ? dirPct.toFixed(1) + '%' : 'N/A') + '</td>' +
+      '<td class="is-num tabular">' + tailHtml + '</td>' +
       '</tr>'
     );
   }).join('');
@@ -631,6 +677,10 @@ function renderAuctionsTableHTML(auctions) {
     '<th class="is-num">发行 / 获配</th>' +
     '<th class="is-num">投标倍数</th>' +
     '<th class="is-num">中标利率</th>' +
+    '<th class="is-num" title="Primary Dealer 占竞争性获配比">Dealer%</th>' +
+    '<th class="is-num" title="Indirect Bidder（海外/央行等）占竞争性获配比">Indirect%</th>' +
+    '<th class="is-num" title="Direct Bidder 占竞争性获配比">Direct%</th>' +
+    '<th class="is-num" title="High Yield - WI（官方源无盘中 OTC WI 报价时严格显示 N/A）">Tail</th>' +
     '</tr></thead>' +
     '<tbody>' + rows + '</tbody>' +
     '</table>' +

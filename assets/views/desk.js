@@ -87,6 +87,9 @@ export function renderDeskView(root) {
   const move = getSeries('desk', 'MOVE');
   const iwmSpy = getSeries('desk', 'IWM_SPY_RATIO');
   const rspSpy = getSeries('desk', 'RSP_SPY_RATIO');
+  const smhSpot = getSeries('desk', 'SMH');
+  const smhSpy = getSeries('desk', 'SMH_SPY_RATIO');
+  const smhRv20 = getSeries('desk', 'SMH_RV_20D');
   const cuAu = getSeries('desk', 'COPPER_GOLD_RATIO');
   const dexjpus = getSeries('desk', 'DEXJPUS');
   const igOas = getSeries('desk', 'BAMLC0A0CM');
@@ -371,6 +374,21 @@ export function renderDeskView(root) {
     '</div>' +
     '<div class="chart-host" id="chart-desk-credit-fx"></div>' +
     '</div>' +
+    '</div>' +
+    // Compact SMH Semiconductor Spot Lens row (SMH/SPY relative strength & SMH 20D RV)
+    '<div class="split-equal" style="margin-top:16px">' +
+    renderCrossAssetRatioSheet(
+      '半导体 / 大盘相对强弱比（SMH / SPY）',
+      'chart-desk-smh-spy',
+      smhSpy,
+      'VanEck 半导体 ETF（SMH 现货收盘 ' + (isSeriesAvailable(smhSpot) ? formatValue(smhSpot.latest.value, 'USD', 2) : 'N/A') + '）相对标普 500（SPY）按共同交易日对齐的相对强弱比，监测 AI 与半导体资本开支周期的超额动量。'
+    ) +
+    renderCrossAssetRatioSheet(
+      'SMH 20日年化实现波动率（20D RV）',
+      'chart-desk-smh-rv20',
+      smhRv20,
+      '基于 SMH 近 20 个交易日对数收益率样本标准差年化（√252 × 100%，与上方 SPY 波动率锥 20D RV 口径完全一致），监测半导体核心高贝塔资产的真实波动水位。'
+    ) +
     '</div>' +
     '</section>';
 
@@ -955,6 +973,54 @@ function drawDeskCharts(desk) {
       }],
       emptyTitle: 'RSP / SPY 暂不可用',
       emptySub: getUnavailableHint(rspSpy)
+    });
+  }
+
+  const smhSpy = getSeries('desk', 'SMH_SPY_RATIO');
+  const smhSpyHost = document.getElementById('chart-desk-smh-spy');
+  if (smhSpyHost) {
+    C.renderLineChart(smhSpyHost, {
+      windowKey: state.timeWindow,
+      height: 215,
+      leftUnit: 'ratio',
+      leftDecimals: 3,
+      series: [{
+        key: 'SMH_SPY_RATIO',
+        name: 'SMH / SPY 相对强弱比',
+        data: smhSpy ? smhSpy.history : [],
+        color: C.COLORS.navy,
+        area: true,
+        unit: 'ratio',
+        decimals: 4
+      }],
+      emptyTitle: 'SMH / SPY 暂不可用',
+      emptySub: getUnavailableHint(smhSpy)
+    });
+  }
+
+  const smhRv20 = getSeries('desk', 'SMH_RV_20D');
+  const smhRvHost = document.getElementById('chart-desk-smh-rv20');
+  if (smhRvHost) {
+    C.renderLineChart(smhRvHost, {
+      windowKey: state.timeWindow,
+      height: 215,
+      leftUnit: '%',
+      leftDecimals: 0,
+      thresholds: [
+        { value: 30, label: '30% 波动偏高', tone: 'warn', align: 'left' },
+        { value: 45, label: '45% 高波动警戒', tone: 'hot' }
+      ],
+      series: [{
+        key: 'SMH_RV_20D',
+        name: 'SMH 20D 实现波动率',
+        data: smhRv20 ? smhRv20.history : [],
+        color: C.COLORS.vermilion,
+        area: true,
+        unit: '%',
+        decimals: 2
+      }],
+      emptyTitle: 'SMH 20D RV 暂不可用',
+      emptySub: getUnavailableHint(smhRv20)
     });
   }
 

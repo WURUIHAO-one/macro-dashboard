@@ -19,7 +19,7 @@ from typing import Any
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(ROOT_DIR, "data")
 
-DEFAULT_STRICT_MIN_OK = 55
+DEFAULT_STRICT_MIN_OK = 62
 DEFAULT_STRICT_MIN_OK_RATIO = 0.85
 DEFAULT_STRICT_MAX_TOTAL_BYTES = int(3.0 * 1024 * 1024)  # 3.0 MiB ceiling
 ALLOWED_FRESHNESS = {"live", "cached", "fallback", "stale"}
@@ -127,6 +127,11 @@ PILLAR_SERIES_KEYS = {
         "DTWEXBGS",
         "SP500",
         "SOFR",
+        "SOFR_P75",
+        "SOFR_P99",
+        "SOFR_99_MEDIAN_SPREAD",
+        "SRF_USAGE",
+        "WLCFLPCL",
         "EFFR",
         "SOFR_IORB_SPREAD",
         "WRESBAL",
@@ -147,6 +152,9 @@ PILLAR_SERIES_KEYS = {
         "MOVE",
         "IWM_SPY_RATIO",
         "RSP_SPY_RATIO",
+        "SMH",
+        "SMH_SPY_RATIO",
+        "SMH_RV_20D",
         "COPPER_GOLD_RATIO",
         "DEXJPUS",
         "BAMLC0A0CM",
@@ -472,6 +480,48 @@ class Validator:
                 if not isinstance(gv, (int, float)) or not (3.0 <= gv <= 25.0):
                     self.err(f"markets-liquidity.json: RESERVES_GDP_RATIO={gv} outside plausible [3%, 25%]")
 
+            # v4.2 Underwater liquidity & emergency facilities unit/bounds checks
+            s99 = series.get("SOFR_99_MEDIAN_SPREAD", {})
+            if isinstance(s99, dict):
+                if s99.get("unit") != "bps":
+                    self.err(f"markets-liquidity.json: SOFR_99_MEDIAN_SPREAD unit must be 'bps', got {s99.get('unit')!r}")
+                if s99.get("status") == "ok":
+                    sv = s99.get("latest", {}).get("value")
+                    if not isinstance(sv, (int, float)) or not (-5.0 <= sv <= 500.0):
+                        self.err(f"markets-liquidity.json: SOFR_99_MEDIAN_SPREAD={sv} outside plausible [-5, 500] bps")
+            sp75 = series.get("SOFR_P75", {})
+            sp99 = series.get("SOFR_P99", {})
+            if (
+                isinstance(sp75, dict) and isinstance(sp99, dict)
+                and sp75.get("status") == "ok" and sp99.get("status") == "ok"
+                and sp75.get("latest", {}).get("date") == sp99.get("latest", {}).get("date")
+            ):
+                v75 = sp75.get("latest", {}).get("value")
+                v99 = sp99.get("latest", {}).get("value")
+                if isinstance(v75, (int, float)) and isinstance(v99, (int, float)) and v99 + 0.01 < v75:
+                    self.err(f"markets-liquidity.json: SOFR_P99 ({v99}) < SOFR_P75 ({v75}) on {sp99['latest'].get('date')}")
+
+            srf = series.get("SRF_USAGE", {})
+            if isinstance(srf, dict):
+                if srf.get("unit") != "B USD":
+                    self.err(f"markets-liquidity.json: SRF_USAGE unit must be 'B USD', got {srf.get('unit')!r}")
+                if srf.get("status") == "ok":
+                    srf_v = srf.get("latest", {}).get("value")
+                    if not isinstance(srf_v, (int, float)) or not (0.0 <= srf_v <= 5000.0):
+                        self.err(f"markets-liquidity.json: SRF_USAGE={srf_v} outside plausible [0, 5000] B USD")
+
+            pcl = series.get("WLCFLPCL", {})
+            if isinstance(pcl, dict):
+                if pcl.get("unit") != "B USD":
+                    self.err(f"markets-liquidity.json: WLCFLPCL unit must be 'B USD', got {pcl.get('unit')!r}")
+                if pcl.get("status") == "ok":
+                    pcl_v = pcl.get("latest", {}).get("value")
+                    if not isinstance(pcl_v, (int, float)) or not (0.0 <= pcl_v <= 1000.0):
+                        self.err(
+                            f"markets-liquidity.json: WLCFLPCL={pcl_v} outside plausible [0, 1000] B USD "
+                            f"(verify M USD -> B USD /1000 conversion)"
+                        )
+
             walcl = series.get("WALCL", {}).get("latest", {}).get("value")
             tga = series.get("WTREGEN", {}).get("latest", {}).get("value")
             rrp = series.get("RRPONTSYD", {}).get("latest", {}).get("value")
@@ -526,8 +576,49 @@ class Validator:
                     for uk in ("announcement_date", "auction_date", "issue_date", "security_type", "security_term", "offering_b_usd"):
                         if uk not in ua:
                             self.err(f"treasury_plumbing.upcoming_auctions[{idx}]: missing '{uk}'")
-            if not isinstance(tp.get("recent_key_auctions"), list):
+            rec_aucs = tp.get("recent_key_auctions")
+            if not isinstance(rec_aucs, list):
                 self.err("markets-liquidity.json.treasury_plumbing.recent_key_auctions: must be list")
+            else:
+                auc_req = (
+                    "primary_dealer_pct",
+                    "indirect_bidder_pct",
+                    "direct_bidder_pct",
+                    "wi_yield",
+                    "tail_bps",
+                    "tail_status",
+                    "tail_note",
+                    "median_yield",
+                    "high_minus_median_bps",
+                )
+                for idx, ra in enumerate(rec_aucs):
+                    if not isinstance(ra, dict):
+                        self.err(f"treasury_plumbing.recent_key_auctions[{idx}]: must be object")
+                        continue
+                    for ak in auc_req:
+                        if ak not in ra:
+                            self.err(f"treasury_plumbing.recent_key_auctions[{idx}]: missing '{ak}'")
+                    pd_p = ra.get("primary_dealer_pct")
+                    ind_p = ra.get("indirect_bidder_pct")
+                    dir_p = ra.get("direct_bidder_pct")
+                    for pk, pv in (("primary_dealer_pct", pd_p), ("indirect_bidder_pct", ind_p), ("direct_bidder_pct", dir_p)):
+                        if pv is not None:
+                            if not isinstance(pv, (int, float)) or isinstance(pv, bool) or not (0.0 <= pv <= 100.0):
+                                self.err(f"treasury_plumbing.recent_key_auctions[{idx}].{pk} out of [0,100]: {pv!r}")
+                    if all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (pd_p, ind_p, dir_p)):
+                        tot_share = pd_p + ind_p + dir_p
+                        if not (95.0 <= tot_share <= 105.0):
+                            self.err(
+                                f"treasury_plumbing.recent_key_auctions[{idx}]: bidder share sum={tot_share:.2f}% outside [95%, 105%]"
+                            )
+                    t_st = ra.get("tail_status")
+                    if t_st not in {"ok", "unavailable"}:
+                        self.err(f"treasury_plumbing.recent_key_auctions[{idx}].tail_status invalid: {t_st!r}")
+                    elif t_st == "unavailable":
+                        if ra.get("tail_bps") is not None or ra.get("wi_yield") is not None:
+                            self.err(
+                                f"treasury_plumbing.recent_key_auctions[{idx}]: tail_bps & wi_yield must be null when tail_status='unavailable'"
+                            )
 
         # fed_policy_directives check
         fpd = doc.get("fed_policy_directives")
@@ -666,6 +757,34 @@ class Validator:
                                 self.err(f"desk-vol-positioning.json.vol_cone.windows[{wi}].{wk} non-numeric: {wv!r}")
                         if not (w["min"] <= w["p25"] <= w["median"] <= w["p75"] <= w["max"]):
                             self.err(f"desk-vol-positioning.json.vol_cone.windows[{wi}]: quantile ordering broken")
+
+        # v4.2 SMH Semiconductor Spot Lens bounds & unit checks
+        d_series = doc.get("series", {})
+        if isinstance(d_series, dict):
+            smh_s = d_series.get("SMH", {})
+            if isinstance(smh_s, dict):
+                if smh_s.get("unit") != "USD":
+                    self.err(f"desk-vol-positioning.json: SMH unit must be 'USD', got {smh_s.get('unit')!r}")
+                if smh_s.get("status") == "ok":
+                    sv = smh_s.get("latest", {}).get("value")
+                    if not isinstance(sv, (int, float)) or not (10.0 <= sv <= 10000.0):
+                        self.err(f"desk-vol-positioning.json: SMH={sv} outside plausible [10, 10000] USD")
+            smh_spy_s = d_series.get("SMH_SPY_RATIO", {})
+            if isinstance(smh_spy_s, dict):
+                if smh_spy_s.get("unit") != "ratio":
+                    self.err(f"desk-vol-positioning.json: SMH_SPY_RATIO unit must be 'ratio', got {smh_spy_s.get('unit')!r}")
+                if smh_spy_s.get("status") == "ok":
+                    rv = smh_spy_s.get("latest", {}).get("value")
+                    if not isinstance(rv, (int, float)) or not (0.05 <= rv <= 5.0):
+                        self.err(f"desk-vol-positioning.json: SMH_SPY_RATIO={rv} outside plausible [0.05, 5.0]")
+            smh_rv_s = d_series.get("SMH_RV_20D", {})
+            if isinstance(smh_rv_s, dict):
+                if smh_rv_s.get("unit") != "%":
+                    self.err(f"desk-vol-positioning.json: SMH_RV_20D unit must be '%', got {smh_rv_s.get('unit')!r}")
+                if smh_rv_s.get("status") == "ok":
+                    vv = smh_rv_s.get("latest", {}).get("value")
+                    if not isinstance(vv, (int, float)) or not (2.0 <= vv <= 250.0):
+                        self.err(f"desk-vol-positioning.json: SMH_RV_20D={vv} outside plausible [2%, 250%]")
 
         # Optional/v4.1 DTCC CFTC 5Y CDX check
         cdx = doc.get("cdx_credit")
@@ -1065,6 +1184,14 @@ class Validator:
                     f"manifest.json.coverage_summary mismatch: reported ({cs.get('ok')},{cs.get('partial')},{cs.get('unavailable')}) "
                     f"vs actual ({ok_n},{part_n},{unav_n})"
                 )
+            sub_unav = cs.get("subfields_unavailable")
+            if sub_unav is not None:
+                if not isinstance(sub_unav, list):
+                    self.err("manifest.json.coverage_summary.subfields_unavailable: must be list")
+                else:
+                    for idx, item in enumerate(sub_unav):
+                        if not isinstance(item, dict) or not all(k in item for k in ("path", "status", "reason")):
+                            self.err(f"manifest.json.coverage_summary.subfields_unavailable[{idx}]: malformed entry")
         ac = doc.get("api_contract")
         if ac is not None:
             if not isinstance(ac, dict):

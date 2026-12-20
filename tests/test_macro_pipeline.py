@@ -596,5 +596,237 @@ class TestPublishCircuitBreaker(unittest.TestCase):
             self.assertTrue(any("single-line compact" in e for e in v_pretty.errors))
 
 
+class TestV42UnderwaterLiquidityAndSmh(unittest.TestCase):
+    def test_nyfed_sofr_percentiles_and_99_median_spread_bps(self) -> None:
+        payload = {
+            "refRates": [
+                {
+                    "effectiveDate": "2026-12-15",
+                    "type": "SOFR",
+                    "percentRate": 4.20,
+                    "percentPercentile75": 4.25,
+                    "percentPercentile99": 4.27,
+                },
+                {
+                    "effectiveDate": "2026-12-16",
+                    "type": "SOFR",
+                    "percentRate": 4.18,
+                    "percentPercentile75": 4.23,
+                    "percentPercentile99": 4.30,
+                },
+                {
+                    "effectiveDate": "2026-12-17",
+                    "type": "SOFR",
+                    "percentRate": 4.17,
+                    "percentPercentile75": None,
+                    "percentPercentile99": None,
+                },
+            ]
+        }
+        parsed = fm.parse_nyfed_sofr_payload(payload, start_date="2026-01-01")
+        self.assertEqual(parsed["rate"], [("2026-12-15", 4.20), ("2026-12-16", 4.18), ("2026-12-17", 4.17)])
+        self.assertEqual(parsed["p75"], [("2026-12-15", 4.25), ("2026-12-16", 4.23)])
+        self.assertEqual(parsed["p99"], [("2026-12-15", 4.27), ("2026-12-16", 4.30)])
+        # (4.27 - 4.20)*100 = 7.0 bps, (4.30 - 4.18)*100 = 12.0 bps; missing p99 skipped (no fabrication)
+        self.assertEqual(parsed["spread_99_median"], [("2026-12-15", 7.0), ("2026-12-16", 12.0)])
+
+    def test_nyfed_srf_filters_rrp_term_sve_sums_sameday_and_keeps_valid_zero(self) -> None:
+        payload = {
+            "repo": {
+                "operations": [
+                    # Valid $0 SRF day -> MUST be kept as 0.0 (status='ok', NOT unavailable!)
+                    {
+                        "operationDate": "2026-12-17",
+                        "operationType": "Repo",
+                        "term": "Overnight",
+                        "totalAmtSubmitted": 0,
+                        "totalAmtAccepted": 0,
+                        "note": "",
+                    },
+                    # Reverse Repo (ON RRP) -> MUST be excluded!
+                    {
+                        "operationDate": "2026-12-17",
+                        "operationType": "Reverse Repo",
+                        "term": "Overnight",
+                        "totalAmtSubmitted": 500_000_000_000,
+                        "totalAmtAccepted": 500_000_000_000,
+                        "note": "",
+                    },
+                    # Two same-day SRF operations (morning + afternoon) -> MUST sum ($1.000B + $0.002B = $1.002B)
+                    {
+                        "operationDate": "2026-12-18",
+                        "operationType": "Repo",
+                        "term": "Overnight",
+                        "totalAmtSubmitted": 1_000_000_000,
+                        "totalAmtAccepted": 1_000_000_000,
+                        "note": "",
+                    },
+                    {
+                        "operationDate": "2026-12-18",
+                        "operationType": "Repo",
+                        "term": "Overnight",
+                        "totalAmtSubmitted": 2_000_000,
+                        "totalAmtAccepted": 2_000_000,
+                        "note": "",
+                    },
+                    # Small Value Exercise (SVE) test -> MUST be excluded!
+                    {
+                        "operationDate": "2026-12-18",
+                        "operationType": "Repo",
+                        "term": "Overnight",
+                        "totalAmtSubmitted": 50_000_000,
+                        "totalAmtAccepted": 50_000_000,
+                        "note": "This operation is a Small Value Exercise (SVE); daily SRF runs separately.",
+                    },
+                    # Term Repo -> MUST be excluded!
+                    {
+                        "operationDate": "2026-12-18",
+                        "operationType": "Repo",
+                        "term": "Term",
+                        "totalAmtSubmitted": 67_000_000,
+                        "totalAmtAccepted": 67_000_000,
+                        "note": "",
+                    },
+                ]
+            }
+        }
+        pts = fm.parse_nyfed_srf_payload(payload, start_date="2026-01-01")
+        self.assertEqual(pts, [("2026-12-17", 0.0), ("2026-12-18", 1.002)])
+
+        # Verify a series whose latest observation is valid $0.000B stays status='ok'
+        zero_latest_hist = [{"date": "2026-12-16", "value": 0.005}, {"date": "2026-12-17", "value": 0.0}]
+        srf_series = fm.build_series_v2(
+            series_id="SRF_USAGE",
+            name="SRF",
+            en_name="SRF",
+            pillar="markets",
+            tier="market",
+            priority="primary",
+            unit="B USD",
+            delta_unit="B USD",
+            frequency="daily",
+            source="NYFed",
+            source_series="SRF_OVERNIGHT_REPO_ACCEPTED_B_USD",
+            direction_semantics="higher_is_stress",
+            description="test",
+            thresholds=[],
+            history=zero_latest_hist,
+            digits=3,
+        )
+        self.assertEqual(srf_series["status"], "ok")
+        self.assertEqual(srf_series["latest"]["value"], 0.0)
+        self.assertGreater(math.copysign(1.0, srf_series["latest"]["value"]), 0.0)
+
+    def test_fred_wlcflpcl_missing_dot_and_millions_to_billions_conversion(self) -> None:
+        mock_fred = json.dumps(
+            {
+                "observations": [
+                    {"date": "2026-12-02", "value": "9125"},
+                    {"date": "2026-12-09", "value": "."},
+                    {"date": "2026-12-16", "value": "8921"},
+                    {"date": "2026-12-23", "value": ""},
+                    {"date": "2026-12-30", "value": "0"},
+                ]
+            }
+        ).encode("utf-8")
+        with mock.patch.object(fm, "http_get", return_value=mock_fred):
+            raw_pts = fm.fetch_fred_api_series("WLCFLPCL", "fake_key", "2026-01-01")
+        self.assertEqual(raw_pts, [("2026-12-02", 9125.0), ("2026-12-16", 8921.0), ("2026-12-30", 0.0)])
+        b_pts = fm.convert_millions_to_billions(raw_pts, digits=3)
+        self.assertEqual(b_pts, [("2026-12-02", 9.125), ("2026-12-16", 8.921), ("2026-12-30", 0.0)])
+
+    def test_treasury_auction_bidder_shares_and_honest_null_tail_without_wi(self) -> None:
+        # 1) Complete official competitive awards without WI -> shares sum to 100%, tail_bps strictly null + unavailable
+        micro = fm.compute_auction_microstructure(
+            comp_accepted=38_785_052_400,
+            primary_dealer_accepted=1_552_000_000,
+            indirect_bidder_accepted=28_470_252_400,
+            direct_bidder_accepted=8_762_800_000,
+            high_yield=4.977,
+            median_yield=4.930,
+            wi_yield=None,
+        )
+        self.assertAlmostEqual(micro["primary_dealer_pct"], 4.00, places=2)
+        self.assertAlmostEqual(micro["indirect_bidder_pct"], 73.41, places=2)
+        self.assertAlmostEqual(micro["direct_bidder_pct"], 22.59, places=2)
+        self.assertAlmostEqual(
+            micro["primary_dealer_pct"] + micro["indirect_bidder_pct"] + micro["direct_bidder_pct"],
+            100.0,
+            places=1,
+        )
+        # Zero-fabrication iron rule: median_yield MUST NOT be used to fabricate tail_bps!
+        self.assertIsNone(micro["wi_yield"])
+        self.assertIsNone(micro["tail_bps"])
+        self.assertEqual(micro["tail_status"], "unavailable")
+        self.assertAlmostEqual(micro["high_minus_median_bps"], 4.70, places=2)
+
+        # 2) Missing denominator or numerator -> strictly None
+        missing = fm.compute_auction_microstructure(
+            comp_accepted=None,
+            primary_dealer_accepted=1_552_000_000,
+            indirect_bidder_accepted=None,
+            direct_bidder_accepted=8_762_800_000,
+            high_yield=4.977,
+            median_yield=None,
+            wi_yield=None,
+        )
+        self.assertIsNone(missing["primary_dealer_pct"])
+        self.assertIsNone(missing["indirect_bidder_pct"])
+        self.assertIsNone(missing["direct_bidder_pct"])
+        self.assertIsNone(missing["high_minus_median_bps"])
+        self.assertIsNone(missing["tail_bps"])
+
+        # 3) When verified official WI yield IS provided -> exact (high - wi)*100 bps
+        with_wi = fm.compute_auction_microstructure(
+            comp_accepted=100.0,
+            primary_dealer_accepted=15.0,
+            indirect_bidder_accepted=65.0,
+            direct_bidder_accepted=20.0,
+            high_yield=4.512,
+            median_yield=4.480,
+            wi_yield=4.500,
+        )
+        self.assertEqual(with_wi["tail_status"], "ok")
+        self.assertAlmostEqual(with_wi["tail_bps"], 1.20, places=2)
+
+    def test_smh_spy_ratio_alignment_and_smh_20d_rv_matches_vol_cone_formula(self) -> None:
+        # Common date alignment for SMH / SPY
+        smh_pts = [
+            ("2026-12-14", 450.0),
+            ("2026-12-15", 460.0),
+            ("2026-12-16", 455.0),  # SPY missing this date -> MUST be dropped
+            ("2026-12-17", 470.0),
+        ]
+        spy_pts = [
+            ("2026-12-14", 600.0),
+            ("2026-12-15", 605.0),
+            ("2026-12-17", 610.0),
+            ("2026-12-18", 612.0),  # SMH missing this date -> MUST be dropped
+        ]
+        ratio = fm.compute_ratio_series(smh_pts, spy_pts, scale=1.0, digits=4)
+        self.assertEqual([p["date"] for p in ratio], ["2026-12-14", "2026-12-15", "2026-12-17"])
+        self.assertAlmostEqual(ratio[0]["value"], round(450.0 / 600.0, 4), places=4)
+        self.assertAlmostEqual(ratio[-1]["value"], round(470.0 / 610.0, 4), places=4)
+
+        # Verify compute_rolling_realized_vol(window=20) matches compute_spy_vol_cone 20D RV identically!
+        synth_pts = []
+        px = 250.0
+        d = datetime.date(2025, 11, 1)
+        for i in range(160):
+            while d.weekday() >= 5:
+                d += datetime.timedelta(days=1)
+            ret = 0.015 if i % 3 == 0 else (-0.011 if i % 3 == 1 else 0.004)
+            px *= math.exp(ret)
+            synth_pts.append((d.isoformat(), round(px, 4)))
+            d += datetime.timedelta(days=1)
+
+        rv20_series = fm.compute_rolling_realized_vol(synth_pts, window=20, digits=2, min_date="2020-01-01")
+        cone = fm.compute_spy_vol_cone(synth_pts, ref_date=d)
+        cone_20d = next(w for w in cone["windows"] if w["window"] == "20D")
+        self.assertEqual(len(rv20_series), len(synth_pts) - 20)
+        self.assertEqual(rv20_series[-1]["date"], synth_pts[-1][0])
+        self.assertEqual(rv20_series[-1]["value"], cone_20d["current_rv"])
+
+
 if __name__ == "__main__":
     unittest.main()

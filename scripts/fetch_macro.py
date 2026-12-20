@@ -79,6 +79,9 @@ TACTICAL_3Y_IDS = {
     "VIX9D_VIX_RATIO",
     "MOVE",
     "SOFR_IORB_SPREAD",
+    "SOFR_99_MEDIAN_SPREAD",
+    "SRF_USAGE",
+    "WLCFLPCL",
     "WTREGEN",
     "RRPONTSYD",
     "WRESBAL",
@@ -86,6 +89,9 @@ TACTICAL_3Y_IDS = {
     "DGS2_EFFR_SPREAD",
     "IWM_SPY_RATIO",
     "RSP_SPY_RATIO",
+    "SMH",
+    "SMH_SPY_RATIO",
+    "SMH_RV_20D",
     "COPPER_GOLD_RATIO",
     "DEXJPUS",
 }
@@ -641,6 +647,105 @@ def fetch_nyfed_rrp(start_date: str) -> list[tuple[str, float]]:
             # Sum multiple operations on same date if any; convert USD -> Billions USD
             by_date[d] = by_date.get(d, 0.0) + amt / 1_000_000_000.0
     return sorted(by_date.items())
+
+
+def parse_nyfed_srf_payload(doc: dict[str, Any], start_date: str = "") -> list[tuple[str, float]]:
+    """Parse NY Fed Repo Operations JSON for Standing Repo Facility (SRF) daily accepted volume (B USD).
+
+    Rules:
+    - Strictly filter operationType == 'Repo' and term == 'Overnight' (excludes Reverse Repo / ON RRP and Term Repos).
+    - Exclude operational readiness Small Value Exercises (SVE) identified in 'note'.
+    - Aggregate multiple same-day operations (morning + afternoon SRF) by summing totalAmtAccepted.
+    - Preserve valid $0.000B accepted volume days (liquidity ample != unavailable).
+    - Convert raw USD dollars to Billions of USD (B USD, 3 decimal places).
+    """
+    ops = doc.get("repo", {}).get("operations", [])
+    if not isinstance(ops, list):
+        return []
+    by_date_usd: dict[str, float] = {}
+    for op in ops:
+        if not isinstance(op, dict):
+            continue
+        if str(op.get("operationType") or "").strip() != "Repo":
+            continue
+        if str(op.get("term") or "").strip() != "Overnight":
+            continue
+        note_low = str(op.get("note") or "").lower()
+        if "small value exercise" in note_low:
+            continue
+        d = (op.get("operationDate") or "")[:10]
+        if not d or (start_date and d < start_date):
+            continue
+        amt = safe_float(op.get("totalAmtAccepted"))
+        if amt is None or amt < 0:
+            continue
+        by_date_usd[d] = by_date_usd.get(d, 0.0) + amt
+    return [(d, clean_zero(total_usd / 1_000_000_000.0, 3)) for d, total_usd in sorted(by_date_usd.items())]
+
+
+def fetch_nyfed_srf(start_date: str) -> list[tuple[str, float]]:
+    """Fetch daily NY Fed Standing Repo Facility (SRF) accepted volume (Billions of USD)."""
+    url = f"https://markets.newyorkfed.org/api/rp/results/search.json?startDate={start_date}&operationTypes=Repo"
+    raw = http_get(url, timeout=25)
+    doc = json.loads(raw.decode("utf-8"))
+    return parse_nyfed_srf_payload(doc, start_date=start_date)
+
+
+def parse_nyfed_sofr_payload(
+    doc: dict[str, Any], start_date: str = ""
+) -> dict[str, list[tuple[str, float]]]:
+    """Parse NY Fed SOFR JSON into rate (median), p75, p99 (%) and 99th-median spread (bps)."""
+    rate_by_date: dict[str, float] = {}
+    p75_by_date: dict[str, float] = {}
+    p99_by_date: dict[str, float] = {}
+    spread_by_date: dict[str, float] = {}
+    for row in doc.get("refRates", []):
+        if not isinstance(row, dict):
+            continue
+        d = (row.get("effectiveDate") or "")[:10]
+        if not d or (start_date and d < start_date):
+            continue
+        rate = safe_float(row.get("percentRate"))
+        p75 = safe_float(row.get("percentPercentile75"))
+        p99 = safe_float(row.get("percentPercentile99"))
+        if rate is not None:
+            rate_by_date[d] = rate
+        if p75 is not None:
+            p75_by_date[d] = p75
+        if p99 is not None:
+            p99_by_date[d] = p99
+        if rate is not None and p99 is not None:
+            spread_by_date[d] = clean_zero((p99 - rate) * 100.0, 1)
+    return {
+        "rate": sorted(rate_by_date.items()),
+        "p75": sorted(p75_by_date.items()),
+        "p99": sorted(p99_by_date.items()),
+        "spread_99_median": sorted(spread_by_date.items()),
+    }
+
+
+def fetch_nyfed_sofr_full(start_date: str) -> dict[str, list[tuple[str, float]]]:
+    """Fetch NY Fed official daily SOFR rate + 75th/99th percentiles + 99th-median spread (bps)."""
+    end_date = TODAY_UTC.isoformat()
+    url = (
+        f"https://markets.newyorkfed.org/api/rates/secured/sofr/search.json"
+        f"?startDate={start_date}&endDate={end_date}"
+    )
+    raw = http_get(url, timeout=22)
+    doc = json.loads(raw.decode("utf-8"))
+    return parse_nyfed_sofr_payload(doc, start_date=start_date)
+
+
+def convert_millions_to_billions(
+    pts: list[tuple[str, float]], digits: int = 3
+) -> list[tuple[str, float]]:
+    """Convert raw Millions of USD observations (e.g., FRED WLCFLPCL / H.4.1) to Billions of USD."""
+    out: list[tuple[str, float]] = []
+    for d, v in pts:
+        fv = safe_float(v)
+        if d and fv is not None:
+            out.append((d, clean_zero(fv / 1000.0, digits)))
+    return out
 
 
 def fetch_nyfed_ref_rate(rate_kind: str, start_date: str) -> list[tuple[str, float]]:
@@ -1210,8 +1315,8 @@ def fetch_yahoo_daily_close(symbol: str, start_date: str) -> list[tuple[str, flo
 
 
 def fetch_yahoo_cross_asset(start_date: str) -> dict[str, list[tuple[str, float]]]:
-    """Fetch MOVE and cross-asset ETF/futures daily closes from Yahoo Finance."""
-    symbols = ["^MOVE", "IWM", "SPY", "RSP", "HG=F", "GC=F"]
+    """Fetch MOVE and cross-asset ETF/futures daily closes (incl. SMH) from Yahoo Finance."""
+    symbols = ["^MOVE", "IWM", "SPY", "RSP", "SMH", "HG=F", "GC=F"]
     out: dict[str, list[tuple[str, float]]] = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
         futs = {pool.submit(fetch_yahoo_daily_close, sym, start_date): sym for sym in symbols}
@@ -1221,6 +1326,43 @@ def fetch_yahoo_cross_asset(start_date: str) -> dict[str, list[tuple[str, float]
             except Exception as exc:
                 print(f"[WARN] Yahoo Finance {sym} fetch failed: {exc}", file=sys.stderr)
                 out[sym] = []
+    return out
+
+
+def compute_rolling_realized_vol(
+    pts: list[tuple[str, float]],
+    *,
+    window: int = 20,
+    digits: int = 2,
+    min_date: str = HISTORY_CUTOFF_5Y,
+) -> list[dict[str, Any]]:
+    """Compute rolling N-trading-day annualized realized volatility (%).
+
+    Formula matches compute_spy_vol_cone identically:
+        std(ln(P_t / P_{t-1}), ddof=1) * sqrt(252) * 100
+    """
+    clean = sorted({d: float(v) for d, v in pts if d and math.isfinite(v) and v > 0}.items())
+    if len(clean) < window + 1:
+        return []
+    log_rets: list[float] = []
+    ret_dates: list[str] = []
+    for i in range(1, len(clean)):
+        p0 = clean[i - 1][1]
+        p1 = clean[i][1]
+        if p0 > 0 and p1 > 0:
+            log_rets.append(math.log(p1 / p0))
+            ret_dates.append(clean[i][0])
+    if len(log_rets) < window:
+        return []
+    ann_factor = math.sqrt(252.0) * 100.0
+    out: list[dict[str, Any]] = []
+    for end_i in range(window, len(log_rets) + 1):
+        d = ret_dates[end_i - 1]
+        if min_date and d < min_date:
+            continue
+        seg = log_rets[end_i - window : end_i]
+        rv = statistics.stdev(seg) * ann_factor
+        out.append({"date": d, "value": clean_zero(rv, digits)})
     return out
 
 
@@ -2575,7 +2717,7 @@ def fetch_fed_h41_latest() -> dict[str, list[tuple[str, float]]]:
 
     m_date = re.search(r"Wednesday\s+([A-Z][a-z]+\s+\d{1,2},\s+\d{4})", text)
     if not m_date:
-        return {"WALCL": [], "WTREGEN": [], "WRESBAL": []}
+        return {"WALCL": [], "WTREGEN": [], "WRESBAL": [], "WLCFLPCL": []}
     date_str = m_date.group(1)
     wed_dt: datetime.date | None = None
     for fmt in ("%b %d, %Y", "%B %d, %Y"):
@@ -2585,7 +2727,7 @@ def fetch_fed_h41_latest() -> dict[str, list[tuple[str, float]]]:
         except ValueError:
             continue
     if wed_dt is None:
-        return {"WALCL": [], "WTREGEN": [], "WRESBAL": []}
+        return {"WALCL": [], "WTREGEN": [], "WRESBAL": [], "WLCFLPCL": []}
     prev_wed = wed_dt - datetime.timedelta(days=7)
 
     def parse_h41_num(cell: str) -> float | None:
@@ -2596,6 +2738,7 @@ def fetch_fed_h41_latest() -> dict[str, list[tuple[str, float]]]:
     walcl_pts: list[tuple[str, float]] = []
     tga_pts: list[tuple[str, float]] = []
     res_pts: list[tuple[str, float]] = []
+    pcl_pts: list[tuple[str, float]] = []
 
     rows = re.findall(r"<tr[^>]*>(.*?)</tr>", text, re.S | re.I)
     for r in rows:
@@ -2629,18 +2772,24 @@ def fetch_fed_h41_latest() -> dict[str, list[tuple[str, float]]]:
                 if chg1w is not None:
                     res_pts.append((prev_wed.isoformat(), avg_lvl - chg1w))
                 res_pts.append((wed_dt.isoformat(), avg_lvl))
-    return {"WALCL": walcl_pts, "WTREGEN": tga_pts, "WRESBAL": res_pts}
+        # Table 1 Loans -> Primary credit: [Label, Week avg, Chg 1w, Chg 1y, Wednesday level]
+        if label == "Primary credit" and not pcl_pts and len(cells) >= 5:
+            wed_lvl = parse_h41_num(cells[4])
+            if wed_lvl is not None and wed_lvl >= 0:
+                pcl_pts.append((wed_dt.isoformat(), wed_lvl))
+    return {"WALCL": walcl_pts, "WTREGEN": tga_pts, "WRESBAL": res_pts, "WLCFLPCL": pcl_pts}
 
 
 def fetch_fed_h41_full(start_date: str) -> dict[str, list[tuple[str, float]]]:
-    """Fetch Federal Reserve official H.4.1 XML zip for full 5Y weekly WALCL, WTREGEN, and WRESBAL (M USD)."""
+    """Fetch Federal Reserve official H.4.1 XML zip for full 5Y weekly WALCL, WTREGEN, WRESBAL, WLCFLPCL (M USD)."""
     url = "https://www.federalreserve.gov/releases/h41/data/FRB_h41_xml.zip"
     target_map = {
         "RESPPMA_N.WW": "WALCL",       # Total assets (less eliminations), Wednesday level, M USD
         "RESPPLLDT_N.WW": "WTREGEN",   # U.S. Treasury, General Account, Wednesday level, M USD
         "RESH4R_XAW_N.WW": "WRESBAL",  # Reserve balances with Federal Reserve Banks, week avg, M USD
+        "RESPPALDP_N.WW": "WLCFLPCL",  # Loans: Primary credit (Discount Window), Wednesday level, M USD
     }
-    out: dict[str, list[tuple[str, float]]] = {"WALCL": [], "WTREGEN": [], "WRESBAL": []}
+    out: dict[str, list[tuple[str, float]]] = {"WALCL": [], "WTREGEN": [], "WRESBAL": [], "WLCFLPCL": []}
     try:
         raw = http_get(url, timeout=45, retries=2)
         with zipfile.ZipFile(io.BytesIO(raw)) as zf:
@@ -2714,6 +2863,67 @@ def fetch_fiscaldata_tga_daily(start_date: str) -> list[tuple[str, float]]:
     return sorted(by_date.items())
 
 
+AUCTION_TAIL_UNAVAILABLE_NOTE = (
+    "官方 TreasuryDirect / FiscalData 拍卖库未公开 1:00 PM ET 盘中 OTC 发行前（WI）收益率；"
+    "严禁以 median_yield 或前日 CMT 利率冒充 WI 计算 tail_bps。"
+)
+
+
+def compute_auction_microstructure(
+    *,
+    comp_accepted: float | None,
+    primary_dealer_accepted: float | None,
+    indirect_bidder_accepted: float | None,
+    direct_bidder_accepted: float | None,
+    high_yield: float | None,
+    median_yield: float | None = None,
+    wi_yield: float | None = None,
+) -> dict[str, Any]:
+    """Compute Treasury auction bidder allocation shares (% of comp_accepted) and honest WI tail fields.
+
+    Zero-fabrication rule: tail_bps is ONLY computed when a verified official WI yield is provided;
+    median_yield is NEVER substituted for WI (it is exposed separately as high_minus_median_bps).
+    """
+    denom = safe_float(comp_accepted)
+    pd_val = safe_float(primary_dealer_accepted)
+    ind_val = safe_float(indirect_bidder_accepted)
+    dir_val = safe_float(direct_bidder_accepted)
+
+    def _share(num: float | None) -> float | None:
+        if denom is None or denom <= 0 or num is None or num < 0:
+            return None
+        return clean_zero(num / denom * 100.0, 2)
+
+    hy = safe_float(high_yield)
+    med = safe_float(median_yield)
+    wi = safe_float(wi_yield)
+
+    high_minus_median_bps = (
+        clean_zero((hy - med) * 100.0, 2) if (hy is not None and med is not None) else None
+    )
+    if wi is not None and hy is not None:
+        tail_bps: float | None = clean_zero((hy - wi) * 100.0, 2)
+        tail_status = "ok"
+        tail_note = "官方 WI 收益率直算：(high_yield - wi_yield) * 100 bps。"
+    else:
+        tail_bps = None
+        wi = None
+        tail_status = "unavailable"
+        tail_note = AUCTION_TAIL_UNAVAILABLE_NOTE
+
+    return {
+        "primary_dealer_pct": _share(pd_val),
+        "indirect_bidder_pct": _share(ind_val),
+        "direct_bidder_pct": _share(dir_val),
+        "wi_yield": clean_zero(wi, 3) if wi is not None else None,
+        "tail_bps": tail_bps,
+        "tail_status": tail_status,
+        "tail_note": tail_note,
+        "median_yield": clean_zero(med, 3) if med is not None else None,
+        "high_minus_median_bps": high_minus_median_bps,
+    }
+
+
 def fetch_treasury_auctions(months_back: int = 12) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
     """Fetch last 12 months Treasury auctions via FiscalData + TreasuryDirect for real-time coverage."""
     cutoff_date = (TODAY_UTC - datetime.timedelta(days=31 * months_back + 15)).isoformat()
@@ -2741,7 +2951,7 @@ def fetch_treasury_auctions(months_back: int = 12) -> tuple[list[dict[str, Any]]
                 break
             for r in rows:
                 issue_d = (r.get("issue_date") or "")[:10]
-                rec_d = (r.get("record_date") or "")[:10]
+                rec_d = (r.get("auction_date") or r.get("record_date") or "")[:10]
                 sec_type = (r.get("security_type") or "").strip()
                 sec_term = (r.get("security_term") or "").strip()
                 off_amt = safe_float(r.get("offering_amt"))
@@ -2755,6 +2965,15 @@ def fetch_treasury_auctions(months_back: int = 12) -> tuple[list[dict[str, Any]]
                 is_tips = "TIPS" in sec_type.upper() or (r.get("inflation_index_security") or "").upper() == "YES"
                 is_frn = "FRN" in sec_type.upper() or "FLOATING" in sec_type.upper()
                 norm_type = "TIPS" if is_tips else ("FRN" if is_frn else sec_type)
+                micro = compute_auction_microstructure(
+                    comp_accepted=safe_float(r.get("comp_accepted")),
+                    primary_dealer_accepted=safe_float(r.get("primary_dealer_accepted")),
+                    indirect_bidder_accepted=safe_float(r.get("indirect_bidder_accepted")),
+                    direct_bidder_accepted=safe_float(r.get("direct_bidder_accepted")),
+                    high_yield=hy,
+                    median_yield=safe_float(r.get("avg_med_yield")),
+                    wi_yield=None,
+                )
                 records.append(
                     {
                         "cusip": (r.get("cusip") or "").strip(),
@@ -2762,11 +2981,12 @@ def fetch_treasury_auctions(months_back: int = 12) -> tuple[list[dict[str, Any]]
                         "record_date": rec_d or issue_d,
                         "security_type": norm_type,
                         "security_term": sec_term,
-                        "orig_term": sec_term,
+                        "orig_term": (r.get("original_security_term") or sec_term).strip(),
                         "offering_b_usd": round(off_amt / 1e9, 2) if off_amt is not None else None,
                         "accepted_b_usd": round(acc_amt / 1e9, 2) if acc_amt is not None else None,
                         "bid_to_cover": round(btc, 2) if btc is not None else None,
                         "high_yield": round(hy, 3) if hy is not None else None,
+                        **micro,
                     }
                 )
             total_pages = int(doc.get("meta", {}).get("total-pages", 1) or 1)
@@ -2805,6 +3025,18 @@ def fetch_treasury_auctions(months_back: int = 12) -> tuple[list[dict[str, Any]]
                 sec_type = "TIPS" if r.get("inflationProtected") == "Yes" else (
                     "FRN" if r.get("floatingRate") == "Yes" else (r.get("type") or td_type).strip()
                 )
+                comp_in = safe_float(r.get("subtotalCompetitiveParAwardedInsideOfOfferingAmount"))
+                comp_out = safe_float(r.get("subtotalCompetitiveParAwardedOutsideOfOfferingAmount")) or 0.0
+                comp_tot = (comp_in + comp_out) if comp_in is not None else None
+                micro = compute_auction_microstructure(
+                    comp_accepted=comp_tot,
+                    primary_dealer_accepted=safe_float(r.get("primaryDealersCompetitiveParAwarded")),
+                    indirect_bidder_accepted=safe_float(r.get("indirectBiddersCompetitiveParAwarded")),
+                    direct_bidder_accepted=safe_float(r.get("directBiddersCompetitiveParAwarded")),
+                    high_yield=hy,
+                    median_yield=safe_float(r.get("medianYield")),
+                    wi_yield=None,
+                )
                 records.append(
                     {
                         "cusip": (r.get("cusip") or "").strip(),
@@ -2817,14 +3049,24 @@ def fetch_treasury_auctions(months_back: int = 12) -> tuple[list[dict[str, Any]]
                         "accepted_b_usd": round(acc_amt / 1e9, 2) if acc_amt is not None else None,
                         "bid_to_cover": round(btc, 2) if btc is not None else None,
                         "high_yield": round(hy, 3) if hy is not None else None,
+                        **micro,
                     }
                 )
         sources_used.append("TreasuryDirect")
     except Exception as exc:
         print(f"[WARN] TreasuryDirect auctions error: {exc}", file=sys.stderr)
 
-    # Deduplicate by (issue_date, cusip or term+type+offering), preferring entries with bid_to_cover & accepted
+    # Deduplicate by (issue_date, cusip or term+type+offering), preferring entries with richer auction microstructure
     dedup: dict[tuple[Any, ...], dict[str, Any]] = {}
+    score_fields = (
+        "accepted_b_usd",
+        "bid_to_cover",
+        "high_yield",
+        "primary_dealer_pct",
+        "indirect_bidder_pct",
+        "direct_bidder_pct",
+        "median_yield",
+    )
     for rec in records:
         key = (
             rec["issue_date"],
@@ -2834,11 +3076,20 @@ def fetch_treasury_auctions(months_back: int = 12) -> tuple[list[dict[str, Any]]
         if prev is None:
             dedup[key] = rec
         else:
-            # Prefer record with richer auction results
-            prev_score = sum(x is not None for x in (prev["accepted_b_usd"], prev["bid_to_cover"], prev["high_yield"]))
-            cur_score = sum(x is not None for x in (rec["accepted_b_usd"], rec["bid_to_cover"], rec["high_yield"]))
+            prev_score = sum(prev.get(fk) is not None for fk in score_fields)
+            cur_score = sum(rec.get(fk) is not None for fk in score_fields)
             if cur_score >= prev_score:
-                dedup[key] = rec
+                merged = dict(rec)
+                for fk in score_fields:
+                    if merged.get(fk) is None and prev.get(fk) is not None:
+                        merged[fk] = prev[fk]
+                dedup[key] = merged
+            else:
+                merged = dict(prev)
+                for fk in score_fields:
+                    if merged.get(fk) is None and rec.get(fk) is not None:
+                        merged[fk] = rec[fk]
+                dedup[key] = merged
 
     all_recs = list(dedup.values())
 
@@ -2912,6 +3163,15 @@ def fetch_treasury_auctions(months_back: int = 12) -> tuple[list[dict[str, Any]]
             "accepted_b_usd": r["accepted_b_usd"],
             "bid_to_cover": r["bid_to_cover"],
             "high_yield": r["high_yield"],
+            "primary_dealer_pct": r.get("primary_dealer_pct"),
+            "indirect_bidder_pct": r.get("indirect_bidder_pct"),
+            "direct_bidder_pct": r.get("direct_bidder_pct"),
+            "wi_yield": r.get("wi_yield"),
+            "tail_bps": r.get("tail_bps"),
+            "tail_status": r.get("tail_status", "unavailable"),
+            "tail_note": r.get("tail_note", AUCTION_TAIL_UNAVAILABLE_NOTE),
+            "median_yield": r.get("median_yield"),
+            "high_minus_median_bps": r.get("high_minus_median_bps"),
         }
         for r in key_aucs[:12]
     ]
@@ -5445,8 +5705,8 @@ def build_api_contract(data_dir: str, manifest_bytes: int = 0) -> dict[str, Any]
         ("manifest.json", "Discovery manifest, source health, coverage summary & static API contract", "6x/weekday (UTC)", 1, ["schema_version", "as_of_date", "coverage_summary", "sources", "api_contract"]),
         ("overview.json", "Executive macro pulse: 4-quadrant regime, 5-pair divergence radar, 4 thermometers & causal chain", "6x/weekday (UTC)", 1, ["regime", "divergences", "divergence_summary", "thermometers", "transmission_chain", "next_tier1_events"]),
         ("schedule.json", "Upcoming & released US macro event calendar with previous, consensus, nowcast & surprises", "6x/weekday (UTC)", 1, ["meta.consensus_feed_status", "events", "rows"]),
-        ("markets-liquidity.json", "FOMC policy anchor, CME ZQ implied path, Fed net liquidity, LCLoR reserves, Treasury plumbing & rates", "6x/weekday (UTC)", 2, ["fomc", "market_implied_path", "treasury_plumbing", "fed_policy_directives", "series"]),
-        ("desk-vol-positioning.json", "Prop-desk vol surface, 5Y SPY vol cone vs IV/VRP, CFTC COT TFF, DTCC CFTC 5Y CDX & cross-asset tape", "6x/weekday (UTC)", 2, ["vol_curve_snapshot", "vol_cone", "cot_positioning", "cdx_credit", "series"]),
+        ("markets-liquidity.json", "FOMC policy anchor, CME ZQ implied path, Fed net liquidity, LCLoR reserves, SOFR dispersion, SRF & Discount Window, Treasury plumbing & rates", "6x/weekday (UTC)", 2, ["fomc", "market_implied_path", "treasury_plumbing", "fed_policy_directives", "series"]),
+        ("desk-vol-positioning.json", "Prop-desk vol surface, 5Y SPY vol cone vs IV/VRP, CFTC COT TFF, DTCC CFTC 5Y CDX, SMH spot/ratio/20D RV & cross-asset tape", "6x/weekday (UTC)", 2, ["vol_curve_snapshot", "vol_cone", "cot_positioning", "cdx_credit", "series"]),
         ("inflation.json", "PPI/CPI/PCE/5Y5Y chain, short-end expectations, Cleveland Nowcast, 27-node breakdowns & EIA 5Y seasonal stocks", "6x/weekday (UTC)", 2, ["nowcast", "energy_inventories", "cpi_breakdown", "pce_breakdown", "ppi_breakdown", "series"]),
         ("labor.json", "Weekly ICSA/CCSA, JOLTS, NFP/UNRATE/AHE, Sahm Rule & quarterly ECI", "6x/weekday (UTC)", 2, ["nfp_breakdown", "eci_detail", "series"]),
         ("growth.json", "Atlanta Fed GDPNow, Real GDP QoQ SAAR, INDPRO, PERMIT, RRSFS & GDP components", "6x/weekday (UTC)", 2, ["gdp_components", "series"]),
@@ -5552,6 +5812,7 @@ def main() -> int:
         "WALCL",
         "WTREGEN",
         "WRESBAL",
+        "WLCFLPCL",
         "RRPONTSYD",
         "GDP",
         "TLAACBW027SBOG",
@@ -5719,7 +5980,8 @@ def main() -> int:
         f_auctions = pool.submit(fetch_treasury_auctions, 12)
         f_upcoming_aucs = pool.submit(fetch_treasury_upcoming_auctions)
         f_rrp = pool.submit(fetch_nyfed_rrp, HISTORY_CUTOFF_5Y)
-        f_sofr = pool.submit(fetch_nyfed_ref_rate, "sofr", HISTORY_CUTOFF_5Y)
+        f_srf = pool.submit(fetch_nyfed_srf, HISTORY_CUTOFF_5Y)
+        f_sofr = pool.submit(fetch_nyfed_sofr_full, HISTORY_CUTOFF_5Y)
         f_effr = pool.submit(fetch_nyfed_ref_rate, "effr", HISTORY_CUTOFF_5Y)
         f_iorb = pool.submit(fetch_fed_prates_iorb, HISTORY_CUTOFF_5Y)
         f_acm = pool.submit(fetch_nyfed_acm_tp10, HISTORY_CUTOFF_20Y)
@@ -5764,9 +6026,40 @@ def main() -> int:
         tr_curves = safe_res(f_tr_curve, {}, "Treasury_YieldCurve")
         tga_daily_pts = safe_res(f_tga_daily, [], "Treasury_FiscalData_TGA")
         issuance_mix, recent_auctions, auc_status = safe_res(f_auctions, ([], [], "unavailable"), "Treasury_Auctions")
+        if source_status.get("Treasury_Auctions", {}).get("status") == "ok":
+            bidder_ok = sum(
+                1
+                for a in recent_auctions
+                if a.get("primary_dealer_pct") is not None
+                and a.get("indirect_bidder_pct") is not None
+                and a.get("direct_bidder_pct") is not None
+            )
+            source_status["Treasury_Auctions"]["note"] = (
+                f"Fetched live official auctions ({len(recent_auctions)} key auctions, bidder shares {bidder_ok}/{len(recent_auctions)}); "
+                f"tail_bps intentionally unavailable (no free official intraday OTC WI feed)."
+            )
         upcoming_auctions = safe_res(f_upcoming_aucs, [], "Treasury_UpcomingAuctions")
         rrp_nyfed_pts = safe_res(f_rrp, [], "NYFed_RRP")
-        sofr_nyfed_pts = safe_res(f_sofr, [], "NYFed_SOFR")
+        srf_nyfed_pts = safe_res(f_srf, [], "NYFed_SRF")
+        if srf_nyfed_pts:
+            source_status["NYFed_SRF"] = {
+                "status": "ok",
+                "note": f"NY Fed Overnight Repo (SRF, excl. Reverse Repo & SVE) fetched {len(srf_nyfed_pts)} days (latest={srf_nyfed_pts[-1][0]}, val={srf_nyfed_pts[-1][1]:.3f} B USD).",
+            }
+        sofr_full_raw = safe_res(
+            f_sofr,
+            {"rate": [], "p75": [], "p99": [], "spread_99_median": []},
+            "NYFed_SOFR",
+        )
+        sofr_nyfed_pts = sofr_full_raw.get("rate", [])
+        sofr_p75_pts = sofr_full_raw.get("p75", [])
+        sofr_p99_pts = sofr_full_raw.get("p99", [])
+        sofr_99_med_pts = sofr_full_raw.get("spread_99_median", [])
+        if sofr_nyfed_pts:
+            source_status["NYFed_SOFR"] = {
+                "status": "ok",
+                "note": f"NY Fed SOFR fetched {len(sofr_nyfed_pts)} days (incl. P75/P99 & 99th-Median dispersion).",
+            }
         effr_nyfed_pts = safe_res(f_effr, [], "NYFed_EFFR")
         iorb_prates_pts = safe_res(f_iorb, [], "Fed_PRATES_IORB")
         acm_nyfed_pts = safe_res(f_acm, [], "NYFed_ACM_TermPremia")
@@ -5884,7 +6177,7 @@ def main() -> int:
 
         trim_pce_raw = safe_res(f_trim_pce, {"yoy": [], "ann_6m": [], "ann_1m": []}, "DallasFed_TrimmedPCE")
         bea_raw = safe_res(f_bea, {}, "BEA_NIPA")
-        h41_raw = safe_res(f_h41, {"WALCL": [], "WTREGEN": [], "WRESBAL": []}, "Fed_H41")
+        h41_raw = safe_res(f_h41, {"WALCL": [], "WTREGEN": [], "WRESBAL": [], "WLCFLPCL": []}, "Fed_H41")
         fed_releases, fed_rss_status = safe_res(f_rss, ([], "unavailable"), "Fed_RSS")
         fed_speakers_doc = safe_res(
             f_speakers,
@@ -5955,6 +6248,23 @@ def main() -> int:
                 preserved_local_cache.append(cache_id)
             return cached["history"], str(cached.get("source") or "FRED"), str(cached.get("source_series") or fred_id)
         return [], "FRED", fred_id
+
+    def pick_no_key_series(
+        series_key: str,
+        live_pts: list[tuple[str, float]] | list[dict[str, Any]],
+        source_name: str,
+        source_code: str,
+    ) -> tuple[list[dict[str, Any]], str, str]:
+        if live_pts:
+            if isinstance(live_pts[0], dict):
+                return live_pts, source_name, source_code  # type: ignore[return-value]
+            return dedupe_sort_points(live_pts, HISTORY_CUTOFF_5Y), source_name, source_code  # type: ignore[arg-type]
+        cached = prev_v2_series.get(series_key)
+        if cached and cached.get("history"):
+            if series_key not in preserved_local_cache:
+                preserved_local_cache.append(series_key)
+            return cached["history"], str(cached.get("source") or source_name), str(cached.get("source_series") or source_code)
+        return [], source_name, source_code
 
     def compute_spread_bps(
         a_hist: list[dict[str, Any]], b_hist: list[dict[str, Any]], max_b_lag_days: int = 3
@@ -6045,8 +6355,13 @@ def main() -> int:
     )
     t5yifr_h, t5yifr_src, t5yifr_code = pick_source("T5YIFR", t5yifr_fb, "Treasury", "5Y5Y_BE_DERIVED")
 
-    # Interbank money market rates & spreads: SOFR, EFFR, IORB, SOFR-IORB, DGS2-EFFR, ACM_TP10
+    # Interbank money market rates & spreads: SOFR, SOFR P75/P99 dispersion, EFFR, IORB, SOFR-IORB, DGS2-EFFR, ACM_TP10
     sofr_h, sofr_src, sofr_code = pick_source("SOFR", sofr_nyfed_pts, "NYFed", "SOFR_DAILY")
+    sofr_p75_h, sofr_p75_src, sofr_p75_code = pick_no_key_series("SOFR_P75", sofr_p75_pts, "NYFed", "SOFR_P75")
+    sofr_p99_h, sofr_p99_src, sofr_p99_code = pick_no_key_series("SOFR_P99", sofr_p99_pts, "NYFed", "SOFR_P99")
+    sofr_99_med_h, sofr_99_med_src, sofr_99_med_code = pick_no_key_series(
+        "SOFR_99_MEDIAN_SPREAD", sofr_99_med_pts, "NYFed", "SOFR_P99-SOFR"
+    )
     effr_h, effr_src, effr_code = pick_source("EFFR", effr_nyfed_pts, "NYFed", "EFFR_DAILY")
     iorb_h, iorb_src, iorb_code = pick_source("IORB", iorb_prates_pts, "Fed", "PRATES_RESBM_N.D")
     sofr_iorb_h = compute_spread_bps(sofr_h, iorb_h, max_b_lag_days=5)
@@ -6054,6 +6369,34 @@ def main() -> int:
     acm_tp10_h, acm_20y, acm_src, acm_code, acm_c20 = pick_source_long(
         "THREEFYTP10", acm_nyfed_pts, "NYFed", "ACMTP10", series_key="ACM_TP10"
     )
+
+    # Emergency Fed liquidity facilities: NY Fed SRF daily accepted (B USD) & Discount Window Primary Credit (B USD)
+    srf_h, srf_src, srf_code = pick_no_key_series(
+        "SRF_USAGE", srf_nyfed_pts, "NYFed", "SRF_OVERNIGHT_REPO_ACCEPTED_B_USD"
+    )
+    if fred_data.get("WLCFLPCL"):
+        wlcflpcl_h = dedupe_sort_points(
+            convert_millions_to_billions(fred_data["WLCFLPCL"], digits=3), HISTORY_CUTOFF_5Y
+        )
+        wlcflpcl_src, wlcflpcl_code = "FRED", "WLCFLPCL"
+    elif h41_raw.get("WLCFLPCL"):
+        if has_fred:
+            fallback_series_reasons["WLCFLPCL"] = "FRED WLCFLPCL 暂未返回，自动切换官方 Fed H.4.1 XML (RESPPALDP_N.WW)"
+        wlcflpcl_h = dedupe_sort_points(
+            convert_millions_to_billions(h41_raw["WLCFLPCL"], digits=3), HISTORY_CUTOFF_5Y
+        )
+        wlcflpcl_src, wlcflpcl_code = "Fed", "H.4.1_RESPPALDP_N.WW"
+    else:
+        cached_pcl = prev_v2_series.get("WLCFLPCL")
+        if cached_pcl and cached_pcl.get("history"):
+            if "WLCFLPCL" not in preserved_local_cache:
+                preserved_local_cache.append("WLCFLPCL")
+            wlcflpcl_h = cached_pcl["history"]
+            wlcflpcl_src = str(cached_pcl.get("source") or "FRED")
+            wlcflpcl_code = str(cached_pcl.get("source_series") or "WLCFLPCL")
+        else:
+            wlcflpcl_h, wlcflpcl_src, wlcflpcl_code = [], "FRED", "WLCFLPCL"
+    wlcflpcl_status_ov = "partial" if (0 < len(wlcflpcl_h) < 12) else None
 
     # WALCL (M USD): FRED primary, Fed H.4.1 XML full 5Y (fallback current HTML)
     walcl_h, walcl_src, walcl_code = pick_source("WALCL", h41_raw.get("WALCL", []), "Fed", "H.4.1_RESPPMA_N.WW")
@@ -6564,6 +6907,108 @@ def main() -> int:
             history=sofr_iorb_h,
             digits=1,
         ),
+        "SOFR_P75": build_series_v2(
+            series_id="SOFR_P75",
+            name="SOFR 75分位利率",
+            en_name="SOFR 75th Percentile Rate",
+            pillar="markets",
+            tier="market",
+            priority="secondary",
+            unit="%",
+            delta_unit="bps",
+            delta_scale=100.0,
+            frequency="daily",
+            source=sofr_p75_src,
+            source_series=sofr_p75_code,
+            direction_semantics="higher_is_tighter",
+            description="纽约联储 SOFR 成交量加权第 75 百分位利率（percentPercentile75，%），用于观察回购市场高分位边际融资成本。",
+            thresholds=[],
+            history=sofr_p75_h,
+            digits=2,
+        ),
+        "SOFR_P99": build_series_v2(
+            series_id="SOFR_P99",
+            name="SOFR 99分位利率",
+            en_name="SOFR 99th Percentile Rate",
+            pillar="markets",
+            tier="market",
+            priority="secondary",
+            unit="%",
+            delta_unit="bps",
+            delta_scale=100.0,
+            frequency="daily",
+            source=sofr_p99_src,
+            source_series=sofr_p99_code,
+            direction_semantics="higher_is_stress",
+            description="纽约联储 SOFR 成交量加权第 99 百分位利率（percentPercentile99，%），直接反映回购市场极端尾部高价抢钱成本。",
+            thresholds=[],
+            history=sofr_p99_h,
+            digits=2,
+        ),
+        "SOFR_99_MEDIAN_SPREAD": build_series_v2(
+            series_id="SOFR_99_MEDIAN_SPREAD",
+            name="SOFR 99th − 中位数离散度",
+            en_name="SOFR 99th Percentile minus Median Spread",
+            pillar="markets",
+            tier="market",
+            priority="primary",
+            unit="bps",
+            delta_unit="bps",
+            frequency="daily",
+            source=sofr_99_med_src,
+            source_series=sofr_99_med_code,
+            direction_semantics="higher_is_stress",
+            description="纽约联储 SOFR 尾部离散度 = (percentPercentile99 - percentRate) * 100（bps）：走阔意味着季末/税期/抵押品拥堵下出现水下尾部抢钱压力。",
+            thresholds=[
+                {"value": 10.0, "label": "10 bps 尾部抢钱观察线", "tone": "warning"},
+                {"value": 20.0, "label": "20 bps 尾部紧绷警戒线", "tone": "danger"},
+            ],
+            history=sofr_99_med_h,
+            digits=1,
+        ),
+        "SRF_USAGE": build_series_v2(
+            series_id="SRF_USAGE",
+            name="常备回购便利 SRF 每日用量",
+            en_name="NY Fed Standing Repo Facility (SRF) Daily Usage",
+            pillar="markets",
+            tier="market",
+            priority="primary",
+            unit="B USD",
+            delta_unit="B USD",
+            frequency="daily",
+            source=srf_src,
+            source_series=srf_code,
+            direction_semantics="higher_is_stress",
+            description="纽约联储常备回购便利（SRF）每日注水方向隔夜回购操作实际成交总额（十亿美元，B USD）。严格过滤 operationType=='Repo' 且 term=='Overnight'（排除 Reverse Repo 逆回购与 Small Value Exercise 演练），同日多笔求和；流动性充裕日 0.000 B USD 为真实有效零成交（status='ok'）。",
+            thresholds=[
+                {"value": 1.0, "label": "$1B SRF 启用观察线", "tone": "warning"},
+                {"value": 10.0, "label": "$10B 紧急注水警戒线", "tone": "danger"},
+            ],
+            history=srf_h,
+            digits=3,
+        ),
+        "WLCFLPCL": build_series_v2(
+            series_id="WLCFLPCL",
+            name="贴现窗口一级信贷余额 (Primary Credit)",
+            en_name="Fed Discount Window Primary Credit (WLCFLPCL)",
+            pillar="markets",
+            tier="market",
+            priority="primary",
+            unit="B USD",
+            delta_unit="B USD",
+            frequency="weekly",
+            source=wlcflpcl_src,
+            source_series=wlcflpcl_code,
+            direction_semantics="higher_is_stress",
+            description="美联储 H.4.1 贴现窗口一级信贷（Loans: Primary Credit，FRED WLCFLPCL / H.4.1 RESPPALDP_N.WW）周三余额，由官方原始百万美元（M USD）除以 1000 换算为十亿美元（B USD）；飙升标志存款机构紧迫流动性求助。",
+            thresholds=[
+                {"value": 10.0, "label": "$10B 贴现窗口观察线", "tone": "warning"},
+                {"value": 25.0, "label": "$25B 银行流动性压力警戒线", "tone": "danger"},
+            ],
+            history=wlcflpcl_h,
+            status_override=wlcflpcl_status_ov,
+            digits=3,
+        ),
         "WRESBAL": build_series_v2(
             series_id="WRESBAL",
             name="商业银行准备金余额",
@@ -6801,6 +7246,8 @@ def main() -> int:
     treasury_plumbing = {
         "source": "Treasury",
         "status": "ok" if (tga_daily_hist_b and auc_status == "ok") else ("partial" if (tga_daily_hist_b or auc_status == "ok") else "unavailable"),
+        "auction_tail_wi_status": "unavailable",
+        "auction_tail_wi_note": AUCTION_TAIL_UNAVAILABLE_NOTE,
         "tga_daily": tga_daily_obj,
         "issuance_mix_monthly": issuance_mix,
         "upcoming_auctions": upcoming_auctions,
@@ -7919,23 +8366,6 @@ def main() -> int:
     # -----------------------------------------------------------------------
     # 4B. Build Prop-Desk Vol Surface, CFTC COT & Cross-Asset Tape
     # -----------------------------------------------------------------------
-    def pick_no_key_series(
-        series_key: str,
-        live_pts: list[tuple[str, float]] | list[dict[str, Any]],
-        source_name: str,
-        source_code: str,
-    ) -> tuple[list[dict[str, Any]], str, str]:
-        if live_pts:
-            if isinstance(live_pts[0], dict):
-                return live_pts, source_name, source_code  # type: ignore[return-value]
-            return dedupe_sort_points(live_pts, HISTORY_CUTOFF_5Y), source_name, source_code  # type: ignore[arg-type]
-        cached = prev_v2_series.get(series_key)
-        if cached and cached.get("history"):
-            if series_key not in preserved_local_cache:
-                preserved_local_cache.append(series_key)
-            return cached["history"], str(cached.get("source") or source_name), str(cached.get("source_series") or source_code)
-        return [], source_name, source_code
-
     vix9d_h, vix9d_src, vix9d_code = pick_no_key_series("VIX9D", cboe_vol_raw.get("VIX9D", []), "CBOE", "VIX9D_CLOSE")
     vix3m_h, vix3m_src, vix3m_code = pick_no_key_series("VIX3M", cboe_vol_raw.get("VIX3M", []), "CBOE", "VIX3M_CLOSE")
     vvix_h, vvix_src, vvix_code = pick_no_key_series("VVIX", cboe_vol_raw.get("VVIX", []), "CBOE", "VVIX_CLOSE")
@@ -7965,6 +8395,14 @@ def main() -> int:
     cu_au_h, cu_au_src, cu_au_code = pick_no_key_series(
         "COPPER_GOLD_RATIO", cu_au_live, "Yahoo", "HG=F/GC=F*1000"
     )
+    smh_pts_live = yahoo_desk_raw.get("SMH", [])
+    smh_h, smh_src, smh_code = pick_no_key_series("SMH", smh_pts_live, "Yahoo", "SMH")
+    smh_spy_live = compute_ratio_series(
+        smh_pts_live, yahoo_desk_raw.get("SPY", []), scale=1.0, digits=4
+    )
+    smh_spy_h, smh_spy_src, smh_spy_code = pick_no_key_series("SMH_SPY_RATIO", smh_spy_live, "Yahoo", "SMH/SPY")
+    smh_rv20_live = compute_rolling_realized_vol(smh_pts_live, window=20, digits=2, min_date=HISTORY_CUTOFF_5Y)
+    smh_rv20_h, smh_rv20_src, smh_rv20_code = pick_no_key_series("SMH_RV_20D", smh_rv20_live, "Yahoo", "SMH_RV_20D")
 
     # Cross-asset FRED series (with 20Y structural stats on BAMLC0A0CM)
     dexjpus_h, dexjpus_src, dexjpus_code = pick_source("DEXJPUS", [], "FRED", "DEXJPUS")
@@ -7976,10 +8414,10 @@ def main() -> int:
         "status": "ok" if cboe_ok_cnt == 4 else ("partial" if cboe_ok_cnt > 0 else "unavailable"),
         "note": f"CBOE Vol Surface fetched {cboe_ok_cnt}/4 series (VIX9D/VIX3M/VVIX/SKEW).",
     }
-    yh_ok_cnt = sum(1 for arr in (move_h, iwm_spy_h, rsp_spy_h, cu_au_h) if arr)
+    yh_ok_cnt = sum(1 for arr in (move_h, iwm_spy_h, rsp_spy_h, cu_au_h, smh_h, smh_spy_h, smh_rv20_h) if arr)
     source_status["Yahoo_CrossAsset_MOVE"] = {
-        "status": "ok" if yh_ok_cnt == 4 else ("partial" if yh_ok_cnt > 0 else "unavailable"),
-        "note": f"Yahoo Finance fetched {yh_ok_cnt}/4 series (MOVE, IWM/SPY, RSP/SPY, Copper/Gold).",
+        "status": "ok" if yh_ok_cnt == 7 else ("partial" if yh_ok_cnt > 0 else "unavailable"),
+        "note": f"Yahoo Finance fetched {yh_ok_cnt}/7 series (MOVE, IWM/SPY, RSP/SPY, Copper/Gold, SMH, SMH/SPY, SMH 20D RV).",
     }
 
     # Build vol_curve_snapshot: align on latest common date if possible, else latest available per tenor
@@ -8250,6 +8688,63 @@ def main() -> int:
             thresholds=[],
             history=cu_au_h,
             digits=3,
+        ),
+        "SMH": build_series_v2(
+            series_id="SMH",
+            name="半导体 ETF 现货收盘价 (SMH)",
+            en_name="VanEck Semiconductor ETF Daily Close (SMH)",
+            pillar="desk",
+            tier="market",
+            priority="secondary",
+            unit="USD",
+            delta_unit="USD",
+            frequency="daily",
+            source=smh_src,
+            source_series=smh_code,
+            direction_semantics="higher_is_stronger",
+            description="VanEck 半导体行业 ETF（SMH）日频收盘价（USD），5Y 日频序列，作为 AI 算力与全球科技资本开支景气度的现货真钱透镜。",
+            thresholds=[],
+            history=smh_h,
+            digits=2,
+        ),
+        "SMH_SPY_RATIO": build_series_v2(
+            series_id="SMH_SPY_RATIO",
+            name="半导体 / 大盘相对强弱比 (SMH / SPY)",
+            en_name="Semiconductor / S&P 500 ETF Ratio (SMH / SPY)",
+            pillar="desk",
+            tier="market",
+            priority="primary",
+            unit="ratio",
+            delta_unit="ratio",
+            frequency="daily",
+            source=smh_spy_src,
+            source_series=smh_spy_code,
+            direction_semantics="higher_is_stronger",
+            description="VanEck 半导体 ETF（SMH）除以标普 500 ETF（SPY）按共同交易日严格对齐的相对强弱比，监测 AI 与半导体周期相对大盘的超额动量。",
+            thresholds=[],
+            history=smh_spy_h,
+            digits=4,
+        ),
+        "SMH_RV_20D": build_series_v2(
+            series_id="SMH_RV_20D",
+            name="SMH 20日年化实现波动率 (20D RV)",
+            en_name="SMH 20-Day Annualized Realized Volatility",
+            pillar="desk",
+            tier="market",
+            priority="primary",
+            unit="%",
+            delta_unit="pp",
+            frequency="daily",
+            source=smh_rv20_src,
+            source_series=smh_rv20_code,
+            direction_semantics="higher_is_stress",
+            description="SMH 滚动 20 个交易日对数收益率年化实现波动率：std(ln(P_t / P_{t-1}), ddof=1) * sqrt(252) * 100（%），与 SPY 波动率锥 20D RV 公式完全一致。",
+            thresholds=[
+                {"value": 30.0, "label": "30% 波动偏高观察线", "tone": "warning"},
+                {"value": 45.0, "label": "45% 高波动警戒线", "tone": "danger"},
+            ],
+            history=smh_rv20_h,
+            digits=2,
         ),
         "DEXJPUS": build_series_v2(
             series_id="DEXJPUS",
@@ -8785,6 +9280,13 @@ def main() -> int:
             "unavailable": unav_n,
             "fred_api_key_configured": has_fred,
             "preserved_local_cache": preserved_local_cache,
+            "subfields_unavailable": [
+                {
+                    "path": "markets-liquidity.json#treasury_plumbing.recent_key_auctions[].tail_bps",
+                    "status": "unavailable",
+                    "reason": AUCTION_TAIL_UNAVAILABLE_NOTE,
+                }
+            ],
         },
         "api_contract": build_api_contract(DATA_DIR),
     }
@@ -8795,7 +9297,7 @@ def main() -> int:
     write_json_file("manifest.json", manifest_doc)
 
     # Print clear summary for CLI / CI logs
-    print(f"Generated v4.1 hardening datasets as of {as_of_date} (FRED_API_KEY={has_fred}).")
+    print(f"Generated v4.2 underwater-liquidity & SMH datasets as of {as_of_date} (FRED_API_KEY={has_fred}).")
     print(f"Coverage: total={len(all_unique_series)}, ok={ok_n}, partial={part_n}, unavailable={unav_n}")
     for sid in sorted(all_unique_series.keys()):
         s = all_unique_series[sid]
