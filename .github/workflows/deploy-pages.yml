@@ -69,6 +69,11 @@ jobs:
                   shutil.copytree(src, dst)
               else:
                   shutil.copy2(src, dst)
+
+          # Explicitly copy root CNAME so custom domain binding is preserved on Pages deploy
+          if not os.path.isfile("CNAME"):
+              raise SystemExit("Missing root CNAME file required for custom domain Pages deploy")
+          shutil.copy2("CNAME", os.path.join("_site", "CNAME"))
           PY
 
       - name: Configure Pages

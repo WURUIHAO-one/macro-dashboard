@@ -5696,7 +5696,8 @@ def compute_divergence_radar(
     return divergences, divergence_summary
 
 
-API_CONTRACT_BASE_URL = "https://wuruihao-one.github.io/macro-dashboard/data/"
+# Custom domain primary endpoint (legacy https://wuruihao-one.github.io/macro-dashboard/ auto-301 redirects via GitHub Pages)
+API_CONTRACT_BASE_URL = "https://macro.willer.top/data/"
 
 
 def build_api_contract(data_dir: str, manifest_bytes: int = 0) -> dict[str, Any]:

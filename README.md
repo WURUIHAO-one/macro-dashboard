@@ -2,6 +2,11 @@
 
 美国核心宏观经济数据纯静态看板，采用**模板与数据彻底分离**架构，支持 **GitHub Actions 云端定时拉取官方数据 + GitHub Pages 自动发布**（无需前端构建步骤）。
 
+## 在线访问
+
+- **主访问地址**：`https://macro.willer.top/`（原 `https://wuruihao-one.github.io/macro-dashboard/` 由 GitHub Pages 自动 301 重定向）
+- **静态只读数据清单（AI Agent API 入口）**：`https://macro.willer.top/data/manifest.json`（详见 [docs/api-contract.md](docs/api-contract.md)）
+
 ## 核心结构
 
 - `index.html`：前端页面外壳与渲染引擎（改排版/UI 只动前端文件，绝不影响数据）
