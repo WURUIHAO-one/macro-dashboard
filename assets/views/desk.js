@@ -8,6 +8,7 @@ import {
   isSeriesAvailable,
   getSeries,
   getAlignedPair,
+  getValueOnDate,
   getUnavailableHint,
   renderSeriesValue,
   inferDecimals,
@@ -108,6 +109,11 @@ export function renderDeskView(root) {
   // Strict same-date alignment for derived vol ratios & spreads (eliminates cross-day arithmetic mismatch)
   const aligned3m = getAlignedPair(vix, vix3m);
   const aligned9d = getAlignedPair(vix9d, vix);
+  const usJpDate = (usJpSpread && usJpSpread.latest && usJpSpread.latest.date) || null;
+  const jp10yOnUsJp = getValueOnDate(jp10y, usJpDate);
+  const deskUsJpSub = jp10yOnUsJp && usJpDate
+    ? `JP10Y ${formatValue(jp10yOnUsJp.value, '%', 3)} (${usJpDate.slice(5)})`
+    : (isSeriesAvailable(jp10y) ? 'JP10Y ' + formatValue(jp10y.latest.value, '%', 3) : formatSeriesDelta(usJpSpread));
 
   // Term structure badge (Contango vs Backwardation)
   const r3mVal = aligned3m && isNum(aligned3m.ratio)
@@ -392,12 +398,13 @@ export function renderDeskView(root) {
         )
       : '') +
     kpiRibbonItem('USD / JPY 汇率', renderSeriesValue(dexjpus), isSeriesAvailable(dexjpus) ? formatSeriesDelta(dexjpus) : '待 FRED Key', 'anchor') +
-    kpiRibbonItem('美日 10Y 利差', renderSeriesValue(usJpSpread), isSeriesAvailable(jp10y) ? 'JP10Y ' + formatValue(jp10y.latest.value, '%', 2) : formatSeriesDelta(usJpSpread), 'warn') +
+    kpiRibbonItem('美日 10Y 利差', renderSeriesValue(usJpSpread), deskUsJpSub, 'warn') +
     '</div>' +
     (hasCdx
-      ? '<div class="cdx-disclosure-note tabular" id="desk-cdx-disclosure">' + escapeHtml(cdxDisclosureText) + '</div>'
+      ? '<div class="cdx-disclosure-note tabular" id="desk-cdx-disclosure"' + (state.deskCreditTab === 'cdx' ? '' : ' hidden') + '>' + escapeHtml(cdxDisclosureText) + '</div>'
       : '') +
     '<div class="chart-host" id="chart-desk-credit-fx"></div>' +
+    '<div id="desk-credit-pct-host"' + (state.deskCreditTab === 'oas' ? '' : ' hidden') + '>' +
     C.renderPercentileBarHTML(
       igOas && igOas.latest ? igOas.latest.percentile_5y : null,
       igOas && igOas.latest ? igOas.latest.percentile_3y : null,
@@ -409,6 +416,7 @@ export function renderDeskView(root) {
         isFred3yCap: true
       }
     ) +
+    '</div>' +
     '</div>' +
     '</div>' +
     // Compact SMH Semiconductor Spot Lens row (SMH/SPY relative strength & SMH 20D RV)
@@ -663,6 +671,10 @@ function bindDeskInteractions(desk) {
       if (titleEl) titleEl.textContent = getDeskCreditTitle();
       const subEl = document.getElementById('desk-credit-sub');
       if (subEl) subEl.textContent = getDeskCreditSub();
+      const discEl = document.getElementById('desk-cdx-disclosure');
+      if (discEl) discEl.hidden = state.deskCreditTab !== 'cdx';
+      const pctHost = document.getElementById('desk-credit-pct-host');
+      if (pctHost) pctHost.hidden = state.deskCreditTab !== 'oas';
       drawDeskCreditFxChart(desk);
     });
   }

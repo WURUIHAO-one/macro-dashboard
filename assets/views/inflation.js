@@ -118,7 +118,7 @@ export function renderInflationView(root) {
     '<div class="sheet-header">' +
     '<div class="sheet-title-group">' +
     '<h4 class="sheet-title">2Y − 5Y5Y 通胀预期斜率（INFL_EXP_SLOPE）</h4>' +
-    '<p class="sheet-subtitle tabular">参考零轴 0.00pp · 正值=短期冲击偏高 · 负值=远期锚偏高</p>' +
+    '<p class="sheet-subtitle tabular">参考零轴 0.00pp · 对比当月月均 T5YIFR · 正值=短期冲击偏高 · 负值=远期锚偏高</p>' +
     '</div>' +
     '</div>' +
     '<div class="kpi-ribbon">' +

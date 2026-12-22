@@ -22,6 +22,7 @@ from __future__ import annotations
 import concurrent.futures
 import csv
 import datetime
+from decimal import Decimal, ROUND_HALF_UP
 import email.utils
 import gzip
 import html
@@ -206,6 +207,35 @@ def clean_zero(val: float, digits: int | None = None) -> float:
     if abs(num) < 1e-12 or num == 0.0:
         return 0.0
     return num
+
+
+def fmt_sep_rate(val: float | None) -> str:
+    """Format Fed policy / SEP rate with exact 0.125% precision (3dp if non-zero thousandths, else 2dp; half-up)."""
+    if val is None or not math.isfinite(float(val)):
+        return "N/A"
+    d3 = Decimal(str(float(val))).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+    if d3 == 0:
+        d3 = Decimal("0.000")
+    thousandths = int((abs(d3) * Decimal("1000")) % Decimal("10"))
+    if thousandths != 0:
+        return f"{d3:.3f}%"
+    d2 = d3.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return f"{d2:.2f}%"
+
+
+def fmt_gap_bp(val: float | None, suffix: str = "bp") -> str:
+    """Format market-vs-SEP bps gap with exact 0.5bp/0.1bp half-up precision (no Python banker's rounding)."""
+    if val is None or not math.isfinite(float(val)):
+        return "N/A"
+    d1 = Decimal(str(float(val))).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+    if d1 == 0:
+        return f"0{suffix}"
+    sign = "+" if d1 > 0 else "-"
+    abs_d1 = abs(d1)
+    tenths = int((abs_d1 * Decimal("10")) % Decimal("10"))
+    if tenths == 0:
+        return f"{sign}{int(abs_d1)}{suffix}"
+    return f"{sign}{abs_d1:.1f}{suffix}"
 
 
 def rnum(val: float | None, digits: int = 2) -> float | None:
@@ -2066,16 +2096,13 @@ def build_market_implied_path(
 
     multi_parts: list[str] = []
     if gap_next_yr_bps is not None:
-        s1 = "+" if gap_next_yr_bps > 0 else ""
-        multi_parts.append(f"{next_yr_str} {s1}{gap_next_yr_bps:.0f}bp")
+        multi_parts.append(f"{next_yr_str} {fmt_gap_bp(gap_next_yr_bps, 'bp')}")
     if gap_yr2_bps is not None:
-        s2 = "+" if gap_yr2_bps > 0 else ""
-        multi_parts.append(f"{yr2_str} {s2}{gap_yr2_bps:.0f}bp")
+        multi_parts.append(f"{yr2_str} {fmt_gap_bp(gap_yr2_bps, 'bp')}")
     multi_horizon_gap_label = " · ".join(multi_parts) if multi_parts else "暂缺"
 
     gap_label = "暂缺"
     if dominant_gap_bps is not None:
-        sign_s = "+" if dominant_gap_bps > 0 else ""
         if abs(dominant_gap_bps) >= 25.0:
             dir_txt = "市场较点阵图偏鹰" if dominant_gap_bps > 0 else "市场较点阵图偏鸽"
             gap_label = f"{multi_horizon_gap_label} / {dir_txt}"
@@ -2085,8 +2112,7 @@ def build_market_implied_path(
         else:
             gap_label = f"{multi_horizon_gap_label} / 市场与点阵图基本一致"
     elif gap_bps is not None:
-        sign_s = "+" if gap_bps > 0 else ""
-        gap_label = f"{sign_s}{gap_bps:.0f} bps"
+        gap_label = fmt_gap_bp(gap_bps, " bps")
 
     src_code = "CME_ZQ_Futures" if use_zq else "Treasury_Forward_Fallback"
     has_sr3 = mkt_yr2_inst_type == "CME_SOFR_Futures"
@@ -5822,17 +5848,17 @@ def compute_divergence_radar(
         target_range = (fomc_structured or {}).get("range_text") or (fomc_structured or {}).get("target_range")
         sep_parts: list[str] = []
         if sep_cmp_val is not None:
-            sep_parts.append(f"{sep_cmp_yr} {sep_cmp_val:.2f}%")
+            sep_parts.append(f"{sep_cmp_yr} {fmt_sep_rate(sep_cmp_val)}")
         if sep_2028_val is not None:
-            sep_parts.append(f"{yr2_str} {sep_2028_val:.2f}%")
+            sep_parts.append(f"{yr2_str} {fmt_sep_rate(sep_2028_val)}")
         left_prefix = f"FOMC {target_range} · " if target_range else ""
         left_v_str = f"{left_prefix}SEP {' / '.join(sep_parts)}"
 
         right_parts: list[str] = []
         if mkt_cmp_val is not None and gap_2027 is not None:
-            right_parts.append(f"{sep_cmp_yr} {mkt_cmp_val:.2f}% ({gap_2027:+.0f}bp)")
+            right_parts.append(f"{sep_cmp_yr} {fmt_sep_rate(mkt_cmp_val)} ({fmt_gap_bp(gap_2027, 'bp')})")
         if mkt_2028_val is not None and gap_2028 is not None:
-            right_parts.append(f"{yr2_str} {mkt_2028_val:.2f}% ({gap_2028:+.0f}bp)")
+            right_parts.append(f"{yr2_str} {fmt_sep_rate(mkt_2028_val)} ({fmt_gap_bp(gap_2028, 'bp')})")
         right_v_str = " · ".join(right_parts)
 
         dom_yr, dom_gap, dom_streak = max(gap_candidates, key=lambda x: abs(x[1]))
@@ -5846,15 +5872,15 @@ def compute_divergence_radar(
             )
             p1_st, p1_lbl = "divergence", "显著背离"
             p1_note = (
-                f"期货隐含路径与 FOMC {div_yr} 点阵图中位数偏离 {div_gap:+.0f} bps，"
+                f"期货隐含路径与 FOMC {div_yr} 点阵图中位数偏离 {fmt_gap_bp(div_gap, ' bps')}，"
                 f"已连续 {div_st} 个交易日突破 40 bps 硬阈值。"
             )
         elif max_abs_gap >= 25.0:
             p1_st, p1_lbl = "mild_split", "轻度分化"
             p1_note = (
-                f"多期限核验显示 {dom_yr} 期货定价与 FOMC 点阵图存在 {dom_gap:+.0f} bps 预期差"
-                f"（{sep_cmp_yr}: {gap_2027:+.0f}bp"
-                + (f"，{yr2_str}: {gap_2028:+.0f}bp" if gap_2028 is not None else "")
+                f"多期限核验显示 {dom_yr} 期货定价与 FOMC 点阵图存在 {fmt_gap_bp(dom_gap, ' bps')} 预期差"
+                f"（{sep_cmp_yr}: {fmt_gap_bp(gap_2027, 'bp')}"
+                + (f"，{yr2_str}: {fmt_gap_bp(gap_2028, 'bp')}" if gap_2028 is not None else "")
                 + "），尚未触发 >=40 bps 且持续 >=5 日的显著背离红灯。"
             )
         else:
@@ -5862,7 +5888,7 @@ def compute_divergence_radar(
             p1_note = (
                 f"市场期货隐含路径（{mkt_cmp_c}"
                 + (f" / {mkt_2028_c}" if mkt_2028_val is not None else "")
-                + f"）与 FOMC 点阵图最大偏离仅 {dom_gap:+.0f} bps（{dom_yr}），政策锚与市场定价基本对齐。"
+                + f"）与 FOMC 点阵图最大偏离仅 {fmt_gap_bp(dom_gap, ' bps')}（{dom_yr}），政策锚与市场定价基本对齐。"
             )
         p1_left_tone = "anchor"
         p1_right_tone = "hot" if dom_gap >= 25.0 else ("cool" if dom_gap <= -25.0 else "anchor")

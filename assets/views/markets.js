@@ -20,7 +20,11 @@ import {
   renderUpcomingAuctionsTableHTML,
   getEventTimestampMs,
   formatCountdown,
-  getUpcomingTier1Events
+  getUpcomingTier1Events,
+  getAlignedPair,
+  getValueOnDate,
+  getCommonLatestDate,
+  formatSepRate
 } from '../core.js';
 
 const { isNum, toNum, escapeHtml, formatValue, formatSignedDelta } = C;
@@ -85,17 +89,69 @@ export function renderMarketsView(root) {
   const latestActionText = fomc.action || fomc.latest_action || '';
   const isNetLiqPartial = (netLiq && netLiq.status === 'partial') || (walcl && walcl.status === 'partial');
 
-  // TGA facts
-  const tgaValStr = tgaDaily && isNum(tgaDaily.balance_b_usd) ? formatValue(tgaDaily.balance_b_usd, '$B', 1) : 'N/A';
+  // TGA facts (2dp precision matching #pulse)
+  const tgaValStr = tgaDaily && isNum(tgaDaily.balance_b_usd) ? formatValue(tgaDaily.balance_b_usd, '$B', 2) : 'N/A';
   const tgaD1w = tgaDaily && isNum(tgaDaily.delta_1w_b_usd) ? toNum(tgaDaily.delta_1w_b_usd) : null;
   const tgaD4w = tgaDaily && isNum(tgaDaily.delta_4w_b_usd) ? toNum(tgaDaily.delta_4w_b_usd) : null;
   const tgaDirectionBadge = tgaD4w !== null
     ? (tgaD4w > 0
-        ? `<span class="status-stamp is-hot">近 4 周财政抽水 ${escapeHtml(formatSignedDelta(tgaD4w, '$B', 1))}</span>`
+        ? `<span class="status-stamp is-hot">近 4 周财政抽水 ${escapeHtml(formatSignedDelta(tgaD4w, '$B', 2))}</span>`
         : tgaD4w < 0
-          ? `<span class="status-stamp is-cool">近 4 周财政放水 ${escapeHtml(formatSignedDelta(tgaD4w, '$B', 1))}</span>`
+          ? `<span class="status-stamp is-cool">近 4 周财政放水 ${escapeHtml(formatSignedDelta(tgaD4w, '$B', 2))}</span>`
           : '<span class="status-stamp">近 4 周基本持平</span>')
     : '<span class="status-stamp">待同步 TGA 日频数据</span>';
+
+  // Same-date aligned Net Liquidity KPI components (H.4.1 Wednesday anchor)
+  const netLiqDate = (netLiq && netLiq.latest && netLiq.latest.date) || null;
+  const walclAligned = getValueOnDate(walcl, netLiqDate);
+  const tgaAligned = getValueOnDate(tgaSer, netLiqDate);
+  const rrpAligned = getValueOnDate(rrp, netLiqDate);
+  const rrpLatestDate = (rrp && rrp.latest && rrp.latest.date) || null;
+  const rrpAlignedValHtml = rrpAligned
+    ? escapeHtml(formatValue(rrpAligned.value, rrp && rrp.unit ? rrp.unit : 'B USD', 2))
+    : renderSeriesValue(rrp);
+  const rrpAlignedSub = rrpAligned && netLiqDate
+    ? (rrpLatestDate && rrpLatestDate !== netLiqDate && isSeriesAvailable(rrp)
+        ? `对齐日 ${netLiqDate.slice(5)} · 最新 ${rrpLatestDate.slice(5)} ${formatValue(rrp.latest.value, rrp.unit || 'B USD', 2)}`
+        : `对齐日 ${netLiqDate.slice(5)}`)
+    : formatSeriesDelta(rrp);
+
+  // Same-date aligned 2Y / 10Y / Spreads KPI strip
+  const ratesAlignedDate = getCommonLatestDate([dgs2, dgs10, t10y2y, t10y3m]);
+  const dgs2Al = getValueOnDate(dgs2, ratesAlignedDate);
+  const dgs10Al = getValueOnDate(dgs10, ratesAlignedDate);
+  const t10y2yAl = getValueOnDate(t10y2y, ratesAlignedDate);
+  const t10y3mAl = getValueOnDate(t10y3m, ratesAlignedDate);
+  const t10y2yLatestDate = (t10y2y && t10y2y.latest && t10y2y.latest.date) || null;
+  const ratesAlignSub = ratesAlignedDate
+    ? `对齐日 ${ratesAlignedDate}` + (t10y2yLatestDate && t10y2yLatestDate !== ratesAlignedDate && isSeriesAvailable(t10y2y)
+        ? ` · 最新 ${t10y2yLatestDate.slice(5)} 10Y-2Y ${formatSignedDelta(t10y2y.latest.value, 'pp', 2)}`
+        : '')
+    : '';
+  const t10y2yDispVal = t10y2yAl
+    ? escapeHtml(formatSignedDelta(t10y2yAl.value, 'pp', 2))
+    : (isSeriesAvailable(t10y2y) ? escapeHtml(formatSignedDelta(t10y2y.latest.value, 'pp', 2)) : '<span class="tone-neutral">N/A</span>');
+  const t10y3mDispVal = t10y3mAl
+    ? escapeHtml(formatSignedDelta(t10y3mAl.value, 'pp', 2))
+    : (isSeriesAvailable(t10y3m) ? escapeHtml(formatSignedDelta(t10y3m.latest.value, 'pp', 2)) : '<span class="tone-neutral">N/A</span>');
+  const t10y2yAlDelta = (t10y2yAl && isNum(t10y2yAl.prevValue))
+    ? formatSignedDelta((t10y2yAl.value - t10y2yAl.prevValue) * 100, 'bp', 0)
+    : formatSeriesDelta(t10y2y);
+  const t10y3mAlDelta = (t10y3mAl && isNum(t10y3mAl.prevValue))
+    ? formatSignedDelta((t10y3mAl.value - t10y3mAl.prevValue) * 100, 'bp', 0)
+    : formatSeriesDelta(t10y3m);
+
+  // Same-date aligned US10Y - JP10Y KPI strip
+  const usJpPair = getAlignedPair(dgs10, jp10y);
+  const usJpDate = (usJpSpread && usJpSpread.latest && usJpSpread.latest.date) || (usJpPair && usJpPair.date) || null;
+  const dgs10UsJp = getValueOnDate(dgs10, usJpDate);
+  const jp10yUsJp = getValueOnDate(jp10y, usJpDate);
+  const jp10yLatestDate = (jp10y && jp10y.latest && jp10y.latest.date) || null;
+  const usJpSubNote = (usJpDate ? `对齐日 ${usJpDate}` : '对齐日 N/A') +
+    ' · 日本财务省 MOF 官方日债 CSV' +
+    (jp10yLatestDate && usJpDate && jp10yLatestDate !== usJpDate && isSeriesAvailable(jp10y)
+      ? ` · 最新 JP10Y (${jp10yLatestDate.slice(5)}) ${formatValue(jp10y.latest.value, '%', 3)}`
+      : '');
 
   // Latest issuance bills share
   const latestIss = issuanceMix.length > 0 ? issuanceMix[issuanceMix.length - 1] : null;
@@ -239,11 +295,11 @@ export function renderMarketsView(root) {
     '</div>' +
     '<div class="data-sheet">' +
     readingGuideHTML('净流动性 = 联储总资产（WALCL）− 财政部一般账户（TGA）− 隔夜逆回购（ON RRP）。资产端扩表或 TGA / ON RRP 下降均客观转化为银行体系准备金扩张。') +
-    '<div class="kpi-ribbon">' +
-    kpiRibbonItem('净流动性 NET_LIQUIDITY', renderSeriesValue(netLiq), formatSeriesDelta(netLiq), inferSeriesTone(netLiq)) +
-    kpiRibbonItem('联储总资产 WALCL', renderSeriesValue(walcl), formatSeriesDelta(walcl), 'anchor') +
-    kpiRibbonItem('财政部账户 TGA', renderSeriesValue(tgaSer), formatSeriesDelta(tgaSer), 'warn') +
-    kpiRibbonItem('隔夜逆回购 ON RRP', renderSeriesValue(rrp), formatSeriesDelta(rrp), 'neutral') +
+    '<div class="kpi-ribbon" id="netliq-kpi-ribbon">' +
+    kpiRibbonItem('净流动性 NET_LIQUIDITY', renderSeriesValue(netLiq), formatSeriesDelta(netLiq) + (netLiqDate ? ' · 对齐日 ' + netLiqDate.slice(5) : ''), inferSeriesTone(netLiq)) +
+    kpiRibbonItem('联储总资产 WALCL', walclAligned ? escapeHtml(formatValue(walclAligned.value, walcl && walcl.unit ? walcl.unit : 'M USD', undefined)) : renderSeriesValue(walcl), formatSeriesDelta(walcl), 'anchor') +
+    kpiRibbonItem('财政部账户 TGA', tgaAligned ? escapeHtml(formatValue(tgaAligned.value, tgaSer && tgaSer.unit ? tgaSer.unit : 'M USD', undefined)) : renderSeriesValue(tgaSer), formatSeriesDelta(tgaSer), 'warn') +
+    kpiRibbonItem('隔夜逆回购 ON RRP', rrpAlignedValHtml, rrpAlignedSub, 'neutral') +
     '</div>' +
     '<div class="chart-legend" id="legend-netliq"></div>' +
     '<div class="chart-host" id="chart-netliq"></div>' +
@@ -365,8 +421,8 @@ export function renderMarketsView(root) {
     readingGuideHTML('TGA 账户上升 = 财政发债/收税从市场抽水；TGA 下降 = 财政支出向银行体系放水，日频变化领先周频联储资产表。') +
     '<div class="kpi-ribbon">' +
     kpiRibbonItem('TGA 最新余额', escapeHtml(tgaValStr), '', 'anchor') +
-    kpiRibbonItem('近 1 周净变动', tgaD1w !== null ? escapeHtml(formatSignedDelta(tgaD1w, '$B', 1)) : 'N/A', tgaD1w !== null ? (tgaD1w > 0 ? '抽水' : tgaD1w < 0 ? '放水' : '持平') : '', tgaD1w > 0 ? 'hot' : tgaD1w < 0 ? 'cool' : 'neutral') +
-    kpiRibbonItem('近 4 周净变动', tgaD4w !== null ? escapeHtml(formatSignedDelta(tgaD4w, '$B', 1)) : 'N/A', tgaD4w !== null ? (tgaD4w > 0 ? '抽水' : tgaD4w < 0 ? '放水' : '持平') : '', tgaD4w > 0 ? 'hot' : tgaD4w < 0 ? 'cool' : 'neutral') +
+    kpiRibbonItem('近 1 周净变动', tgaD1w !== null ? escapeHtml(formatSignedDelta(tgaD1w, '$B', 2)) : 'N/A', tgaD1w !== null ? (tgaD1w > 0 ? '抽水' : tgaD1w < 0 ? '放水' : '持平') : '', tgaD1w > 0 ? 'hot' : tgaD1w < 0 ? 'cool' : 'neutral') +
+    kpiRibbonItem('近 4 周净变动', tgaD4w !== null ? escapeHtml(formatSignedDelta(tgaD4w, '$B', 2)) : 'N/A', tgaD4w !== null ? (tgaD4w > 0 ? '抽水' : tgaD4w < 0 ? '放水' : '持平') : '', tgaD4w > 0 ? 'hot' : tgaD4w < 0 ? 'cool' : 'neutral') +
     '</div>' +
     '<div class="chart-host" id="chart-tga-daily"></div>' +
     '</div>' +
@@ -421,6 +477,7 @@ export function renderMarketsView(root) {
     '<div class="sheet-header">' +
     '<div class="sheet-title-group">' +
     '<h4 class="sheet-title">' + (state.ratesMode === 'levels' ? '2Y vs 10Y 美债名义收益率' : '美债期限利差（10Y-2Y & 10Y-3M）') + '</h4>' +
+    (ratesAlignSub ? '<p class="sheet-subtitle tabular">' + escapeHtml(ratesAlignSub) + '</p>' : '') +
     '</div>' +
     '<div class="segmented-control" id="rates-mode-ctrl">' +
     '<button type="button" class="seg-btn' + (state.ratesMode === 'levels' ? ' is-active' : '') + '" data-rates="levels">利率水平</button>' +
@@ -428,11 +485,11 @@ export function renderMarketsView(root) {
     '</div>' +
     '</div>' +
     readingGuideHTML('2Y 美债锚定市场对未来政策路径定价，10Y 锚定长期名义折现率；利差跌破 0.00% 虚线即进入倒挂区间。') +
-    '<div class="kpi-ribbon">' +
-    kpiRibbonItem('2Y 美债 DGS2', renderSeriesValue(dgs2), formatSeriesDelta(dgs2), 'anchor') +
-    kpiRibbonItem('10Y 美债 DGS10', renderSeriesValue(dgs10), formatSeriesDelta(dgs10), 'anchor') +
-    kpiRibbonItem('10Y-2Y 利差', renderSeriesValue(t10y2y), formatSeriesDelta(t10y2y), inferSeriesTone(t10y2y)) +
-    kpiRibbonItem('10Y-3M 利差', renderSeriesValue(t10y3m), formatSeriesDelta(t10y3m), inferSeriesTone(t10y3m)) +
+    '<div class="kpi-ribbon" id="rates-kpi-ribbon">' +
+    kpiRibbonItem('2Y 美债 DGS2', dgs2Al ? escapeHtml(formatValue(dgs2Al.value, '%', 2)) : renderSeriesValue(dgs2), formatSeriesDelta(dgs2), 'anchor') +
+    kpiRibbonItem('10Y 美债 DGS10', dgs10Al ? escapeHtml(formatValue(dgs10Al.value, '%', 2)) : renderSeriesValue(dgs10), formatSeriesDelta(dgs10), 'anchor') +
+    kpiRibbonItem('10Y-2Y 利差', t10y2yDispVal, t10y2yAlDelta, inferSeriesTone(t10y2y)) +
+    kpiRibbonItem('10Y-3M 利差', t10y3mDispVal, t10y3mAlDelta, inferSeriesTone(t10y3m)) +
     '</div>' +
     '<div class="chart-host" id="chart-rates"></div>' +
     C.renderPercentileBarHTML(
@@ -491,7 +548,7 @@ export function renderMarketsView(root) {
     kpiRibbonItem('2Y − EFFR 利差', isSeriesAvailable(dgs2Effr) ? escapeHtml(formatSignedDelta(dgs2Effr.latest.value, 'bp', 0)) : 'N/A', formatSeriesDelta(dgs2Effr), deVal !== null && deVal > 15 ? 'hot' : deVal !== null && deVal < -15 ? 'cool' : 'anchor') +
     kpiRibbonItem('2Y 美债收益率', renderSeriesValue(dgs2), '', 'anchor') +
     kpiRibbonItem('当前 EFFR', renderSeriesValue(effr), '', 'neutral') +
-    kpiRibbonItem('SEP 2027 中位数', sep2027 ? escapeHtml(formatValue(sep2027.median, '%', 2)) : 'N/A', 'FOMC 点阵图对照', 'warn') +
+    kpiRibbonItem('SEP 2027 中位数', sep2027 ? escapeHtml(formatSepRate(sep2027.median)) : 'N/A', 'FOMC 点阵图对照', 'warn') +
     '</div>' +
     '<div class="chart-host" id="chart-dgs2-effr"></div>' +
     '</div>' +
@@ -559,7 +616,7 @@ export function renderMarketsView(root) {
     '<div class="sheet-header">' +
     '<div class="sheet-title-group">' +
     '<h4 class="sheet-title">美日 10Y 利差（US10Y − JP10Y · 套息传导）</h4>' +
-    '<p class="sheet-subtitle tabular">对齐日 ' + escapeHtml((usJpSpread && usJpSpread.latest && usJpSpread.latest.date) || 'N/A') + ' · 日本财务省 MOF 官方日债 CSV</p>' +
+    '<p class="sheet-subtitle tabular">' + escapeHtml(usJpSubNote) + '</p>' +
     '</div>' +
     '<div class="card-head-badges">' +
     renderProvenanceBadge(usJpSpread) +
@@ -567,10 +624,10 @@ export function renderMarketsView(root) {
     '</div>' +
     '</div>' +
     readingGuideHTML('美日 10 年期国债利差（DGS10 − 日本财务省官方 10Y JGB，按完全相同交易日严格对齐）是日元套息交易（Carry Trade）与全球跨境流动性再定价的核心驱动尺。') +
-    '<div class="kpi-ribbon">' +
+    '<div class="kpi-ribbon" id="usjp-kpi-ribbon">' +
     kpiRibbonItem('US10Y − JP10Y 利差', renderSeriesValue(usJpSpread, { decimals: 2 }), formatSeriesDelta(usJpSpread), 'warn') +
-    kpiRibbonItem('美国 10Y (DGS10)', renderSeriesValue(dgs10), '', 'anchor') +
-    kpiRibbonItem('日本 10Y (JP10Y)', renderSeriesValue(jp10y, { decimals: 3 }), formatSeriesDelta(jp10y), inferSeriesTone(jp10y)) +
+    kpiRibbonItem('美国 10Y (DGS10)', dgs10UsJp ? escapeHtml(formatValue(dgs10UsJp.value, '%', 2)) : renderSeriesValue(dgs10), usJpDate ? '对齐日 ' + usJpDate.slice(5) : '', 'anchor') +
+    kpiRibbonItem('日本 10Y (JP10Y)', jp10yUsJp ? escapeHtml(formatValue(jp10yUsJp.value, '%', 3)) : renderSeriesValue(jp10y, { decimals: 3 }), usJpDate ? '对齐日 ' + usJpDate.slice(5) : formatSeriesDelta(jp10y), inferSeriesTone(jp10y)) +
     '</div>' +
     '<div class="chart-host" id="chart-markets-usjp"></div>' +
     C.renderPercentileBarHTML(usJpSpread && usJpSpread.latest ? usJpSpread.latest.percentile_5y : null, usJpSpread && usJpSpread.latest ? usJpSpread.latest.percentile_3y : null, 'anchor') +

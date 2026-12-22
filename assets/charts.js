@@ -88,15 +88,36 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
     const d = decimals != null && Number.isFinite(Number(decimals))
       ? Math.max(0, Math.min(12, Math.floor(Number(decimals))))
       : 10;
-    const rounded = Number(n.toFixed(d));
+    const factor = Math.pow(10, d);
+    const rounded = (n < 0 ? -1 : 1) * Math.round((Math.abs(n) + 1e-12) * factor) / factor;
     if (Math.abs(rounded) < 1e-12 || Object.is(rounded, -0)) return 0;
     return rounded;
+  }
+
+  function formatSepRate(val) {
+    if (!isNum(val)) return 'N/A';
+    const n = normalizeZero(val, 3);
+    const thou = Math.round(Math.abs(n) * 1000) % 10;
+    const dec = thou !== 0 ? 3 : 2;
+    return normalizeZero(n, dec).toFixed(dec) + '%';
+  }
+
+  function formatGapBp(val, suffix) {
+    if (!isNum(val)) return 'N/A';
+    const suf = suffix != null ? String(suffix) : 'bp';
+    const n = normalizeZero(val, 1);
+    if (n === 0) return '0' + suf;
+    const sign = n > 0 ? '+' : '-';
+    const absN = Math.abs(n);
+    const tenths = Math.round(absN * 10) % 10;
+    return sign + (tenths === 0 ? String(Math.round(absN)) : absN.toFixed(1)) + suf;
   }
 
   function prepareValue(val, unit, decimals) {
     let n = toNum(val);
     let u = unit || '';
     let dec = decimals;
+    const isIndexUnit = u === 'index';
     if (u === 'M USD' || u === '$M') {
       if (Math.abs(n) >= 1000000) {
         n = n / 1000000;
@@ -122,7 +143,11 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
       u = '';
     }
     const absRaw = Math.abs(n);
-    const d = dec != null ? dec : (u === '$T' ? 2 : u === '$B' ? (absRaw >= 100 ? 1 : 2) : (u === 'bp' || u === 'K' || u === '千人' || u === '手') ? 0 : (absRaw >= 1000 ? 0 : absRaw >= 100 ? 1 : 2));
+    const d = dec != null
+      ? dec
+      : isIndexUnit
+        ? 2
+        : (u === '$T' ? 2 : u === '$B' ? (absRaw >= 100 ? 1 : 2) : (u === 'bp' || u === 'K' || u === '千人' || u === '手') ? 0 : (absRaw >= 1000 ? 0 : absRaw >= 100 ? 1 : 2));
     const cleanN = normalizeZero(n, d);
     return { n: cleanN, u, d };
   }
@@ -168,6 +193,12 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 
   function formatSignedDelta(delta, unit, decimals) {
     if (!isNum(delta)) return '';
+    const raw = toNum(delta);
+    const u = String(unit || '');
+    // Sub-$0.1T deltas in Trillions lose precision at 2dp (e.g. +0.015T -> +$0.01T); format cleanly in $B
+    if ((u === 'T USD' || u === '$T' || u === 'T') && Math.abs(raw) > 1e-9 && Math.abs(raw) < 0.1) {
+      return formatPrepared(prepareValue(raw * 1000, '$B', 1), true);
+    }
     return formatPrepared(prepareValue(delta, unit, decimals), true);
   }
 
@@ -241,6 +272,14 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
       w += ch.charCodeAt(0) > 255 ? 10.5 : 6.2;
     }
     return Math.max(24, w);
+  }
+
+  function estimateAxisTickWidth(text) {
+    let w = 0;
+    for (const ch of String(text || '')) {
+      w += ch.charCodeAt(0) > 255 ? 11.0 : 7.0;
+    }
+    return w;
   }
 
   function rectIntersectsBox(rx, ry, rw, rh, bx1, by1, bx2, by2, pad) {
@@ -669,7 +708,16 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
       const width = Math.max(300, measuredW || 640);
       const height = chartHeight;
       const isNarrow = width < 440;
-      const padLeft = isNarrow ? 42 : 52;
+      const leftUnit = config.leftUnit != null ? config.leftUnit : (leftSeries[0] ? leftSeries[0].unit : '');
+      const leftDec = config.leftDecimals != null ? config.leftDecimals : (leftSeries[0] ? leftSeries[0].decimals : undefined);
+      const leftAxisUnit = (leftUnit === '$T' || leftUnit === '$B' || leftUnit === '%' || leftUnit === 'bp' || leftUnit === 'bps' || leftUnit === 'contracts_axis' || leftUnit === 'K')
+        ? leftUnit
+        : (leftUnit === 'USD/bbl' || leftUnit === '$/bbl' ? '$' : '');
+      const maxLeftTickW = leftDomain.ticks.reduce(
+        (mx, tk) => Math.max(mx, estimateAxisTickWidth(formatValue(tk, leftAxisUnit, leftDec))),
+        0
+      );
+      const padLeft = Math.max(isNarrow ? 44 : 52, Math.min(72, Math.ceil(maxLeftTickW + 14)));
       const padRight = hasRightAxis ? (isNarrow ? 44 : 56) : 16;
       const padTop = 16;
       const padBottom = 28;
@@ -693,9 +741,6 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
       guardSvgSelection(svg);
 
       // Grid lines & Left Y labels
-      const leftUnit = config.leftUnit != null ? config.leftUnit : (leftSeries[0] ? leftSeries[0].unit : '');
-      const leftDec = config.leftDecimals != null ? config.leftDecimals : (leftSeries[0] ? leftSeries[0].decimals : undefined);
-
       for (const tick of leftDomain.ticks) {
         const y = yScaleL(tick);
         if (y < padTop - 2 || y > padTop + plotH + 2) continue;
@@ -707,9 +752,6 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
           stroke: tick === 0 ? COLORS.rule : COLORS.grid,
           'stroke-width': tick === 0 ? 1.2 : 1
         }));
-        const leftAxisUnit = (leftUnit === '$T' || leftUnit === '$B' || leftUnit === '%' || leftUnit === 'bp' || leftUnit === 'bps' || leftUnit === 'contracts_axis' || leftUnit === 'K')
-          ? leftUnit
-          : (leftUnit === 'USD/bbl' || leftUnit === '$/bbl' ? '$' : '');
         svg.appendChild(svgEl('text', {
           x: padLeft - 7,
           y: y + 3.5,
@@ -1084,9 +1126,15 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
     observeResponsive(container, (measuredW) => {
       const width = Math.max(300, measuredW || 600);
       const height = chartHeight;
-      const padLeft = width < 440 ? 44 : 52;
+      const isNarrow = width < 440;
+      const barAxisUnit = config.unit === '%' ? '%' : '';
+      const maxBarTickW = domain.ticks.reduce(
+        (mx, tk) => Math.max(mx, estimateAxisTickWidth(formatValue(tk, barAxisUnit, config.decimals))),
+        0
+      );
+      const padLeft = Math.max(isNarrow ? 44 : 52, Math.min(72, Math.ceil(maxBarTickW + 14)));
       const padRight = 14;
-      const padTop = 18;
+      const padTop = 22;
       const padBottom = 28;
       const plotW = Math.max(80, width - padLeft - padRight);
       const plotH = Math.max(80, height - padTop - padBottom);
@@ -1180,20 +1228,47 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 
         if (p.isHighlight) {
           const hlLabel = p.label || 'GDPNow';
+          const estHLW = estimateLabelWidth(hlLabel);
+          const hlX = Math.max(padLeft + estHLW / 2 + 2, Math.min(padLeft + plotW - estHLW / 2 - 2, cx));
+          let hlY = Math.max(padTop + 10, top - 7);
+          // Avoid colliding with a taller adjacent bar (e.g. mobile Q3 4.3% bar next to Q4 GDPNow 1.47%)
+          const hitsBar = (ty) => barObstacles.boxes.some((b) =>
+            rectIntersectsBox(hlX - estHLW / 2 - 2, ty - 12, estHLW + 4, 14, b.x1, b.y1, b.x2, b.y2, 1)
+          );
+          if (hitsBar(hlY)) {
+            const colliders = barObstacles.boxes.filter((b) =>
+              hlX - estHLW / 2 - 2 < b.x2 + 1 && hlX + estHLW / 2 + 2 > b.x1 - 1
+            );
+            const minTop = colliders.reduce((mn, b) => Math.min(mn, b.y1), top);
+            hlY = Math.max(padTop + 10, minTop - 7);
+            svg.appendChild(svgEl('line', {
+              x1: cx.toFixed(1),
+              x2: cx.toFixed(1),
+              y1: (hlY + 3).toFixed(1),
+              y2: (top - 2).toFixed(1),
+              stroke: COLORS.ochre,
+              'stroke-width': 1,
+              'stroke-dasharray': '2 2',
+              opacity: 0.75
+            }));
+          }
           svg.appendChild(svgEl('text', {
-            x: cx,
-            y: top - 4,
+            x: hlX.toFixed(1),
+            y: hlY.toFixed(1),
             'text-anchor': 'middle',
             fill: COLORS.ochre,
             'font-size': 10,
-            'font-weight': 700
+            'font-weight': 700,
+            'paint-order': 'stroke',
+            stroke: '#FAF7F2',
+            'stroke-width': '3px',
+            'stroke-linejoin': 'round'
           }, hlLabel));
-          const estHLW = estimateLabelWidth(hlLabel);
           barObstacles.boxes.push({
-            x1: cx - estHLW / 2 - 2,
-            y1: top - 16,
-            x2: cx + estHLW / 2 + 2,
-            y2: top
+            x1: hlX - estHLW / 2 - 2,
+            y1: hlY - 12,
+            x2: hlX + estHLW / 2 + 2,
+            y2: hlY + 2
           });
         }
       });
@@ -1693,14 +1768,22 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
         svg.appendChild(node);
 
         if (isCurrent || idx === 0) {
+          const nearTopHeader = py < padT + 56;
+          const nearBottomHeader = py > padT + plotH - 42;
+          const lblY = nearTopHeader ? (py + 18) : (nearBottomHeader ? (py - 12) : (py - 9));
+          const lblX = px + (px > cx0 ? -8 : 8);
           svg.appendChild(svgEl('text', {
-            x: px + (px > cx0 ? -8 : 8),
-            y: py - 8,
+            x: lblX.toFixed(1),
+            y: lblY.toFixed(1),
             'text-anchor': px > cx0 ? 'end' : 'start',
             fill: isCurrent ? COLORS.ink : COLORS.muted,
             'font-size': isCurrent ? 11 : 10,
             'font-weight': isCurrent ? 700 : 500,
-            class: 'tabular'
+            class: 'tabular',
+            'paint-order': 'stroke',
+            stroke: '#FAF7F2',
+            'stroke-width': '3.2px',
+            'stroke-linejoin': 'round'
           }, isCurrent ? (p.date ? '当前 ' + p.date : '当前') : p.date));
         }
       });
@@ -1748,17 +1831,20 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 
     observeResponsive(container, (measuredW) => {
       const width = Math.max(260, measuredW || 460);
-      const height = 166;
+      const isNarrow = width < 400;
+      const height = 176;
       const padL = 42;
       const padR = 22;
-      const padT = 22;
+      const padT = 24;
       const padB = 26;
       const plotW = width - padL - padR;
       const plotH = height - padT - padB;
+      const xInset = isNarrow ? 20 : 24;
+      const innerW = Math.max(40, plotW - xInset * 2);
 
       const yScale = (v) => padT + plotH - ((v - domain.min) / (domain.max - domain.min)) * plotH;
-      const step = pts.length > 1 ? plotW / (pts.length - 1) : 0;
-      const xOf = (i) => (pts.length === 1 ? padL + plotW / 2 : padL + i * step);
+      const step = pts.length > 1 ? innerW / (pts.length - 1) : 0;
+      const xOf = (i) => (pts.length === 1 ? padL + plotW / 2 : padL + xInset + i * step);
 
       const svg = svgEl('svg', {
         class: 'chart-svg',
@@ -1818,21 +1904,21 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
         const y = yScale(toNum(p.median));
         const ov = overlayByHorizon.get(String(p.horizon)) || null;
         const mktY = ov ? yScale(ov.rate) : null;
-        const gapBps = ov ? normalizeZero((ov.rate - toNum(p.median)) * 100, 0) : null;
+        const gapBps = ov ? normalizeZero((ov.rate - toNum(p.median)) * 100, 1) : null;
 
         const onDotHover = (ev) => {
           const ptEv = getEventPoint(ev);
           if (!ptEv) return;
           const html =
             '<div class="tt-date"><span>FOMC SEP · ' + escapeHtml(p.horizon) + '</span></div>' +
-            '<div class="tt-row"><span class="tt-label">点阵中位数</span><span class="tt-val tabular">' + formatValue(p.median, '%', 2) + '</span></div>' +
+            '<div class="tt-row"><span class="tt-label">点阵中位数</span><span class="tt-val tabular">' + escapeHtml(formatSepRate(p.median)) + '</span></div>' +
             (ov
-              ? '<div class="tt-row"><span class="tt-label">' + escapeHtml(ov.label) + '</span><span class="tt-val tabular">' + formatValue(ov.rate, '%', 2) + '</span></div>' +
+              ? '<div class="tt-row"><span class="tt-label">' + escapeHtml(ov.label) + '</span><span class="tt-val tabular">' + escapeHtml(formatSepRate(ov.rate)) + '</span></div>' +
                 (ov.contract ? '<div class="tt-row"><span class="tt-label">合约 / 工具</span><span class="tt-val tabular">' + escapeHtml(ov.contract) + (ov.fallback ? ' (兜底)' : '') + '</span></div>' : '') +
-                '<div class="tt-row"><span class="tt-label">市场 − 点阵差</span><span class="tt-val tabular">' + escapeHtml(formatSignedDelta(gapBps, 'bp', 0)) + '</span></div>'
+                '<div class="tt-row"><span class="tt-label">市场 − 点阵差</span><span class="tt-val tabular">' + escapeHtml(formatGapBp(gapBps, 'bp')) + '</span></div>'
               : '') +
             (isNum(p.prior_median)
-              ? '<div class="tt-row"><span class="tt-label">上次 SEP</span><span class="tt-val tabular">' + formatValue(p.prior_median, '%', 2) + '</span></div>'
+              ? '<div class="tt-row"><span class="tt-label">上次 SEP</span><span class="tt-val tabular">' + escapeHtml(formatSepRate(p.prior_median)) + '</span></div>'
               : '');
           setActiveHoverDismiss(hideTooltip);
           showTooltip(ptEv.clientX, ptEv.clientY, html);
@@ -1852,15 +1938,19 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
         dot.addEventListener('pointercancel', hideTooltip, { passive: true });
         svg.appendChild(dot);
 
-        // Label placement: prevent collision when market overlay dot is close to SEP dot
-        const closeOverlay = mktY !== null && Math.abs(mktY - y) < 16;
-        const sepAbove = !closeOverlay || (mktY >= y);
-        const sepLabelY = sepAbove ? Math.max(padT - 5, y - 9) : Math.min(padT + plotH - 2, y + 15);
+        // Label placement: place SEP & market labels on opposite sides with clean halo clearance
+        const hasOverlayLabel = ov && mktY !== null && (Math.abs(ov.rate - toNum(p.median)) >= 0.04 || i > 0);
+        const sepAbove = !hasOverlayLabel ? true : (y <= mktY);
+        const sepLabelY = sepAbove ? Math.max(12, y - 10) : Math.min(padT + plotH - 2, y + 16);
         svg.appendChild(svgEl('text', {
           x, y: sepLabelY, 'text-anchor': 'middle',
           fill: p.isCurrent ? COLORS.vermilion : COLORS.ink,
-          'font-size': 10.5, 'font-weight': 700, class: 'tabular'
-        }, formatValue(p.median, '%', 2)));
+          'font-size': 10.2, 'font-weight': 700, class: 'tabular',
+          'paint-order': 'stroke',
+          stroke: '#FAF7F2',
+          'stroke-width': '3.2px',
+          'stroke-linejoin': 'round'
+        }, formatSepRate(p.median)));
 
         if (ov && mktY !== null) {
           const mDot = svgEl('circle', {
@@ -1875,16 +1965,19 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
           mDot.addEventListener('touchend', hideTooltip, { passive: true });
           svg.appendChild(mDot);
 
-          // Show market rate label cleanly opposite the SEP label if close
-          if (Math.abs(ov.rate - toNum(p.median)) >= 0.04 || i > 0) {
-            const mktLabelY = closeOverlay
-              ? (sepAbove ? Math.min(padT + plotH - 2, mktY + 14) : Math.max(padT - 5, mktY - 8))
-              : (mktY < y ? Math.max(padT - 5, mktY - 8) : Math.min(padT + plotH - 2, mktY + 14));
+          if (hasOverlayLabel) {
+            const mktLabelY = sepAbove
+              ? Math.min(padT + plotH - 2, mktY + 15)
+              : Math.max(12, mktY - 10);
             svg.appendChild(svgEl('text', {
               x, y: mktLabelY, 'text-anchor': 'middle',
               fill: COLORS.ochre,
-              'font-size': 9.8, 'font-weight': 700, class: 'tabular'
-            }, formatValue(ov.rate, '%', 2)));
+              'font-size': 9.8, 'font-weight': 700, class: 'tabular',
+              'paint-order': 'stroke',
+              stroke: '#FAF7F2',
+              'stroke-width': '3.2px',
+              'stroke-linejoin': 'round'
+            }, formatSepRate(ov.rate)));
           }
         }
 
@@ -2284,15 +2377,18 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 
     observeResponsive(container, (measuredW) => {
       const width = Math.max(260, measuredW || 480);
+      const isNarrow = width < 400;
       const height = chartHeight;
-      const padLeft = 52;
-      const padRight = 46;
+      const padLeft = 44;
+      const padRight = 32;
       const padTop = 24;
       const padBottom = 26;
       const plotW = Math.max(100, width - padLeft - padRight);
       const plotH = Math.max(50, height - padTop - padBottom);
+      const xInset = isNarrow ? 20 : 26;
+      const innerW = Math.max(40, plotW - xInset * 2);
 
-      const xPos = (idx) => padLeft + (pts.length === 1 ? plotW / 2 : (idx / (pts.length - 1)) * plotW);
+      const xPos = (idx) => padLeft + (pts.length === 1 ? plotW / 2 : xInset + (idx / (pts.length - 1)) * innerW);
       const yScale = (v) => padTop + plotH - ((v - domain.min) / (domain.max - domain.min || 1)) * plotH;
 
       const svg = svgEl('svg', {
@@ -2367,12 +2463,16 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
         }));
         svg.appendChild(svgEl('text', {
           x: c.x,
-          y: Math.max(12, c.y - 9),
+          y: Math.max(12, c.y - 10),
           'text-anchor': 'middle',
           fill: COLORS.ink,
           'font-size': 11.5,
           'font-weight': 700,
-          class: 'tabular'
+          class: 'tabular',
+          'paint-order': 'stroke',
+          stroke: '#FAF7F2',
+          'stroke-width': '3px',
+          'stroke-linejoin': 'round'
         }, c.value.toFixed(2)));
         svg.appendChild(svgEl('text', {
           x: c.x,
@@ -2451,8 +2551,10 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
       const padBottom = 34;
       const plotW = Math.max(120, width - padLeft - padRight);
       const plotH = Math.max(100, height - padTop - padBottom);
+      const xInset = isNarrow ? 20 : 24;
+      const innerW = Math.max(60, plotW - xInset * 2);
 
-      const xPos = (idx) => padLeft + (wins.length === 1 ? plotW / 2 : (idx / (wins.length - 1)) * plotW);
+      const xPos = (idx) => padLeft + (wins.length === 1 ? plotW / 2 : xInset + (idx / (wins.length - 1)) * innerW);
       const yScale = (v) => padTop + plotH - ((v - domain.min) / (domain.max - domain.min || 1)) * plotH;
 
       const svg = svgEl('svg', {
@@ -2605,7 +2707,40 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
         }));
       }
 
-      // 7) Nodes, labels & interactive hit targets
+      // 7) Nodes, top-layer pill labels & interactive hit targets
+      const vcLabelsGroup = svgEl('g', {
+        class: 'vol-cone-labels-top',
+        style: 'pointer-events:none'
+      });
+
+      function appendVolConePillLabel(cx, cy, text, color) {
+        const estW = estimateLabelWidth(text);
+        const pillW = estW + 8;
+        const pillH = 15;
+        const clampedX = Math.max(padLeft + pillW / 2 + 2, Math.min(padLeft + plotW - pillW / 2 - 2, cx));
+        const clampedY = Math.max(padTop + pillH / 2, Math.min(padTop + plotH - pillH / 2 - 2, cy));
+        vcLabelsGroup.appendChild(svgEl('rect', {
+          x: (clampedX - pillW / 2).toFixed(1),
+          y: (clampedY - pillH / 2).toFixed(1),
+          width: pillW.toFixed(1),
+          height: pillH.toFixed(1),
+          rx: 2.5,
+          fill: '#FAF7F2',
+          'fill-opacity': '0.94',
+          stroke: '#E5DEC9',
+          'stroke-width': '0.6'
+        }));
+        vcLabelsGroup.appendChild(svgEl('text', {
+          x: clampedX.toFixed(1),
+          y: (clampedY + 3.6).toFixed(1),
+          'text-anchor': 'middle',
+          fill: color,
+          'font-size': 10.2,
+          'font-weight': 700,
+          class: 'tabular'
+        }, text));
+      }
+
       coords.forEach((c) => {
         // RV node (Navy circle)
         svg.appendChild(svgEl('circle', {
@@ -2617,18 +2752,23 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
           'stroke-width': 2
         }));
 
-        // Smart label placement to avoid RV/IV text collision
+        // Smart label placement with clean vertical separation and warm-paper pills
         const ivExists = c.yIv !== null;
         const rvAbove = !ivExists || c.yRv <= c.yIv;
-        svg.appendChild(svgEl('text', {
-          x: c.x,
-          y: rvAbove ? Math.max(13, c.yRv - 9) : Math.min(padTop + plotH - 4, c.yRv + 16),
-          'text-anchor': 'middle',
-          fill: COLORS.navy,
-          'font-size': 10.8,
-          'font-weight': 700,
-          class: 'tabular chart-threshold-label'
-        }, `RV ${toNum(c.current_rv).toFixed(1)}`));
+        const minGap = 18;
+        let rvCenterY = rvAbove ? (c.yRv - 14) : (c.yRv + 16);
+        let ivCenterY = ivExists ? (rvAbove ? (c.yIv + 16) : (c.yIv - 14)) : null;
+        if (ivExists && Math.abs(rvCenterY - ivCenterY) < minGap) {
+          const mid = (c.yRv + c.yIv) / 2;
+          if (rvAbove) {
+            rvCenterY = mid - minGap / 2 - 4;
+            ivCenterY = mid + minGap / 2 + 4;
+          } else {
+            ivCenterY = mid - minGap / 2 - 4;
+            rvCenterY = mid + minGap / 2 + 4;
+          }
+        }
+        appendVolConePillLabel(c.x, rvCenterY, `RV ${toNum(c.current_rv).toFixed(1)}`, COLORS.navy);
 
         if (ivExists) {
           // IV node (Vermilion diamond / dot)
@@ -2639,16 +2779,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
             stroke: COLORS.surface,
             'stroke-width': 1.6
           }));
-          const ivLabelY = rvAbove ? Math.min(padTop + plotH - 4, c.yIv + 16) : Math.max(13, c.yIv - 10);
-          svg.appendChild(svgEl('text', {
-            x: c.x,
-            y: ivLabelY,
-            'text-anchor': 'middle',
-            fill: COLORS.vermilion,
-            'font-size': 10.8,
-            'font-weight': 700,
-            class: 'tabular chart-threshold-label'
-          }, `IV ${toNum(c.iv).toFixed(1)}`));
+          appendVolConePillLabel(c.x, ivCenterY, `IV ${toNum(c.iv).toFixed(1)}`, COLORS.vermilion);
         }
 
         // Interactive vertical strip hit target
@@ -2689,6 +2820,8 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
         hit.addEventListener('pointercancel', hideTooltip, { passive: true });
         svg.appendChild(hit);
       });
+
+      svg.appendChild(vcLabelsGroup);
 
       container.innerHTML = '';
       container.appendChild(svg);
@@ -2919,6 +3052,8 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
     escapeHtml,
     formatValue,
     formatSignedDelta,
+    formatSepRate,
+    formatGapBp,
     filterHistoryByWindow,
     renderLineChart,
     renderBarChart,
@@ -2944,6 +3079,8 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
     escapeHtml,
     formatValue,
     formatSignedDelta,
+    formatSepRate,
+    formatGapBp,
     filterHistoryByWindow,
     renderLineChart,
     renderBarChart,

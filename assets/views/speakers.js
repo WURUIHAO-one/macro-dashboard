@@ -8,7 +8,8 @@ import {
   state,
   ICONS,
   readingGuideHTML,
-  kpiRibbonItem
+  kpiRibbonItem,
+  formatSepRate
 } from '../core.js';
 
 const { isNum, toNum, escapeHtml, formatValue } = C;
@@ -150,7 +151,7 @@ function renderSepTrajectoryStripHTML(fomc) {
     return (
       '<span class="sep-traj-chip tabular">' +
       '<span class="sep-traj-yr">SEP ' + escapeHtml(String(p.year || p.horizon)) + '</span>' +
-      '<strong>' + (isNum(val) ? escapeHtml(formatValue(val, '%', 2)) : 'N/A') + '</strong>' +
+      '<strong>' + (isNum(val) ? escapeHtml(formatSepRate(val)) : 'N/A') + '</strong>' +
       '</span>'
     );
   }).join('');

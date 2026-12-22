@@ -1069,6 +1069,82 @@ class TestV43DataIntegrityAndUpgrades(unittest.TestCase):
         z = fm.clean_zero(-0.0002, 2)
         self.assertEqual(f"{z:+.2f}", "+0.00")
 
+    def test_sep_rate_and_gap_bp_no_bankers_rounding_conflict(self) -> None:
+        # Exact 0.125% Fed SEP increments keep 3dp; integer-cent rates keep 2dp (no 4.625->4.62 banker's rounding)
+        self.assertEqual(fm.fmt_sep_rate(4.625), "4.625%")
+        self.assertEqual(fm.fmt_sep_rate(4.125), "4.125%")
+        self.assertEqual(fm.fmt_sep_rate(3.625), "3.625%")
+        self.assertEqual(fm.fmt_sep_rate(4.67), "4.67%")
+        self.assertEqual(fm.fmt_sep_rate(4.5), "4.50%")
+        # Half-bp gaps keep exact .5bp (never banker-rounded to +4bp / +36bp)
+        self.assertEqual(fm.fmt_gap_bp(4.5), "+4.5bp")
+        self.assertEqual(fm.fmt_gap_bp(36.5), "+36.5bp")
+        self.assertEqual(fm.fmt_gap_bp(-50.0), "-50bp")
+        self.assertEqual(fm.fmt_gap_bp(7.0), "+7bp")
+        self.assertEqual(fm.fmt_gap_bp(-0.01), "0bp")
+
+        # End-to-end check on Divergence Radar + Market Implied Path with 4.625% / 4.125% SEP medians
+        today_yr = fm.TODAY_UTC.year
+        yr1 = today_yr + 1
+        yr2 = today_yr + 2
+        zq_raw = [
+            {
+                "symbol": f"ZQ{fm.ZQ_MONTH_CODES[mo]}{yr1 % 100:02d}.CBT",
+                "ym": f"{yr1:04d}-{mo:02d}",
+                "year": yr1,
+                "month": mo,
+                "date": "2026-12-21",
+                "price": 95.33,
+                "implied_rate": 4.67,
+                "recent_implied": [("2026-12-21", 4.67)],
+            }
+            for mo in range(1, 13)
+        ]
+        sr3_raw = [
+            {
+                "symbol": f"SR3Z{yr2 % 100:02d}.CME",
+                "ym": f"{yr2:04d}-12",
+                "year": yr2,
+                "month": 12,
+                "date": "2026-12-21",
+                "price": 95.51,
+                "implied_rate": 4.49,
+                "recent_implied": [("2026-12-21", 4.49)],
+            }
+        ]
+        fomc_s = {
+            "range_text": "4.00%–4.25%",
+            "sep_median": [
+                {"year": str(today_yr), "precise": 4.125},
+                {"year": str(yr1), "precise": 4.625},
+                {"year": str(yr2), "precise": 4.125},
+            ],
+        }
+        tr_fwds = {"date": "2026-12-21", "fwd_3m3m": 4.8, "fwd_6m6m": 4.85, "fwd_1y1y": 4.88}
+        doc, _ = fm.build_market_implied_path(zq_raw, tr_fwds, [], fomc_s, [], 4.14, sr3_raw=sr3_raw)
+        self.assertIn("+4.5bp", doc["multi_horizon_gap_label"])
+        self.assertIn("+36.5bp", doc["multi_horizon_gap_label"])
+        self.assertNotIn("+4bp", doc["multi_horizon_gap_label"])
+        self.assertNotIn("+36bp", doc["multi_horizon_gap_label"])
+
+        divs, _ = fm.compute_divergence_radar(
+            markets_series={},
+            desk_series={},
+            inflation_series={},
+            growth_series={},
+            market_implied_path=doc,
+            mkt_sep_gap_streak=0,
+            fed_speakers_doc={},
+            gr_score=None,
+            fomc_structured=fomc_s,
+        )
+        p1 = divs[0]
+        self.assertIn("4.625%", p1["left_leg"]["value"])
+        self.assertIn("4.125%", p1["left_leg"]["value"])
+        self.assertNotIn("4.62%", p1["left_leg"]["value"])
+        self.assertIn("+4.5bp", p1["right_leg"]["value"])
+        self.assertIn("+36.5bp", p1["right_leg"]["value"])
+
 
 if __name__ == "__main__":
     unittest.main()

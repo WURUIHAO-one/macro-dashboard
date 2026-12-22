@@ -14,7 +14,8 @@ import {
   readingGuideHTML,
   getEventTimestampMs,
   formatCountdown,
-  getUpcomingTier1Events
+  getUpcomingTier1Events,
+  formatSepRate
 } from '../core.js';
 
 const { isNum, toNum, escapeHtml, formatValue, formatSignedDelta } = C;
@@ -245,10 +246,12 @@ function buildThermometers(ov, mkt, tgaDaily) {
         let dec = m.unit === 'ratio' ? 3 : undefined;
         if (/SOFR[−-]IORB/i.test(lblStr)) dec = 1;
         else if (/2Y[−-]EFFR/i.test(lblStr)) dec = 0;
-        else if (/TGA\s*4周变动|ACM|萨姆/i.test(lblStr)) dec = 2;
+        else if (/TGA\s*(每日余额|4周变动)|ACM|萨姆/i.test(lblStr)) dec = 2;
         let valDisp = m.value_display || (
           isNum(m.value)
-            ? (isSignedMetric ? formatSignedDelta(m.value, m.unit, dec) : formatValue(m.value, m.unit, dec))
+            ? (/FOMC\s*目标中点/i.test(lblStr)
+                ? formatSepRate(m.value)
+                : (isSignedMetric ? formatSignedDelta(m.value, m.unit, dec) : formatValue(m.value, m.unit, dec)))
             : 'N/A'
         );
         if (/VIX\s*\/\s*VIX3M/i.test(lblStr) && isNum(m.value)) {

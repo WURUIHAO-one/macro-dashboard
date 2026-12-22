@@ -9,10 +9,12 @@ import {
   normalizeZero,
   escapeHtml,
   formatValue,
-  formatSignedDelta
+  formatSignedDelta,
+  formatSepRate,
+  formatGapBp
 } from './charts.js';
 
-export { normalizeZero };
+export { normalizeZero, formatSepRate, formatGapBp };
 
 export const ROUTES = ['pulse', 'markets', 'desk', 'inflation', 'labor', 'growth', 'calendar', 'speakers'];
 export const DEFAULT_ROUTE = 'pulse';
@@ -349,6 +351,46 @@ export function getAlignedPair(seriesA, seriesB) {
   return null;
 }
 
+export function getValueOnDate(series, isoDate) {
+  if (!series || !isoDate) return null;
+  const target = String(isoDate).slice(0, 10);
+  const hist = Array.isArray(series.history) ? series.history : [];
+  for (let i = hist.length - 1; i >= 0; i--) {
+    const pt = hist[i];
+    if (pt && pt.date && String(pt.date).slice(0, 10) === target && isNum(pt.value)) {
+      return {
+        date: String(pt.date),
+        value: toNum(pt.value),
+        prevDate: i > 0 && hist[i - 1] ? String(hist[i - 1].date) : null,
+        prevValue: i > 0 && hist[i - 1] && isNum(hist[i - 1].value) ? toNum(hist[i - 1].value) : null
+      };
+    }
+  }
+  return null;
+}
+
+export function getCommonLatestDate(seriesList) {
+  const valid = (Array.isArray(seriesList) ? seriesList : []).filter(
+    (s) => s && Array.isArray(s.history) && s.history.length > 0
+  );
+  if (valid.length === 0) return null;
+  const dateSets = valid.slice(1).map((s) => {
+    const set = new Set();
+    for (const pt of s.history) {
+      if (pt && pt.date && isNum(pt.value)) set.add(String(pt.date).slice(0, 10));
+    }
+    return set;
+  });
+  const baseHist = valid[0].history;
+  for (let i = baseHist.length - 1; i >= 0; i--) {
+    const pt = baseHist[i];
+    if (!pt || !pt.date || !isNum(pt.value)) continue;
+    const d = String(pt.date).slice(0, 10);
+    if (dateSets.every((st) => st.has(d))) return d;
+  }
+  return null;
+}
+
 export function formatQuarterLabel(isoDate) {
   if (!isoDate) return '';
   const m = String(isoDate).trim().match(/^(\d{4})-(\d{2})/);
@@ -406,7 +448,8 @@ export function inferDecimals(s) {
   if (u === 'K' || u === '千人' || u === '$B' || u === 'B') return 0;
   if (s.id === 'SRF_USAGE' || s.id === 'WLCFLPCL') return 3;
   if (u === 'B USD') return 1;
-  if (u === 'index' || s.id === 'SP500' || s.id === 'ICSA' || s.id === 'CCSA' || s.id === 'NFP_PAYROLLS') return 0;
+  if (s.id === 'SP500' || s.id === 'ICSA' || s.id === 'CCSA' || s.id === 'NFP_PAYROLLS' || s.id === 'PERMIT' || s.id === 'JTSJOL') return 0;
+  if (u === 'index') return 2;
   if (u === '$T' || u === 'T' || u === 'T USD') return 2;
   if (u === 'USD/bbl' || u === 'JPY' || u === 'USD') return 2;
   if (s.id === 'DXY' || s.id === 'US10Y_JP10Y_SPREAD') return 2;
