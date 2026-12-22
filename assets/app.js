@@ -22,15 +22,25 @@ import {
   getUpcomingTier1Events
 } from './core.js';
 
+const ASSET_QS = new URL(import.meta.url).search || '';
+const CACHE_RELOAD_KEY = 'macro_desk_cache_reload';
+const MODULE_SKEW_ERROR_RE =
+  /Importing binding name|does not provide an export|import not found|Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed/i;
+
+function isModuleSkewError(err) {
+  const msg = err && err.message ? err.message : String(err || '');
+  return MODULE_SKEW_ERROR_RE.test(msg);
+}
+
 const VIEW_LOADERS = {
-  pulse: () => import('./views/pulse.js').then((m) => m.renderPulseView),
-  markets: () => import('./views/markets.js').then((m) => m.renderMarketsView),
-  desk: () => import('./views/desk.js').then((m) => m.renderDeskView),
-  inflation: () => import('./views/inflation.js').then((m) => m.renderInflationView),
-  labor: () => import('./views/labor.js').then((m) => m.renderLaborView),
-  growth: () => import('./views/growth.js').then((m) => m.renderGrowthView),
-  calendar: () => import('./views/calendar.js').then((m) => m.renderCalendarView),
-  speakers: () => import('./views/speakers.js').then((m) => m.renderSpeakersView)
+  pulse: () => import(`./views/pulse.js${ASSET_QS}`).then((m) => m.renderPulseView),
+  markets: () => import(`./views/markets.js${ASSET_QS}`).then((m) => m.renderMarketsView),
+  desk: () => import(`./views/desk.js${ASSET_QS}`).then((m) => m.renderDeskView),
+  inflation: () => import(`./views/inflation.js${ASSET_QS}`).then((m) => m.renderInflationView),
+  labor: () => import(`./views/labor.js${ASSET_QS}`).then((m) => m.renderLaborView),
+  growth: () => import(`./views/growth.js${ASSET_QS}`).then((m) => m.renderGrowthView),
+  calendar: () => import(`./views/calendar.js${ASSET_QS}`).then((m) => m.renderCalendarView),
+  speakers: () => import(`./views/speakers.js${ASSET_QS}`).then((m) => m.renderSpeakersView)
 };
 
 const viewCache = new Map();
@@ -302,6 +312,9 @@ async function renderCurrentRoute() {
     renderShellMeta();
     renderEventRiskStrip();
     renderFn(root);
+    try {
+      window.sessionStorage && window.sessionStorage.removeItem(CACHE_RELOAD_KEY);
+    } catch (_) {}
     syncNavTabsScrollFade();
     if (route === 'pulse') {
       scheduleIdlePrefetch();
@@ -317,11 +330,36 @@ async function renderCurrentRoute() {
     }
   } catch (err) {
     if (seq !== renderSeq) return;
+    const errMsg = err && err.message ? err.message : String(err);
     root.innerHTML =
       '<div class="chart-empty">' +
       '<div class="chart-empty-title">视图渲染遇到异常</div>' +
-      '<div class="chart-empty-sub">' + escapeHtml(err && err.message ? err.message : String(err)) + '</div>' +
+      '<div class="chart-empty-sub">' + escapeHtml(errMsg) + '</div>' +
+      '<button type="button" class="btn-outline" id="btn-reload-latest">刷新加载最新版</button>' +
       '</div>';
+    const reloadBtn = document.getElementById('btn-reload-latest');
+    if (reloadBtn) {
+      reloadBtn.addEventListener('click', () => {
+        try {
+          window.sessionStorage && window.sessionStorage.removeItem(CACHE_RELOAD_KEY);
+        } catch (_) {}
+        window.location.reload();
+      });
+    }
+    if (isModuleSkewError(err)) {
+      let alreadyReloaded = false;
+      try {
+        alreadyReloaded = Boolean(
+          window.sessionStorage && window.sessionStorage.getItem(CACHE_RELOAD_KEY) === '1'
+        );
+      } catch (_) {}
+      if (!alreadyReloaded) {
+        try {
+          window.sessionStorage && window.sessionStorage.setItem(CACHE_RELOAD_KEY, '1');
+        } catch (_) {}
+        window.location.reload();
+      }
+    }
   }
 }
 

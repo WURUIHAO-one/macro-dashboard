@@ -25,6 +25,7 @@ if SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, SCRIPTS_DIR)
 
 import fetch_macro as fm  # noqa: E402
+import stage_pages as sp  # noqa: E402
 import validate_data as vd  # noqa: E402
 
 
@@ -1144,6 +1145,97 @@ class TestV43DataIntegrityAndUpgrades(unittest.TestCase):
         self.assertNotIn("4.62%", p1["left_leg"]["value"])
         self.assertIn("+4.5bp", p1["right_leg"]["value"])
         self.assertIn("+36.5bp", p1["right_leg"]["value"])
+
+
+class TestStagePagesCacheBusting(unittest.TestCase):
+    def test_stage_pages_stamps_html_and_all_relative_js_imports(self) -> None:
+        import re
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_dir = os.path.join(tmpdir, "_site")
+            summary = sp.stage_site(ROOT_DIR, out_dir)
+            assets_hash = str(summary["assets_hash"])
+            self.assertRegex(assets_hash, r"^[0-9a-f]{10}$")
+
+            # Required static files present; repo-only dirs/files excluded
+            for req in ("index.html", "CNAME", "llms.txt", ".nojekyll", os.path.join("data", "manifest.json")):
+                self.assertTrue(os.path.isfile(os.path.join(out_dir, req)), f"Missing staged file: {req}")
+            for excl in (".git", ".github", "scripts", "tests", "README.md", "AGENTS.md"):
+                self.assertFalse(os.path.exists(os.path.join(out_dir, excl)), f"Excluded entry leaked: {excl}")
+
+            # index.html stamped with exact ?v=<10-hex> on styles.css and app.js
+            with open(os.path.join(out_dir, "index.html"), "r", encoding="utf-8") as fh:
+                staged_html = fh.read()
+            self.assertIn(f'./assets/styles.css?v={assets_hash}', staged_html)
+            self.assertIn(f'./assets/app.js?v={assets_hash}', staged_html)
+
+            # Repo working index.html remains untouched (clean unversioned paths)
+            with open(os.path.join(ROOT_DIR, "index.html"), "r", encoding="utf-8") as fh:
+                repo_html = fh.read()
+            self.assertNotIn("?v=", repo_html)
+
+            # Every staged JS file's static relative `from './...js'` / `from '../...js'` import carries the exact hash
+            rel_from_any_re = re.compile(r"""\bfrom\s*(['"])((?:\./|\.\./)[^'"\n]+)\1""")
+            expected_suffix = f".js?v={assets_hash}"
+            checked_imports = 0
+            for root, _dirs, filenames in os.walk(os.path.join(out_dir, "assets")):
+                for name in sorted(filenames):
+                    if not name.endswith(".js"):
+                        continue
+                    with open(os.path.join(root, name), "r", encoding="utf-8") as fh:
+                        content = fh.read()
+                    for match in rel_from_any_re.finditer(content):
+                        spec = match.group(2)
+                        self.assertTrue(
+                            spec.endswith(expected_suffix),
+                            f"Unstamped or mismatched import in {name}: {spec!r}",
+                        )
+                        checked_imports += 1
+            self.assertGreaterEqual(checked_imports, 18)
+
+            # Unit test edge cases on stamp_js_imports: quotes, external URLs, already-versioned specifiers
+            sample_js = (
+                "import a from './charts.js';\n"
+                'import b from "../core.js";\n'
+                "import ext from 'https://cdn.example.com/lib.js';\n"
+                "import pinned from './already.js?v=0123456789';\n"
+            )
+            rewritten, count = sp.stamp_js_imports(sample_js, "abcdef1234")
+            self.assertEqual(count, 2)
+            self.assertIn("from './charts.js?v=abcdef1234';", rewritten)
+            self.assertIn('from "../core.js?v=abcdef1234";', rewritten)
+            self.assertIn("from 'https://cdn.example.com/lib.js';", rewritten)
+            self.assertIn("from './already.js?v=0123456789';", rewritten)
+
+            # Deterministic hash: identical assets -> same hash; modified asset -> different hash; modified data -> same hash
+            src_copy = os.path.join(tmpdir, "src_copy")
+            os.makedirs(src_copy)
+            shutil.copy2(os.path.join(ROOT_DIR, "index.html"), os.path.join(src_copy, "index.html"))
+            shutil.copy2(os.path.join(ROOT_DIR, "CNAME"), os.path.join(src_copy, "CNAME"))
+            shutil.copy2(os.path.join(ROOT_DIR, "llms.txt"), os.path.join(src_copy, "llms.txt"))
+            shutil.copytree(os.path.join(ROOT_DIR, "assets"), os.path.join(src_copy, "assets"))
+            os.makedirs(os.path.join(src_copy, "data"))
+            with open(os.path.join(src_copy, "data", "manifest.json"), "w", encoding="utf-8") as fh:
+                fh.write('{"version":1}')
+
+            out_a = os.path.join(tmpdir, "site_a")
+            out_b = os.path.join(tmpdir, "site_b")
+            out_c = os.path.join(tmpdir, "site_c")
+
+            hash_a = sp.stage_site(src_copy, out_a)["assets_hash"]
+            self.assertEqual(hash_a, assets_hash)
+
+            # Mutating data/ MUST NOT change assets_hash (keeps static caches warm on daily data updates)
+            with open(os.path.join(src_copy, "data", "manifest.json"), "w", encoding="utf-8") as fh:
+                fh.write('{"version":2}')
+            hash_b = sp.stage_site(src_copy, out_b)["assets_hash"]
+            self.assertEqual(hash_b, hash_a)
+
+            # Mutating any file under assets/ MUST change assets_hash
+            with open(os.path.join(src_copy, "assets", "core.js"), "a", encoding="utf-8") as fh:
+                fh.write("\n// cache-bust-test\n")
+            hash_c = sp.stage_site(src_copy, out_c)["assets_hash"]
+            self.assertNotEqual(hash_c, hash_a)
 
 
 if __name__ == "__main__":
