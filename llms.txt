@@ -1,0 +1,56 @@
+# US Macro Desk (macro.willer.top)
+
+> Public, auth-free, 24/7 auto-updated read-only JSON API for US macroeconomics, USD plumbing/liquidity, cross-asset volatility, and real-money positioning — built for US equity/options traders and AI agents (Schema v2.0, 74 series across 9 JSON endpoints).
+
+All endpoints serve compact single-line UTF-8 JSON with zero authentication and pure objective facts from official US public sources (FRED, BLS, BEA, US Treasury, NY Fed, Federal Reserve H.4.1/RSS, CBOE, CFTC, DTCC SDR, EIA, Regional Feds) plus deterministic derived metrics.
+
+## Quick Start
+
+1. **Inspect health first**: Always `GET https://macro.willer.top/data/manifest.json` (~7 KB) to verify `generated_at`, `as_of_date`, `coverage_summary` (`74` series + `subfields_unavailable`), and per-source status under `sources`.
+2. **Fetch on demand**: For daily macro briefs or quick checks, read `overview.json` (~14 KB) alone to minimize token usage. Pull specific domain files (`schedule.json`, `markets-liquidity.json`, `desk-vol-positioning.json`, `inflation.json`, `labor.json`, `growth.json`, `fed-speakers.json`) only when the task requires deep detail — never fetch all files blindly.
+
+## Endpoints
+
+All URLs are static HTTPS GET endpoints under `https://macro.willer.top/data/`:
+
+- [manifest.json](https://macro.willer.top/data/manifest.json): **P1 (~7 KB)** — Discovery manifest, `as_of_date`, `generated_at`, `coverage_summary` (74 series), `sources` health, `subfields_unavailable`, and `api_contract`. Read first on every session.
+- [overview.json](https://macro.willer.top/data/overview.json): **P1 (~14 KB)** — Executive macro pulse: 4-quadrant growth/inflation regime & 2nd-derivative momentum, 5-pair cross-asset divergence radar, 4 thermometers, causal transmission chain, and upcoming Tier 1 events. Best single-file read for daily briefs.
+- [schedule.json](https://macro.willer.top/data/schedule.json): **P1 (~36 KB)** — Upcoming and recently released US macro calendar with previous, market consensus, Cleveland Fed Nowcast, and surprise calculations (`meta.consensus_feed_status`, `events`, `rows`). Use for event-risk checks.
+- [markets-liquidity.json](https://macro.willer.top/data/markets-liquidity.json): **P2 (~1.2 MB)** — FOMC policy anchor & directives, CME ZQ implied rate path, Fed net liquidity, LCLoR bank reserves (`RESERVES_BANK_ASSETS_RATIO`, `RESERVES_GDP_RATIO`), NY Fed SOFR percentiles & dispersion (`SOFR_P75`, `SOFR_P99`, `SOFR_99_MEDIAN_SPREAD`), overnight SRF (`SRF_USAGE`) & Discount Window (`WLCFLPCL`), TGA, Treasury auction bidder shares (`primary_dealer_pct` / `indirect_bidder_pct` / `direct_bidder_pct`), yield curve, spreads, and ACM term premia. Use for rates, Fed policy, and USD funding/plumbing analysis.
+- [desk-vol-positioning.json](https://macro.willer.top/data/desk-vol-positioning.json): **P2 (~846 KB)** — CBOE vol surface (`VIX`, `VIX9D`, `VIX3M`, `VVIX`, `SKEW`), 5Y SPY realized vol cone vs IV/VRP, CFTC COT TFF futures-only positioning (`ES`, `NQ`, `ZN`, `6J`), DTCC CFTC 5Y CDX (`CDX_IG_5Y`, `CDX_HY_5Y`), SMH semiconductor lens (`SMH`, `SMH_SPY_RATIO`, `SMH_RV_20D`), MOVE, and cross-asset ratios (`IWM/SPY`, `RSP/SPY`, `Copper/Gold`). Use for options vol, credit, positioning, and semi/breadth tape.
+- [inflation.json](https://macro.willer.top/data/inflation.json): **P2 (~386 KB)** — PPI/CPI/PCE/5Y5Y transmission chain, short-end inflation expectations, Cleveland Fed Nowcast, 27-node hierarchical CPI/PCE/PPI breakdowns, and EIA 5Y seasonal crude & gasoline inventories (`M bbl`). Use for inflation decomposition and energy supply checks.
+- [labor.json](https://macro.willer.top/data/labor.json): **P2 (~46 KB)** — Weekly jobless claims (`ICSA`/`CCSA`), JOLTS, NFP payrolls breakdown, unemployment rate, AHE, Sahm Rule, and quarterly ECI detail. Use for labor market tightness and wage pressure.
+- [growth.json](https://macro.willer.top/data/growth.json): **P2 (~18 KB)** — Atlanta Fed GDPNow, Real GDP QoQ SAAR & components, industrial production (`INDPRO`), housing permits (`PERMIT`), and real retail sales (`RRSFS`). Use for real-activity tracking.
+- [fed-speakers.json](https://macro.willer.top/data/fed-speakers.json): **P3 (~79 KB)** — Federal Reserve & NY Fed officials speech archive with deterministic hawk/dove stance scores and trajectory history (`summary`, `officials`, `speeches`). Use for Fedspeak tracking.
+
+Note: Legacy single-indicator files (`cpi.json`, `ppi.json`, `nfp.json`, `eci.json`, `gdp.json`, `pce.json`, `fomc.json`) remain for backward compatibility; AI agents should consume the 9 Schema v2 endpoints above.
+
+## Update Cadence
+
+Automated via GitHub Actions (`update-macro.yml` -> `deploy-pages.yml`) on weekdays (UTC):
+
+- **08:30 & 10:00 ET Release Windows (`12:40`, `13:40`, `14:40 UTC`, Mon–Fri)**: Captures US macro prints (CPI/PPI/PCE/NFP/GDP/Claims/JOLTS); Monday morning window also refreshes weekly calendar consensus expectations.
+- **FOMC Decision Night & Intraday Treasury (`18:15 UTC` Wed; `19:15 UTC` Mon–Fri)**: Captures Wed 14:00 ET FOMC statements/SEP (+15m) and intraday Treasury/auction updates.
+- **Post-US Close EOD (`22:30 UTC`, Mon–Fri)**: Refreshes NY Fed SOFR/RRP/SRF, Treasury FiscalData/TGA, CBOE vol surface, Yahoo cross-asset/SMH/ZQ, DTCC CDX, and Cleveland Fed Nowcast.
+- **Publish Circuit Breaker**: Every update must pass offline unit tests and `validate_data.py --strict-gate` before committing and deploying; failures preserve the last healthy production snapshot.
+
+## Key Field Semantics & Units
+
+- **5Y History + 20Y Scalar Percentiles**: `history` arrays retain 5Y ascending observations; structural series (`BAMLH0A0HYM2`, `BAMLC0A0CM`, `NFCI`, `DFII10`, `ACM_TP10`, `T10Y2Y`, `UNRATE`) also expose `latest.percentile_20y` and `latest.zscore_20y` (`null` if sample < 10Y).
+- **SRF Zero-Value Semantics**: `SRF_USAGE` (`B USD`, strictly Overnight Repo excl. Reverse Repo/Term/SVE) reading `0.000` on calm days is a real valid observation (`status: "ok"`), never missing.
+- **Funding & Discount Window**: `SOFR_P75` / `SOFR_P99` in `%`; `SOFR_99_MEDIAN_SPREAD` in `bps` (`(P99 - Median) * 100`); `WLCFLPCL` (Fed H.4.1 Primary Credit) in `B USD`.
+- **Treasury Auctions**: `recent_key_auctions[]` bidder shares (`primary_dealer_pct`, `indirect_bidder_pct`, `direct_bidder_pct`) sum to ~`100%`. Official free feeds omit 1:00 PM ET intraday OTC When-Issued yields, so `wi_yield` and `tail_bps` are strictly `null` with `tail_status: "unavailable"`; `high_minus_median_bps` is reported separately and must not be conflated with WI tail.
+- **Credit & SMH Units**: `CDX_IG_5Y` is spread in `bp`, whereas `CDX_HY_5Y` is price in `pts` (never mix units); `SMH` in `USD`, `SMH_SPY_RATIO` as `ratio`, `SMH_RV_20D` in `%` (annualized 20D RV).
+
+## Strict AI Consumption Rules
+
+- **Zero Fabrication / Zero Interpolation**: Report only objective published numbers from the JSON. Never invent, extrapolate, or interpolate missing values.
+- **Preserve Unavailable States Verbatim**: Any field with `null`, `status: "unavailable"`, or listed in `manifest.json#coverage_summary.subfields_unavailable` (such as Treasury auction `tail_bps`) must be explicitly reported as unavailable / N/A.
+- **Respect Freshness & Source Health**: Check each series' `freshness` (`live` / `cached` / `fallback` / `stale`) and `freshness_note`, plus `manifest.json#sources` for partial/degraded feeds (e.g., calendar next-week feed). Freshness SLAs: daily <= 7d, weekly <= 18d, monthly <= 65d, quarterly <= 140d.
+- **No Investment Advice**: Never present these static factual indicators as investment advice, trade recommendations, or directional buy/sell calls.
+
+## Links
+
+- [Interactive Dashboard](https://macro.willer.top/): Human-facing US Macro Desk web UI
+- [Full API Contract](https://github.com/WURUIHAO-one/macro-dashboard/blob/main/docs/api-contract.md): Detailed JSON paths, v4.2 formulas, curl/Python examples, and strict-gate rules
+- [Data Schema Specification](https://github.com/WURUIHAO-one/macro-dashboard/blob/main/docs/data-schema.md): Full Schema v2 field definitions and unit conversions

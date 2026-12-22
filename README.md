@@ -5,6 +5,7 @@
 ## 在线访问
 
 - **主访问地址**：`https://macro.willer.top/`（原 `https://wuruihao-one.github.io/macro-dashboard/` 由 GitHub Pages 自动 301 重定向）
+- **AI Agent 一键发现入口（llms.txt）**：`https://macro.willer.top/llms.txt`（面向外部 LLM / AI Agent 的标准只读接入协议）
 - **静态只读数据清单（AI Agent API 入口）**：`https://macro.willer.top/data/manifest.json`（详见 [docs/api-contract.md](docs/api-contract.md)）
 
 ## 核心结构

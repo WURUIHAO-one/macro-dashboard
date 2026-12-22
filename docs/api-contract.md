@@ -3,6 +3,7 @@
 US Macro Desk 发布一组**纯静态、零鉴权、只读、单行紧凑（UTF-8）**的官方美国宏观经济与跨资产交易台 JSON 数据集，供外部 AI Agent、轻量 MCP 工具与本地复盘脚本直接消费。
 
 - **主站访问地址**：`https://macro.willer.top/`（原 `https://wuruihao-one.github.io/macro-dashboard/` 由 GitHub Pages 自动 301 重定向）
+- **AI 一键发现入口（llms.txt）**：`https://macro.willer.top/llms.txt`（面向外部 LLM / AI Agent 的精简只读接入说明）
 - **Base URL**：`https://macro.willer.top/data/`（入口清单：`https://macro.willer.top/data/manifest.json`）
 - **Schema Version**：`2.0`（v4.2 水下流动性与 SMH 透镜增强版）
 - **纯事实红线**：所有字段均为官方公开源客观读数与确定性派生指标；不含主观预测或投资建议。官方源缺失、未公布或暂不可达时一律输出 `null` 并标示 `"status": "unavailable"`，绝不插值或伪造。

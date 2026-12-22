@@ -74,6 +74,11 @@ jobs:
           if not os.path.isfile("CNAME"):
               raise SystemExit("Missing root CNAME file required for custom domain Pages deploy")
           shutil.copy2("CNAME", os.path.join("_site", "CNAME"))
+
+          # Explicitly copy root llms.txt so AI agents can discover the API at /llms.txt
+          if not os.path.isfile("llms.txt"):
+              raise SystemExit("Missing root llms.txt file required for AI agent discovery")
+          shutil.copy2("llms.txt", os.path.join("_site", "llms.txt"))
           PY
 
       - name: Configure Pages
