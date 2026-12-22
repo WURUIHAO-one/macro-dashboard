@@ -1,5 +1,6 @@
 /* ==========================================================================
-   VIEW 7: Fed Speakers & Official Directives (#speakers)
+   VIEW 7: Pure-Fact Fed Official Speech Archive, SEP Trajectory & Directives (#speakers)
+   Zero bag-of-words pseudo-quant stance scoring · Strict active-only aggregation
    ========================================================================== */
 
 import * as C from '../charts.js';
@@ -10,10 +11,20 @@ import {
   kpiRibbonItem
 } from '../core.js';
 
-const { isNum, normalizeZero, escapeHtml } = C;
+const { isNum, toNum, escapeHtml, formatValue } = C;
+
+const TOPIC_FILTERS = [
+  { id: 'all', label: '全部议题' },
+  { id: '货币政策', label: '货币政策' },
+  { id: '通胀', label: '通胀' },
+  { id: '就业', label: '就业' },
+  { id: '流动性', label: '流动性' },
+  { id: '监管', label: '监管' }
+];
 
 export function renderSpeakersView(root) {
   const mkt = state.data.markets || {};
+  const fomc = mkt.fomc || {};
   const directives = mkt.fed_policy_directives || {};
   const speakersDoc = state.data.speakers || null;
 
@@ -21,20 +32,20 @@ export function renderSpeakersView(root) {
     '<div class="view-header">' +
     '<div>' +
     '<h2 class="view-title">联储表态与法案</h2>' +
-    '<p class="view-lead">直连美联储官方讲话库与公告源，量化核心票委鹰鸽立场轨迹，并集中汇总货币政策声明、银行监管与流动性工具指令动态。</p>' +
+    '<p class="view-lead">纯事实官方讲话档案与 FOMC 点阵图轨迹：直连美联储理事会与纽约联储原文，仅展示官员席位、发言时效、议题标签与原句摘录（已废止词袋伪量化打分），并汇总货币政策与监管法案指令。</p>' +
     '</div>' +
     '</div>' +
 
     // Quick in-page sub-anchor strip
     '<div class="sub-anchor-bar" id="speakers-anchor-bar" aria-label="板块快速定位">' +
     '<span class="sub-anchor-label">快速跳转</span>' +
-    '<button type="button" class="sub-anchor-btn is-highlight" data-jump="section-fed-speakers">官员讲话与态度演变</button>' +
+    '<button type="button" class="sub-anchor-btn is-highlight" data-jump="section-fed-speakers">官方讲话档案与 SEP 轨迹</button>' +
     '<button type="button" class="sub-anchor-btn" data-jump="sec-directives">官方指令与监管法案</button>' +
     '</div>' +
 
-    // 1. Fed Speakers & Objective Attitude Shift Tracker
+    // 1. Pure-Fact Official Speech Archive + SEP Trajectory
     '<section class="editorial-section" id="section-fed-speakers">' +
-    renderFedSpeakersSectionHTML(speakersDoc) +
+    renderFedSpeakersSectionHTML(speakersDoc, fomc) +
     '</section>' +
 
     // 2. Fed Official Directives / Regulatory & Legislation Feed
@@ -55,10 +66,10 @@ export function renderSpeakersView(root) {
     '</div>' +
     '</section>';
 
-  bindSpeakersInteractions(speakersDoc, directives);
+  bindSpeakersInteractions(speakersDoc, fomc, directives);
 }
 
-function bindSpeakersInteractions(speakersDoc, directives) {
+function bindSpeakersInteractions(speakersDoc, fomc, directives) {
   const anchorBar = document.getElementById('speakers-anchor-bar');
   if (anchorBar) {
     anchorBar.addEventListener('click', (e) => {
@@ -72,7 +83,7 @@ function bindSpeakersInteractions(speakersDoc, directives) {
   const speakersSec = document.getElementById('section-fed-speakers');
   if (speakersSec && speakersDoc) {
     const refreshSpeakers = () => {
-      speakersSec.innerHTML = renderFedSpeakersSectionHTML(speakersDoc);
+      speakersSec.innerHTML = renderFedSpeakersSectionHTML(speakersDoc, fomc);
     };
     speakersSec.addEventListener('click', (e) => {
       const card = e.target.closest('[data-speaker-id]');
@@ -83,9 +94,9 @@ function bindSpeakersInteractions(speakersDoc, directives) {
         refreshSpeakers();
         return;
       }
-      const stanceBtn = e.target.closest('[data-sp-stance]');
-      if (stanceBtn) {
-        state.speakerStance = stanceBtn.dataset.spStance;
+      const topicBtn = e.target.closest('[data-sp-topic]');
+      if (topicBtn) {
+        state.speakerTopic = topicBtn.dataset.spTopic;
         state.speakerShowAll = false;
         refreshSpeakers();
         return;
@@ -122,54 +133,68 @@ function bindSpeakersInteractions(speakersDoc, directives) {
   }
 }
 
-// --- Fed Speakers Matrix & Historical Stance Shift Timeline (v2.1) ---
-function stanceTone(code) {
-  if (code === 'hawkish') return 'hot';
-  if (code === 'leaning_hawkish') return 'warn';
-  if (code === 'dovish') return 'cool';
-  if (code === 'leaning_dovish') return 'anchor';
-  return 'neutral';
+function renderSepTrajectoryStripHTML(fomc) {
+  const sepRaw = Array.isArray(fomc && fomc.sep_median) ? fomc.sep_median : [];
+  const keyYears = ['2026', '2027', '2028'];
+  const pts = keyYears
+    .map((yr) => sepRaw.find((p) => String(p.year || p.horizon) === yr))
+    .filter(Boolean);
+  const vote = fomc && fomc.vote && isNum(fomc.vote.for)
+    ? `${fomc.vote.for}–${fomc.vote.against || 0}`
+    : null;
+  const rangeTxt = (fomc && (fomc.range_text || fomc.target_range)) || null;
+  if (pts.length === 0 && !vote) return '';
+
+  const sepCells = pts.map((p) => {
+    const val = isNum(p.precise) ? toNum(p.precise) : (isNum(p.median) ? toNum(p.median) : toNum(p.display));
+    return (
+      '<span class="sep-traj-chip tabular">' +
+      '<span class="sep-traj-yr">SEP ' + escapeHtml(String(p.year || p.horizon)) + '</span>' +
+      '<strong>' + (isNum(val) ? escapeHtml(formatValue(val, '%', 2)) : 'N/A') + '</strong>' +
+      '</span>'
+    );
+  }).join('');
+
+  return (
+    '<div class="sep-trajectory-strip">' +
+    '<div class="sep-traj-head">' +
+    '<span class="kpi-ribbon-label">FOMC 官方硬政策锚（SEP 点阵中位数与最新投票）</span>' +
+    (rangeTxt ? '<span class="status-stamp is-anchor tabular">目标区间 ' + escapeHtml(rangeTxt) + '</span>' : '') +
+    (vote ? '<span class="status-stamp is-cool tabular">最新决议投票 ' + escapeHtml(vote) + '</span>' : '') +
+    '</div>' +
+    '<div class="sep-traj-row">' +
+    sepCells +
+    (fomc && fomc.vote && fomc.vote.note ? '<span class="sep-traj-note">' + escapeHtml(fomc.vote.note) + '</span>' : '') +
+    '</div>' +
+    '</div>'
+  );
 }
 
-function shiftTone(shift) {
-  if (shift === 'more_hawkish') return 'hot';
-  if (shift === 'more_dovish') return 'cool';
-  return 'neutral';
-}
-
-function stanceMatchesFilter(code, filter) {
-  if (filter === 'all') return true;
-  if (filter === 'hawkish') return code === 'hawkish' || code === 'leaning_hawkish';
-  if (filter === 'dovish') return code === 'dovish' || code === 'leaning_dovish';
-  return code === 'neutral';
-}
-
-function renderFedSpeakersSectionHTML(doc) {
+function renderFedSpeakersSectionHTML(doc, fomc) {
   const sum = (doc && doc.summary) || {};
   const officials = (doc && Array.isArray(doc.officials)) ? doc.officials : [];
   const speeches = (doc && Array.isArray(doc.speeches)) ? doc.speeches : [];
+  const activeOfficials = officials.filter((o) => o.is_active_member === true);
+  const formerOfficials = officials.filter((o) => o.is_active_member !== true);
   const selectedOff = officials.find((o) => o.id === state.speakerId) || null;
-  const avgScore = isNum(sum.avg_stance_score) ? normalizeZero(sum.avg_stance_score, 2) : null;
-  const weightedScore = isNum(sum.weighted_stance_score) ? normalizeZero(sum.weighted_stance_score, 2) : avgScore;
-  const trioScore = isNum(sum.core_trio_score) ? normalizeZero(sum.core_trio_score, 2) : null;
-  const activeCnt = isNum(sum.active_officials_count) ? sum.active_officials_count : officials.filter((o) => o.is_active_member !== false).length;
 
-  const fmtSigned2 = (v) => (v !== null ? ((v > 0 ? '+' : '') + v.toFixed(2)) : 'N/A');
-  const scoreTone = (v) => (v === null ? 'neutral' : (v >= 0.25 ? 'hot' : v <= -0.25 ? 'cool' : 'anchor'));
-  const scoreDesc = (v) => (v === null ? '' : (v >= 0.75 ? '偏鹰' : v >= 0.25 ? '中性偏鹰' : v <= -0.75 ? '偏鸽' : v <= -0.25 ? '中性偏鸽' : '整体中性'));
+  const activeCnt = isNum(sum.active_officials_count) ? toNum(sum.active_officials_count) : activeOfficials.length;
+  const formerCnt = isNum(sum.former_officials_count) ? toNum(sum.former_officials_count) : formerOfficials.length;
+  const policy90d = isNum(sum.active_policy_speeches_last_90d) ? toNum(sum.active_policy_speeches_last_90d) : 0;
+  const all90d = isNum(sum.active_speeches_last_90d) ? toNum(sum.active_speeches_last_90d) : 0;
+  const latestActiveDate = sum.latest_active_speech_date || (doc && doc.meta && doc.meta.as_of_date) || 'N/A';
 
   return (
     '<div class="section-bar">' +
-    '<h3 class="section-title">美联储官员讲话与态度演变</h3>' +
+    '<h3 class="section-title">美联储官员官方讲话档案（纯事实模式）</h3>' +
     '<div class="section-controls">' +
-    '<div class="segmented-control" id="speaker-stance-ctrl">' +
-    '<button type="button" class="seg-btn' + (state.speakerStance === 'all' ? ' is-active' : '') + '" data-sp-stance="all">全部立场</button>' +
-    '<button type="button" class="seg-btn' + (state.speakerStance === 'hawkish' ? ' is-active' : '') + '" data-sp-stance="hawkish">偏鹰</button>' +
-    '<button type="button" class="seg-btn' + (state.speakerStance === 'neutral' ? ' is-active' : '') + '" data-sp-stance="neutral">中性</button>' +
-    '<button type="button" class="seg-btn' + (state.speakerStance === 'dovish' ? ' is-active' : '') + '" data-sp-stance="dovish">偏鸽</button>' +
+    '<div class="segmented-control" id="speaker-topic-ctrl">' +
+    TOPIC_FILTERS.map((f) =>
+      '<button type="button" class="seg-btn' + (state.speakerTopic === f.id ? ' is-active' : '') + '" data-sp-topic="' + escapeHtml(f.id) + '">' + escapeHtml(f.label) + '</button>'
+    ).join('') +
     '</div>' +
     '<button type="button" class="btn-outline" id="btn-speaker-policy-only">' +
-    (state.speakerPolicyOnly ? '显示全部讲话（含监管）' : '仅看货币政策讲话') +
+    (state.speakerPolicyOnly ? '显示全部讲话（含非政策）' : '仅看货币政策讲话') +
     '</button>' +
     (selectedOff
       ? '<button type="button" class="btn-outline" id="btn-speaker-reset">清除官员筛选：' + escapeHtml(selectedOff.name_zh) + ' ×</button>'
@@ -177,70 +202,78 @@ function renderFedSpeakersSectionHTML(doc) {
     '</div>' +
     '</div>' +
     '<div class="data-sheet">' +
-    readingGuideHTML('直连 Federal Reserve 与 NY Fed 官方讲话库，采用分句级让步降权（0.35×）与 4 词否定窗口过滤量化每场讲话（-2.0 偏鸽至 +2.0 偏鹰）；汇总按公开政策权重加权（主席 3.0× / 副主席与 NY Fed 2.0× / 现任理事 1.5×，前任卸任官员 0.5× 且不污染现任委员会加权分）。') +
+    readingGuideHTML('直连 Federal Reserve 与 NY Fed 官方演讲原文。本栏严格采用纯事实档案模式（零词袋鹰鸽打分）：核验每位在任 FOMC 核心/理事的最新政策讲话时效（>90 天标示陈旧）、议题标签与官方原句；卸任官员独立分栏归档，绝不混入在任统计。') +
     '<div class="kpi-ribbon">' +
-    kpiRibbonItem(
-      'FOMC 政策加权立场分',
-      escapeHtml(fmtSigned2(weightedScore)),
-      (weightedScore !== null ? scoreDesc(weightedScore) + ' · ' : '') +
-      `现任 ${activeCnt} 位加权` + (avgScore !== null ? ` (等权 ${fmtSigned2(avgScore)})` : ''),
-      scoreTone(weightedScore)
-    ) +
-    kpiRibbonItem(
-      '核心三巨头立场',
-      escapeHtml(fmtSigned2(trioScore)),
-      (trioScore !== null ? scoreDesc(trioScore) + ' · ' : '') + '主席 + 副主席 + NY Fed',
-      scoreTone(trioScore)
-    ) +
-    kpiRibbonItem('鹰 / 中 / 鸽 分布', escapeHtml(`${sum.hawkish_officials || 0} 鹰 · ${sum.neutral_officials || 0} 中 · ${sum.dovish_officials || 0} 鸽`), '按最新政策讲话统计', (sum.hawkish_officials || 0) > (sum.dovish_officials || 0) ? 'hot' : 'cool') +
-    kpiRibbonItem('近 18 月官方讲话', escapeHtml(String(sum.total_speeches || speeches.length)) + ' 篇', `覆盖 ${sum.officials_count || officials.length} 位 · 政策主题 ${sum.policy_speeches || 0} 篇`, 'neutral') +
+    kpiRibbonItem('在任 FOMC 核心/理事', escapeHtml(`${activeCnt} 人`), '严格仅计入在任永久票委', 'anchor') +
+    kpiRibbonItem('近 90 天政策讲话', escapeHtml(`${policy90d} 篇`), `在任官员近 90 天共发声 ${all90d} 篇`, 'cool') +
+    kpiRibbonItem('最新公开发言日', escapeHtml(latestActiveDate), `在任累计归档 ${sum.active_total_speeches || 0} 篇`, 'anchor') +
+    kpiRibbonItem('卸任存档', escapeHtml(`${formerCnt} 人`), '独立分栏，不计入在任统计', 'neutral') +
     '</div>' +
-    '<div id="speakers-matrix-host">' +
-    renderSpeakersMatrixHTML(officials) +
+    renderSepTrajectoryStripHTML(fomc) +
+    '<div class="speakers-group-head"><span>在任 FOMC 核心与理事（' + activeOfficials.length + ' 人）</span><span class="metric-label-sub">点击任意官员卡片筛选其历史原文</span></div>' +
+    '<div id="speakers-matrix-active">' +
+    renderSpeakersMatrixHTML(activeOfficials, false) +
     '</div>' +
-    '<div id="speeches-stream-host" style="margin-top:6px">' +
+    (formerOfficials.length > 0
+      ? '<div class="speakers-group-head is-former-head"><span>卸任官员历史存档（' + formerOfficials.length + ' 人）</span><span class="metric-label-sub">独立历史参考，不计入上方在任统计</span></div>' +
+        '<div id="speakers-matrix-former">' +
+        renderSpeakersMatrixHTML(formerOfficials, true) +
+        '</div>'
+      : '') +
+    '<div id="speeches-stream-host" style="margin-top:10px">' +
     renderSpeechesStreamHTML(speeches) +
     '</div>' +
-    '<p class="sheet-footnote">口径说明：' + escapeHtml((doc && doc.methodology) || '立场与转变基于官方演讲文本分句级否定/转折过滤与政策加权规则自动统计。') +
+    '<p class="sheet-footnote">口径说明：' + escapeHtml((doc && doc.methodology) || '纯事实官方演讲归档，不生成主观鹰鸽数值打分。') +
     (doc && doc.meta && doc.meta.as_of_date ? ' · 最新收录讲话日期：' + escapeHtml(doc.meta.as_of_date) : '') + '</p>' +
     '</div>'
   );
 }
 
-function renderSpeakersMatrixHTML(officials) {
+function renderSpeakersMatrixHTML(officials, isFormerSection) {
   if (!Array.isArray(officials) || officials.length === 0) {
-    return '<div class="chart-empty"><div class="chart-empty-title">暂无美联储官员讲话数据</div><div class="chart-empty-sub">运行 scripts/fetch_macro.py 生成 data/fed-speakers.json 后自动呈现核心票委立场矩阵。</div></div>';
+    return '<div class="chart-empty"><div class="chart-empty-title">暂无美联储官员讲话数据</div><div class="chart-empty-sub">运行 scripts/fetch_macro.py 生成 data/fed-speakers.json 后自动呈现官方讲话档案。</div></div>';
   }
   return (
-    '<div class="speakers-matrix">' +
+    '<div class="speakers-matrix' + (isFormerSection ? ' is-former-grid' : '') + '">' +
     officials.map((o) => {
       const isSel = state.speakerId === o.id;
-      const stTone = stanceTone(o.latest_stance_code);
-      const shTone = shiftTone(o.stance_shift);
-      const scoreNorm = isNum(o.latest_score) ? normalizeZero(o.latest_score, 2) : null;
-      const scoreStr = scoreNorm !== null ? ((scoreNorm > 0 ? '+' : '') + scoreNorm.toFixed(2)) : 'N/A';
-      const weightNum = isNum(o.policy_weight) ? Number(o.policy_weight) : 1.0;
-      const isFormer = o.is_active_member === false || weightNum < 1.0;
-      const weightCls = isFormer ? 'is-former' : (weightNum >= 2.5 ? 'is-chair' : weightNum >= 2.0 ? 'is-trio' : '');
-      const weightLabel = isFormer ? `历史降权 ${weightNum.toFixed(1)}×` : `权重 ${weightNum.toFixed(1)}×`;
+      const isFormer = isFormerSection || o.is_active_member === false;
+      const days = isNum(o.days_since_latest_policy) ? toNum(o.days_since_latest_policy) : null;
+      const isStale = !isFormer && Boolean(o.is_stale_speech || (days !== null && days > 90));
+      const polDate = o.latest_policy_date || o.latest_date || '—';
+      const tagsHtml = (Array.isArray(o.topic_tags) ? o.topic_tags : []).slice(0, 3).map((t) =>
+        '<span class="signal-chip">' + escapeHtml(t) + '</span>'
+      ).join('');
+      const quoteSnippet = o.latest_quote
+        ? '<p class="speaker-quote-preview">“' + escapeHtml(String(o.latest_quote).slice(0, 125)) + (String(o.latest_quote).length > 125 ? '…' : '') + '”</p>'
+        : '';
+
       return (
-        '<button type="button" class="speaker-card' + (isSel ? ' is-selected' : '') + (isFormer ? ' is-former' : '') + '" data-speaker-id="' + escapeHtml(o.id) + '" aria-pressed="' + (isSel ? 'true' : 'false') + '" title="点击筛选 ' + escapeHtml(o.name_zh) + ' 全部历史讲话">' +
+        '<button type="button" class="speaker-card' + (isSel ? ' is-selected' : '') + (isFormer ? ' is-former' : '') + '" data-speaker-id="' + escapeHtml(o.id) + '" aria-pressed="' + (isSel ? 'true' : 'false') + '" title="点击筛选 ' + escapeHtml(o.name_zh) + ' 全部官方讲话">' +
         '<div class="speaker-card-head">' +
         '<span class="speaker-name">' + escapeHtml(o.name_zh) + '</span>' +
-        '<span class="speaker-weight-pill ' + weightCls + ' tabular">' + escapeHtml(weightLabel) + '</span>' +
+        (isFormer
+          ? '<span class="speaker-weight-pill is-former">卸任存档</span>'
+          : (o.is_core_trio
+              ? '<span class="speaker-weight-pill is-chair">核心席位</span>'
+              : '<span class="speaker-weight-pill">永久票委</span>')) +
         '</div>' +
-        '<div class="speaker-role">' + escapeHtml(o.role_zh || o.role_en || '') + (o.is_core_trio ? ' · 核心三巨头' : '') + '</div>' +
+        '<div class="speaker-role">' + escapeHtml(o.role_zh || o.role_en || '') + '</div>' +
         '<div class="speaker-badges">' +
-        '<span class="status-stamp is-' + stTone + '">' + escapeHtml(o.latest_stance_label || '中性') + '</span>' +
-        '<span class="status-stamp is-' + shTone + '">' + escapeHtml(o.stance_shift_label || '维持 →') + '</span>' +
+        '<span class="status-stamp is-anchor tabular">最新政策讲话 ' + escapeHtml(polDate) + '</span>' +
+        (isFormer
+          ? '<span class="status-stamp is-neutral">已卸任 · 历史存档</span>'
+          : (days !== null
+              ? (isStale
+                  ? '<span class="status-stamp is-warn tabular">&gt;90天陈旧 · 距今 ' + days + ' 天</span>'
+                  : '<span class="status-stamp is-cool tabular">距今 ' + days + ' 天</span>')
+              : '<span class="status-stamp is-neutral">暂无政策讲话</span>')) +
         '</div>' +
-        '<div class="speaker-spark-row">' +
-        C.renderMiniStanceSVG(o.trajectory) +
-        '<span class="speaker-score-num tabular tone-' + stTone + '">' + escapeHtml(scoreStr) + '</span>' +
-        '</div>' +
+        (tagsHtml ? '<div class="speech-signals">' + tagsHtml + '</div>' : '') +
+        quoteSnippet +
         '<div class="speaker-card-foot tabular">' +
-        '<span>最新 ' + escapeHtml(o.latest_date || '—') + '</span>' +
-        '<span>' + escapeHtml(String(o.speech_count || 0)) + ' 篇</span>' +
+        '<span>近 90 天 ' + escapeHtml(String(o.speeches_last_90d_count || 0)) + ' 篇</span>' +
+        '<span>累计 ' + escapeHtml(String(o.speech_count || 0)) + ' 篇 (政策 ' + escapeHtml(String(o.policy_speech_count || 0)) + ')</span>' +
         '</div>' +
         '</button>'
       );
@@ -255,28 +288,30 @@ function renderSpeechesStreamHTML(speeches) {
   }
   const filtered = speeches.filter((sp) => {
     if (state.speakerId !== 'all' && sp.official_id !== state.speakerId) return false;
-    if (state.speakerPolicyOnly && !sp.policy_relevant) return false;
-    if (!stanceMatchesFilter(sp.stance_code, state.speakerStance)) return false;
+    const isPol = sp.is_policy_relevant !== undefined ? Boolean(sp.is_policy_relevant) : Boolean(sp.policy_relevant);
+    if (state.speakerPolicyOnly && !isPol) return false;
+    if (state.speakerTopic !== 'all') {
+      const tags = Array.isArray(sp.topic_tags) ? sp.topic_tags : [];
+      if (!tags.includes(state.speakerTopic)) return false;
+    }
     return true;
   });
   if (filtered.length === 0) {
-    return '<div class="chart-empty"><div class="chart-empty-title">当前筛选条件下暂无匹配讲话</div><div class="chart-empty-sub">可切换立场筛选或点击「显示全部讲话（含监管）」查看该官员所有历史记录。</div></div>';
+    return '<div class="chart-empty"><div class="chart-empty-title">当前筛选条件下暂无匹配讲话</div><div class="chart-empty-sub">可切换议题标签或点击「显示全部讲话（含非政策）」查看该官员所有官方归档。</div></div>';
   }
   const visible = state.speakerShowAll ? filtered : filtered.slice(0, 12);
   const itemsHtml = visible.map((sp) => {
-    const stTone = stanceTone(sp.stance_code);
-    const shTone = shiftTone(sp.stance_shift);
-    const scNorm = isNum(sp.stance_score) ? normalizeZero(sp.stance_score, 2) : 0;
-    const sc = (scNorm > 0 ? '+' : '') + scNorm.toFixed(2);
+    const isPol = sp.is_policy_relevant !== undefined ? Boolean(sp.is_policy_relevant) : Boolean(sp.policy_relevant);
     const safeUrl = sp.url && /^https?:\/\//i.test(sp.url) ? sp.url : null;
     const quotesHtml = Array.isArray(sp.quotes) && sp.quotes.length > 0
       ? '<blockquote class="speech-quote">' + sp.quotes.slice(0, 2).map((q) => '“' + escapeHtml(q) + '”').join(' ') + '</blockquote>'
       : '';
-    const hawkChips = (sp.hawkish_hits || []).slice(0, 3).map((t) => '<span class="signal-chip is-hawk">鹰 · ' + escapeHtml(t) + '</span>').join('');
-    const doveChips = (sp.dovish_hits || []).slice(0, 3).map((t) => '<span class="signal-chip is-dove">鸽 · ' + escapeHtml(t) + '</span>').join('');
-    const chipsHtml = (hawkChips || doveChips)
-      ? '<div class="speech-signals">' + hawkChips + doveChips + '</div>'
-      : (!sp.policy_relevant ? '<div class="speech-signals"><span class="signal-chip">监管 / 开幕致辞类</span></div>' : '');
+    const tags = Array.isArray(sp.topic_tags) ? sp.topic_tags : [];
+    const chipsHtml = tags.length > 0
+      ? '<div class="speech-signals">' +
+        tags.map((t) => '<span class="signal-chip">' + escapeHtml(t) + '</span>').join('') +
+        '</div>'
+      : '';
 
     return (
       '<article class="speech-item">' +
@@ -292,9 +327,10 @@ function renderSpeechesStreamHTML(speeches) {
         ? '<a href="' + escapeHtml(safeUrl) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(sp.title || 'Official Remarks') + '</a>'
         : escapeHtml(sp.title || 'Official Remarks')) +
       '</h5>' +
-      '<span class="status-stamp is-' + stTone + ' tabular">' + escapeHtml(sp.stance_label || '中性') + ' ' + escapeHtml(sc) + '</span>' +
-      '<span class="status-stamp is-' + shTone + '">' + escapeHtml(sp.stance_shift_label || '维持 →') + '</span>' +
+      '<span class="status-stamp is-' + (isPol ? 'anchor' : 'neutral') + '">' + (isPol ? '货币政策相关' : '监管 / 专题') + '</span>' +
+      (sp.is_active_member === false ? '<span class="status-stamp is-neutral">卸任存档</span>' : '') +
       '</div>' +
+      (sp.digest_zh ? '<p class="directive-summary">' + escapeHtml(sp.digest_zh) + '</p>' : '') +
       quotesHtml +
       chipsHtml +
       '</div>' +

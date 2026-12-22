@@ -9,6 +9,7 @@ import {
   savePrefs,
   isSeriesAvailable,
   getSeries,
+  getAlignedPair,
   getUnavailableHint,
   renderSeriesValue,
   formatSeriesDelta,
@@ -39,9 +40,9 @@ export function renderInflationView(root) {
   const wtiTag = buildObjectiveTag(wti);
 
   const slopeVal = isSeriesAvailable(slope2y5y) ? toNum(slope2y5y.latest.value) : null;
-  const beSpread5y = (isSeriesAvailable(t5yie) && isSeriesAvailable(t5y))
-    ? normalizeZero(toNum(t5yie.latest.value) - toNum(t5y.latest.value), 2)
-    : null;
+  const beAligned = getAlignedPair(t5yie, t5y);
+  const beSpread5y = beAligned ? normalizeZero(beAligned.spread, 2) : null;
+  const beAlignedSub = beAligned ? '对齐日 ' + beAligned.date : '日频实时利差对照';
   const slopeBadge = slopeVal !== null
     ? (slopeVal > 0.15
         ? `<span class="status-stamp is-hot tabular">2Y − 5Y5Y ${escapeHtml(formatSignedDelta(slopeVal, 'pp', 2))} · 短期冲击高于远期锚</span>`
@@ -122,7 +123,7 @@ export function renderInflationView(root) {
     '</div>' +
     '<div class="kpi-ribbon">' +
     kpiRibbonItem('2Y − 5Y5Y 斜率', isSeriesAvailable(slope2y5y) ? escapeHtml(formatSignedDelta(slope2y5y.latest.value, 'pp', 2)) : 'N/A', isSeriesAvailable(slope2y5y) ? formatSeriesDelta(slope2y5y) : '待 FRED_API_KEY 同步', slopeVal !== null ? (slopeVal > 0.15 ? 'hot' : slopeVal < -0.15 ? 'warn' : 'cool') : 'neutral') +
-    kpiRibbonItem('5Y BE − 5Y5Y', beSpread5y !== null ? escapeHtml(formatSignedDelta(beSpread5y, 'pp', 2)) : 'N/A', '日频实时利差对照', beSpread5y !== null && beSpread5y > 0.15 ? 'hot' : 'anchor') +
+    kpiRibbonItem('5Y BE − 5Y5Y', beSpread5y !== null ? escapeHtml(formatSignedDelta(beSpread5y, 'pp', 2)) : 'N/A', beAlignedSub, beSpread5y !== null && beSpread5y > 0.15 ? 'hot' : 'anchor') +
     '</div>' +
     '<div class="chart-host" id="chart-inf-exp-slope"></div>' +
     '</div>' +

@@ -7,6 +7,7 @@ import {
   state,
   isSeriesAvailable,
   getSeries,
+  getAlignedPair,
   getUnavailableHint,
   renderSeriesValue,
   inferDecimals,
@@ -77,6 +78,8 @@ export function renderDeskView(root) {
   const vix = getSeries('markets', 'VIXCLS');
   const dgs10 = getSeries('markets', 'DGS10');
   const hyOas = getSeries('markets', 'BAMLH0A0HYM2');
+  const usJpSpread = getSeries('markets', 'US10Y_JP10Y_SPREAD');
+  const jp10y = getSeries('markets', 'JP10Y');
 
   const vix9d = getSeries('desk', 'VIX9D');
   const vix3m = getSeries('desk', 'VIX3M');
@@ -102,15 +105,23 @@ export function renderDeskView(root) {
   const hasCdx = Boolean((cdxIg && cdxIg.status === 'ok') || (cdxHy && cdxHy.status === 'ok'));
   const cotList = Array.isArray(desk.cot_positioning) ? desk.cot_positioning : [];
 
+  // Strict same-date alignment for derived vol ratios & spreads (eliminates cross-day arithmetic mismatch)
+  const aligned3m = getAlignedPair(vix, vix3m);
+  const aligned9d = getAlignedPair(vix9d, vix);
+
   // Term structure badge (Contango vs Backwardation)
-  const r3mVal = isSeriesAvailable(r3m) ? toNum(r3m.latest.value) : null;
+  const r3mVal = aligned3m && isNum(aligned3m.ratio)
+    ? aligned3m.ratio
+    : (isSeriesAvailable(r3m) ? toNum(r3m.latest.value) : null);
   const termBadge = r3mVal === null
     ? { text: '期限结构待同步', tone: 'neutral' }
     : r3mVal >= 1.0
       ? { text: '贴水倒挂 Backwardation (≥1.00)', tone: 'hot' }
       : { text: '正常升水 Contango (<1.00)', tone: 'cool' };
 
-  const r9dVal = isSeriesAvailable(r9d) ? toNum(r9d.latest.value) : null;
+  const r9dVal = aligned9d && isNum(aligned9d.ratio)
+    ? aligned9d.ratio
+    : (isSeriesAvailable(r9d) ? toNum(r9d.latest.value) : null);
   const eventBadge = r9dVal === null
     ? { text: '事件溢价待同步', tone: 'neutral' }
     : r9dVal >= 1.0
@@ -140,11 +151,19 @@ export function renderDeskView(root) {
         ? { text: '≥100 债市波动警戒', tone: 'warn' }
         : { text: '<100 债市波动可控', tone: 'cool' };
 
-  const spread9d30d = (isSeriesAvailable(vix9d) && isSeriesAvailable(vix))
-    ? formatSignedDelta(toNum(vix9d.latest.value) - toNum(vix.latest.value), 'pts', 2)
+  const spread9d30d = aligned9d
+    ? formatSignedDelta(aligned9d.spread, 'pts', 2)
     : 'N/A';
 
-  const snapDate = (volSnap.find((p) => p && p.date) || {}).date || (r3m && r3m.latest && r3m.latest.date) || '—';
+  const snapDate = desk.vol_curve_as_of || (volSnap.find((p) => p && (p.aligned_date || p.date)) || {}).date || (aligned3m && aligned3m.date) || '—';
+
+  const cdxDays = cdxCredit && isNum(cdxCredit.sample_trading_days)
+    ? toNum(cdxCredit.sample_trading_days)
+    : (cdxIg && Array.isArray(cdxIg.history) ? cdxIg.history.length : 0);
+  const cdxStart = (cdxCredit && cdxCredit.sample_start_date) ||
+    (cdxIg && Array.isArray(cdxIg.history) && cdxIg.history[0] ? cdxIg.history[0].date : '2026-11-27');
+  const cdxDisclosureText = (cdxCredit && cdxCredit.sample_disclosure) ||
+    `样本积累期 · 仅 ${cdxDays} 个交易日（自 ${cdxStart} 起，暂不计跨周期分位）`;
 
   root.innerHTML =
     '<div class="view-header">' +
@@ -171,39 +190,41 @@ export function renderDeskView(root) {
 
     // 4 Core Temperature Cards (Broadsheet 4-col)
     '<div class="broadsheet-4col">' +
-    // Card 1: VIX / VIX3M Term Structure
-    '<article class="broadsheet-col">' +
+    // Card 1: VIX / VIX3M Term Structure (Strictly same-date aligned)
+    '<article class="broadsheet-col" data-aligned-date="' + escapeHtml(aligned3m ? aligned3m.date : '') + '">' +
     '<div class="broadsheet-col-head">' +
     '<h4 class="broadsheet-col-title">VIX / VIX3M 期限结构</h4>' +
     '<div class="card-head-badges">' + renderProvenanceBadge(r3m) + '<span class="series-code">30D / 3M</span></div>' +
     '</div>' +
     '<div class="metric-primary-row">' +
-    '<span class="metric-value-lg tabular">' + renderSeriesValue(r3m, { decimals: 3 }) + '</span>' +
+    '<span class="metric-value-lg tabular">' + (r3mVal !== null ? escapeHtml(formatValue(r3mVal, 'ratio', 3)) : '<span class="tone-neutral">N/A</span>') + '</span>' +
     (formatSeriesDelta(r3m) ? '<span class="metric-delta tabular tone-' + termBadge.tone + '">' + escapeHtml(formatSeriesDelta(r3m)) + '</span>' : '') +
     '</div>' +
     '<span class="status-stamp is-' + termBadge.tone + '">' + escapeHtml(termBadge.text) + '</span>' +
     C.renderPercentileBarHTML(r3m && r3m.latest ? r3m.latest.percentile_5y : null, r3m && r3m.latest ? r3m.latest.percentile_3y : null, termBadge.tone) +
     '<div class="sub-metrics">' +
-    '<div class="sub-metric-row"><span class="sub-metric-k">VIX (30D)</span><span class="sub-metric-v tabular">' + renderSeriesValue(vix) + '</span></div>' +
-    '<div class="sub-metric-row"><span class="sub-metric-k">VIX3M (3M)</span><span class="sub-metric-v tabular">' + renderSeriesValue(vix3m) + '</span></div>' +
+    '<div class="sub-metric-row"><span class="sub-metric-k">VIX (30D)</span><span class="sub-metric-v tabular">' + (aligned3m ? escapeHtml(formatValue(aligned3m.a, 'pts', 2)) : renderSeriesValue(vix)) + '</span></div>' +
+    '<div class="sub-metric-row"><span class="sub-metric-k">VIX3M (3M)</span><span class="sub-metric-v tabular">' + (aligned3m ? escapeHtml(formatValue(aligned3m.b, 'pts', 2)) : renderSeriesValue(vix3m)) + '</span></div>' +
+    (aligned3m ? '<div class="sub-metric-row"><span class="sub-metric-k">对齐交易日</span><span class="sub-metric-v tabular">对齐日 ' + escapeHtml(aligned3m.date) + '</span></div>' : '') +
     '</div>' +
     '</article>' +
 
-    // Card 2: VIX9D / VIX Event Premium
-    '<article class="broadsheet-col">' +
+    // Card 2: VIX9D / VIX Event Premium (Strictly same-date aligned)
+    '<article class="broadsheet-col" data-aligned-date="' + escapeHtml(aligned9d ? aligned9d.date : '') + '">' +
     '<div class="broadsheet-col-head">' +
     '<h4 class="broadsheet-col-title">VIX9D / VIX 短期事件溢价</h4>' +
     '<div class="card-head-badges">' + renderProvenanceBadge(r9d) + '<span class="series-code">9D / 30D</span></div>' +
     '</div>' +
     '<div class="metric-primary-row">' +
-    '<span class="metric-value-lg tabular">' + renderSeriesValue(r9d, { decimals: 3 }) + '</span>' +
+    '<span class="metric-value-lg tabular">' + (r9dVal !== null ? escapeHtml(formatValue(r9dVal, 'ratio', 3)) : '<span class="tone-neutral">N/A</span>') + '</span>' +
     (formatSeriesDelta(r9d) ? '<span class="metric-delta tabular tone-' + eventBadge.tone + '">' + escapeHtml(formatSeriesDelta(r9d)) + '</span>' : '') +
     '</div>' +
     '<span class="status-stamp is-' + eventBadge.tone + '">' + escapeHtml(eventBadge.text) + '</span>' +
     C.renderPercentileBarHTML(r9d && r9d.latest ? r9d.latest.percentile_5y : null, r9d && r9d.latest ? r9d.latest.percentile_3y : null, eventBadge.tone) +
     '<div class="sub-metrics">' +
-    '<div class="sub-metric-row"><span class="sub-metric-k">VIX9D (9日)</span><span class="sub-metric-v tabular">' + renderSeriesValue(vix9d) + '</span></div>' +
+    '<div class="sub-metric-row"><span class="sub-metric-k">VIX9D / VIX</span><span class="sub-metric-v tabular">' + (aligned9d ? escapeHtml(formatValue(aligned9d.a, 'pts', 2) + ' / ' + formatValue(aligned9d.b, 'pts', 2)) : renderSeriesValue(vix9d)) + '</span></div>' +
     '<div class="sub-metric-row"><span class="sub-metric-k">9D − 30D 利差</span><span class="sub-metric-v tabular">' + escapeHtml(spread9d30d) + '</span></div>' +
+    (aligned9d ? '<div class="sub-metric-row"><span class="sub-metric-k">对齐交易日</span><span class="sub-metric-v tabular">对齐日 ' + escapeHtml(aligned9d.date) + '</span></div>' : '') +
     '</div>' +
     '</article>' +
 
@@ -268,7 +289,7 @@ export function renderDeskView(root) {
     '<div class="desk-curve-block">' +
     '<div class="desk-curve-head">' +
     '<span class="desk-curve-title">当日波动率期限曲面（9D → 30D → 3M）</span>' +
-    '<span class="status-stamp is-' + termBadge.tone + ' tabular">' + escapeHtml(snapDate) + ' · ' + (r3mVal !== null && r3mVal >= 1 ? '贴水倒挂' : '正常升水') + '</span>' +
+    '<span class="status-stamp is-' + termBadge.tone + ' tabular">对齐日 ' + escapeHtml(snapDate) + ' · ' + (r3mVal !== null && r3mVal >= 1 ? '贴水倒挂' : '正常升水') + '</span>' +
     '</div>' +
     '<div class="chart-host is-volcurve" id="chart-desk-vol-curve"></div>' +
     '</div>' +
@@ -358,7 +379,7 @@ export function renderDeskView(root) {
     '</div>' +
     '</div>' +
     '</div>' +
-    readingGuideHTML('高收益债利差（HY OAS）率先反映低评级企业违约风险，投资级利差（IG OAS）走阔标志系统性信用收紧；切换 CFTC 5Y CDX 可核验 DTCC 互换仓库主力掉期真实成交（IG bp / HY pts），切换 USD/JPY 可对照上方 6J 日元期货空头拥挤度。') +
+    readingGuideHTML('高收益债利差（HY OAS）率先反映低评级企业违约风险，投资级利差（IG OAS）走阔标志系统性信用收紧；切换 CFTC 5Y CDX 可核验 DTCC 互换仓库主力掉期真实成交（IG bp / HY pts），切换 USD/JPY 可叠加美日 10Y 利差（US10Y − JP10Y）对照上方 6J 日元期货空头拥挤度。') +
     '<div class="kpi-ribbon">' +
     kpiRibbonItem('高收益 HY OAS', renderSeriesValue(hyOas), formatSeriesDelta(hyOas), inferSeriesTone(hyOas)) +
     kpiRibbonItem('投资级 IG OAS', renderSeriesValue(igOas), isSeriesAvailable(igOas) ? formatSeriesDelta(igOas) : '待 FRED Key', inferSeriesTone(igOas)) +
@@ -371,8 +392,23 @@ export function renderDeskView(root) {
         )
       : '') +
     kpiRibbonItem('USD / JPY 汇率', renderSeriesValue(dexjpus), isSeriesAvailable(dexjpus) ? formatSeriesDelta(dexjpus) : '待 FRED Key', 'anchor') +
+    kpiRibbonItem('美日 10Y 利差', renderSeriesValue(usJpSpread), isSeriesAvailable(jp10y) ? 'JP10Y ' + formatValue(jp10y.latest.value, '%', 2) : formatSeriesDelta(usJpSpread), 'warn') +
     '</div>' +
+    (hasCdx
+      ? '<div class="cdx-disclosure-note tabular" id="desk-cdx-disclosure">' + escapeHtml(cdxDisclosureText) + '</div>'
+      : '') +
     '<div class="chart-host" id="chart-desk-credit-fx"></div>' +
+    C.renderPercentileBarHTML(
+      igOas && igOas.latest ? igOas.latest.percentile_5y : null,
+      igOas && igOas.latest ? igOas.latest.percentile_3y : null,
+      inferSeriesTone(igOas),
+      {
+        pct20y: igOas && igOas.latest ? igOas.latest.percentile_20y : null,
+        zscore20y: igOas && igOas.latest ? igOas.latest.zscore_20y : null,
+        regimeBasis: igOas && igOas.latest ? igOas.latest.regime_basis : '20y_structural',
+        isFred3yCap: true
+      }
+    ) +
     '</div>' +
     '</div>' +
     // Compact SMH Semiconductor Spot Lens row (SMH/SPY relative strength & SMH 20D RV)
@@ -459,13 +495,13 @@ function renderDeskCotCardHTML(cot) {
 }
 
 function getDeskCreditTitle() {
-  if (state.deskCreditTab === 'usdjpy') return '美日套息汇率（USD / JPY）';
+  if (state.deskCreditTab === 'usdjpy') return '美日套息汇率（USD / JPY）vs 美日 10Y 利差';
   if (state.deskCreditTab === 'cdx') return 'CFTC 5Y CDX 信用指数掉期（IG bp / HY pts）';
   return '信用利差分层（IG OAS vs HY OAS）';
 }
 
 function getDeskCreditSub() {
-  if (state.deskCreditTab === 'usdjpy') return '联动 CFTC 6J 日元期货头寸监测套息平仓';
+  if (state.deskCreditTab === 'usdjpy') return 'USD/JPY 即期汇率叠加 US10Y − JP10Y 利差，联动 6J 日元期货监测套息平仓';
   if (state.deskCreditTab === 'cdx') return 'DTCC 互换数据仓库（SDR）5Y 主力合约新成交加权均价';
   return '投资级 vs 高收益级风险定价分层';
 }
@@ -509,7 +545,7 @@ function renderSpyVolConeSheetHTML(volCone) {
     '<div class="sheet-header">' +
     '<div class="sheet-title-group">' +
     '<h4 class="sheet-title">SPY 波动率锥（5Y RV 分位通道 vs 当前 IV 定位）</h4>' +
-    '<p class="sheet-subtitle tabular">截至 ' + escapeHtml((volCone && volCone.as_of_date) || 'N/A') + ' · 5 年滚动实现波动率（年化 √252）对照 CBOE VIX9D / VIX / VIX3M</p>' +
+    '<p class="sheet-subtitle tabular">对齐日 ' + escapeHtml((volCone && (volCone.aligned_date || volCone.as_of_date)) || 'N/A') + ' · 5 年滚动实现波动率（年化 √252）同日对照 CBOE VIX9D / VIX / VIX3M</p>' +
     '</div>' +
     '<div class="card-head-badges">' +
     renderProvenanceBadge(volCone) +
@@ -857,20 +893,37 @@ function drawDeskCreditFxChart(desk) {
     });
   } else if (state.deskCreditTab === 'usdjpy') {
     const fx = getSeries('desk', 'DEXJPUS');
+    const usJp = getSeries('markets', 'US10Y_JP10Y_SPREAD');
+    const fxSeries = [{
+      key: 'DEXJPUS',
+      name: 'USD / JPY 即期汇率 (左轴)',
+      data: fx ? fx.history : [],
+      color: C.COLORS.navy,
+      area: !isSeriesAvailable(usJp),
+      axis: 'left',
+      unit: 'JPY',
+      decimals: 2
+    }];
+    if (isSeriesAvailable(usJp)) {
+      fxSeries.push({
+        key: 'US10Y_JP10Y_SPREAD',
+        name: 'US10Y − JP10Y 利差 (右轴 %)',
+        data: usJp.history,
+        color: C.COLORS.ochre,
+        dash: '4 3',
+        axis: 'right',
+        unit: '%',
+        decimals: 2
+      });
+    }
     C.renderLineChart(host, {
       windowKey: state.timeWindow,
       height: 215,
       leftDecimals: 1,
-      thresholds: [{ value: 155, label: '155 日元干预关注区', tone: 'warn' }],
-      series: [{
-        key: 'DEXJPUS',
-        name: 'USD / JPY 即期汇率',
-        data: fx ? fx.history : [],
-        color: C.COLORS.navy,
-        area: true,
-        unit: 'JPY',
-        decimals: 2
-      }],
+      rightUnit: '%',
+      rightDecimals: 2,
+      thresholds: [{ value: 155, label: '155 日元干预关注区', tone: 'warn', align: 'left' }],
+      series: fxSeries,
       emptyTitle: 'USD / JPY 汇率（DEXJPUS）待 FRED_API_KEY 同步',
       emptySub: getUnavailableHint(fx)
     });

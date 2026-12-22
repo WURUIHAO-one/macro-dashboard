@@ -55,11 +55,11 @@ export function renderPulseView(root) {
     renderDivergenceRadarHTML(divergences) +
     '</section>' +
 
-    // Section: Growth x Inflation 4-Quadrant Trajectory
+    // Section: Growth x Inflation 4-Quadrant Trajectory + Lagged vs High-Freq Inflection Pulse
     '<section class="editorial-section">' +
     '<div class="section-bar">' +
     '<h3 class="section-title">增长 × 通胀四象限迁移轨迹</h3>' +
-    '<span class="section-meta">绝对水平底线规则 · 独立动量二阶导 · 近 6 期路径</span>' +
+    '<span class="section-meta">绝对水平底线规则 · 独立动量二阶导 · 后视镜 vs 挡风玻璃对照</span>' +
     '</div>' +
     '<div class="split-asymmetric">' +
     '<div class="data-sheet">' +
@@ -68,6 +68,7 @@ export function renderPulseView(root) {
     '</div>' +
     renderRegimeBriefHTML(regime) +
     '</div>' +
+    renderInflectionComparisonHTML(regime.inflectionPulse) +
     '</section>' +
 
     // Section: 4-Stage Causal Transmission Chain
@@ -239,13 +240,23 @@ function buildThermometers(ov, mkt, tgaDaily) {
         ? t.secondary_metrics
         : (Array.isArray(t.sub_metrics || t.secondary || t.items) ? (t.sub_metrics || t.secondary || t.items) : []);
       const subs = rawSubs.map((m) => {
-        let valDisp = m.value_display || (isNum(m.value) ? formatValue(m.value, m.unit, m.unit === 'ratio' ? 3 : undefined) : 'N/A');
-        if (/VIX\s*\/\s*VIX3M/i.test(String(m.label || '')) && isNum(m.value)) {
+        const lblStr = String(m.label || m.name || '');
+        const isSignedMetric = Boolean(m.signed) || /变动|SOFR[−-]IORB|2Y[−-]EFFR|ACM|萨姆/i.test(lblStr);
+        let dec = m.unit === 'ratio' ? 3 : undefined;
+        if (/SOFR[−-]IORB/i.test(lblStr)) dec = 1;
+        else if (/2Y[−-]EFFR/i.test(lblStr)) dec = 0;
+        else if (/TGA\s*4周变动|ACM|萨姆/i.test(lblStr)) dec = 2;
+        let valDisp = m.value_display || (
+          isNum(m.value)
+            ? (isSignedMetric ? formatSignedDelta(m.value, m.unit, dec) : formatValue(m.value, m.unit, dec))
+            : 'N/A'
+        );
+        if (/VIX\s*\/\s*VIX3M/i.test(lblStr) && isNum(m.value)) {
           const regimeTag = toNum(m.value) >= 1.0 ? ' 倒挂' : ' 升水';
           valDisp += regimeTag;
         }
         return {
-          label: m.label || m.name || '',
+          label: lblStr,
           value_display: valDisp
         };
       });
@@ -437,6 +448,7 @@ function normalizeRegime(reg) {
 
   const last = trajectory.length ? trajectory[trajectory.length - 1] : null;
   return {
+    quadrant: reg.quadrant || '',
     label: reg.quadrant_label || reg.current_quadrant || reg.label || reg.name || (last && last.quadrant) || '待定',
     growthScore: isNum(reg.growth_score) ? toNum(reg.growth_score) : (isNum(reg.x) ? toNum(reg.x) : (last ? last.x : null)),
     inflationScore: isNum(reg.inflation_score) ? toNum(reg.inflation_score) : (isNum(reg.y) ? toNum(reg.y) : (last ? last.y : null)),
@@ -445,6 +457,7 @@ function normalizeRegime(reg) {
     grMomDelta: isNum(reg.growth_momentum_delta) ? toNum(reg.growth_momentum_delta) : null,
     grMomLabel: reg.growth_momentum_label || '',
     basisNote: reg.basis_note || reg.methodology || reg.summary || '基于官方实体增长绝对底线与核心通胀相对 2% 目标偏离度合成。',
+    inflectionPulse: reg.inflection_pulse || null,
     trajectory
   };
 }
@@ -465,6 +478,12 @@ function renderRegimeBriefHTML(regime) {
   const grMomTone = regime.grMomDelta === null
     ? 'neutral'
     : (regime.grMomDelta >= 0.5 ? 'cool' : regime.grMomDelta <= -0.3 ? 'warn' : 'anchor');
+
+  const ip = regime.inflectionPulse || null;
+  const showReflationDecelWarn = Boolean(
+    ip && ip.high_freq_deceleration_warning && regime.quadrant === 'reflation'
+  );
+  const showAnyDecelWarn = Boolean(ip && ip.high_freq_deceleration_warning);
 
   const momentumBadgesHtml = (regime.infMomLabel || regime.grMomLabel)
     ? '<div class="regime-momentum-strip">' +
@@ -491,8 +510,15 @@ function renderRegimeBriefHTML(regime) {
     '<div class="regime-brief">' +
     '<div class="regime-headline">' +
     '<h4 class="regime-name">' + escapeHtml(regime.label) + '</h4>' +
-    '<span class="status-stamp is-anchor">绝对底线象限</span>' +
+    (showReflationDecelWarn
+      ? '<span class="status-stamp is-hot inflection-warning-badge">再通胀表象 · 高频增长拐头警示</span>'
+      : (showAnyDecelWarn
+          ? '<span class="status-stamp is-warn inflection-warning-badge">高频增长拐头警示</span>'
+          : '<span class="status-stamp is-anchor">绝对底线象限</span>')) +
     '</div>' +
+    (showAnyDecelWarn && ip.warning_label
+      ? '<div class="inflection-alert-line tabular">' + escapeHtml(ip.warning_label) + '</div>'
+      : '') +
     '<div class="regime-coords">' +
     '<div class="regime-axis-item">' +
     '<span class="kpi-ribbon-label">增长绝对底线轴 (X)</span>' +
@@ -508,6 +534,57 @@ function renderRegimeBriefHTML(regime) {
     (trailRows
       ? '<div><div class="kpi-ribbon-label" style="margin-bottom:6px">近 6 期迁移记录</div><div class="regime-trail-list">' + trailRows + '</div></div>'
       : '') +
+    '</div>'
+  );
+}
+
+function renderInflectionComparisonHTML(ip) {
+  if (!ip) return '';
+  const lag = ip.lagged_hard_level || {};
+  const gdpLbl = lag.gdp_period ? `${lag.gdp_period} 实际 GDP` : '季度实际 GDP';
+  const gdpVal = isNum(lag.gdp_saar) ? formatValue(lag.gdp_saar, '%', 1) : 'N/A';
+  const unrateVal = isNum(lag.unrate) ? formatValue(lag.unrate, '%', 1) : 'N/A';
+  const sahmVal = isNum(lag.sahm) ? formatSignedDelta(lag.sahm, 'pp', 2) : 'N/A';
+  const corePceVal = isNum(lag.core_pce) ? formatValue(lag.core_pce, '%', 2) : 'N/A';
+
+  const nfpLatest = isNum(ip.nfp_latest_k) ? formatSignedDelta(ip.nfp_latest_k, 'K', 0) : 'N/A';
+  const nfp3m = isNum(ip.nfp_3m_avg_k) ? formatSignedDelta(ip.nfp_3m_avg_k, 'K', 0) : 'N/A';
+  const gdpNowLbl = ip.gdpnow_period ? `GDPNow (${ip.gdpnow_period})` : 'GDPNow 实时估算';
+  const gdpNowVal = isNum(ip.gdpnow_value) ? formatValue(ip.gdpnow_value, '%', 2) : 'N/A';
+  const claimsVal = (isNum(ip.icsa_latest_k) || isNum(ip.ccsa_latest_k))
+    ? `${isNum(ip.icsa_latest_k) ? formatValue(ip.icsa_latest_k, 'K', 0) : 'N/A'} / ${isNum(ip.ccsa_latest_k) ? formatValue(ip.ccsa_latest_k, 'K', 0) : 'N/A'}` +
+      (isNum(ip.ccsa_yoy) ? ` (续请YoY ${formatSignedDelta(ip.ccsa_yoy, '%', 1)})` : '')
+    : 'N/A';
+  const iwmVal = isNum(ip.iwm_spy_pct_5y) ? `5Y ${Math.round(toNum(ip.iwm_spy_pct_5y))}% 分位` : 'N/A';
+
+  return (
+    '<div class="inflection-compare-grid" id="pulse-inflection-compare">' +
+    '<div class="inflection-col is-lagged">' +
+    '<div class="inflection-col-head">' +
+    '<h4 class="inflection-col-title">滞后硬水平（后视镜）</h4>' +
+    '<span class="status-stamp is-anchor">已确认存量读数</span>' +
+    '</div>' +
+    '<div class="inflection-metrics">' +
+    '<div class="inflection-row"><span>' + escapeHtml(gdpLbl) + '</span><strong class="tabular">' + escapeHtml(gdpVal) + '</strong></div>' +
+    '<div class="inflection-row"><span>失业率 U-3</span><strong class="tabular">' + escapeHtml(unrateVal) + '</strong></div>' +
+    '<div class="inflection-row"><span>萨姆规则指标</span><strong class="tabular">' + escapeHtml(sahmVal) + '</strong></div>' +
+    '<div class="inflection-row"><span>核心 PCE 同比</span><strong class="tabular">' + escapeHtml(corePceVal) + '</strong></div>' +
+    '</div>' +
+    '</div>' +
+    '<div class="inflection-col is-highfreq' + (ip.high_freq_deceleration_warning ? ' is-warning' : '') + '">' +
+    '<div class="inflection-col-head">' +
+    '<h4 class="inflection-col-title">高频拐点脉冲（挡风玻璃）</h4>' +
+    (ip.high_freq_deceleration_warning
+      ? '<span class="status-stamp is-hot">边际减速信号</span>'
+      : '<span class="status-stamp is-cool">高频脉冲平稳</span>') +
+    '</div>' +
+    '<div class="inflection-metrics">' +
+    '<div class="inflection-row"><span>新增非农最新 / 3M均值</span><strong class="tabular' + (isNum(ip.nfp_3m_avg_k) && toNum(ip.nfp_3m_avg_k) < 80 ? ' tone-hot' : '') + '">' + escapeHtml(nfpLatest) + ' / ' + escapeHtml(nfp3m) + '</strong></div>' +
+    '<div class="inflection-row"><span>' + escapeHtml(gdpNowLbl) + '</span><strong class="tabular' + (isNum(ip.gdpnow_value) && toNum(ip.gdpnow_value) < 1.8 ? ' tone-warn' : '') + '">' + escapeHtml(gdpNowVal) + '</strong></div>' +
+    '<div class="inflection-row"><span>初请 / 续请失业金</span><strong class="tabular">' + escapeHtml(claimsVal) + '</strong></div>' +
+    '<div class="inflection-row"><span>小盘/大盘广度 (IWM/SPY)</span><strong class="tabular' + (isNum(ip.iwm_spy_pct_5y) && toNum(ip.iwm_spy_pct_5y) <= 25 ? ' tone-warn' : '') + '">' + escapeHtml(iwmVal) + '</strong></div>' +
+    '</div>' +
+    '</div>' +
     '</div>'
   );
 }

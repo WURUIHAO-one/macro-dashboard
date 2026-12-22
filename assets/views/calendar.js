@@ -24,7 +24,7 @@ function getCalendarConsensusDegradation() {
     const isDegraded = Boolean(cfs.degraded) || tw !== 'ok' || nw !== 'ok';
     if (isDegraded) {
       const defaultMsg = (nw === 'http_404' || nw === '404')
-        ? 'ForexFactory 下周排期接口暂未放出（HTTP 404，通常于美东周日晚更新）；官方发布排期、前值与克利夫兰联储 Nowcast 模型锚均正常显示。'
+        ? 'ForexFactory 下周日历暂未开放（HTTP 404），当前显示本周及官方排期；官方前值与克利夫兰联储 Nowcast 模型锚均正常显示。'
         : '外部一致预期接口当前部分降级；官方发布排期、前值与克利夫兰联储 Nowcast 模型锚均正常显示。';
       return {
         show: true,
@@ -49,7 +49,7 @@ function getCalendarConsensusDegradation() {
         show: true,
         badge: '外部一致预期提示',
         text: isNextweek404
-          ? 'ForexFactory 下周排期接口暂未放出（HTTP 404，通常于美东周日晚更新）；官方发布排期、前值与克利夫兰联储 Nowcast 模型锚均正常显示。'
+          ? 'ForexFactory 下周日历暂未开放（HTTP 404），当前显示本周及官方排期；官方前值与克利夫兰联储 Nowcast 模型锚均正常显示。'
           : 'ForexFactory 一致预期接口当前部分降级；官方发布排期、前值与克利夫兰联储 Nowcast 模型锚均正常显示。'
       };
     }

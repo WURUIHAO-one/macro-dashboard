@@ -62,17 +62,20 @@ export const SOURCE_DISPLAY_NAMES = {
   Treasury_Auctions: '财政部国债拍卖结果',
   Treasury_UpcomingAuctions: '财政部即将发债排期',
   NYFed_RRP: '纽约联储隔夜逆回购 (ON RRP)',
+  NYFed_SRF: '纽约联储常备回购便利 (SRF)',
   NYFed_SOFR: '纽约联储 SOFR 隔夜回购',
   NYFed_EFFR: '纽约联储 EFFR 有效基金利率',
   Fed_PRATES_IORB: '美联储 IORB 准备金利率',
   NYFed_ACM_TermPremia: '纽约联储 ACM 期限溢价',
+  Japan_MOF_JGB: '日本财务省官方 10Y 日债 (MOF JGB)',
   EIA_WTI_Crude: 'EIA WTI 原油现货',
   EIA_Crude_Stocks: 'EIA 商业原油周度库存（不含 SPR）',
   EIA_Gasoline_Stocks: 'EIA 汽油周度总库存',
   CBOE_VIX: 'CBOE VIX 波动率指数',
   CBOE_VolSurface: 'CBOE 波动率期限曲面',
-  Yahoo_CrossAsset_MOVE: 'Yahoo 跨资产与 MOVE',
+  Yahoo_CrossAsset_MOVE: 'Yahoo 跨资产、DXY 与 MOVE',
   Yahoo_ZQ_FedFundsFutures: 'CME 30天联邦基金期货 (ZQ*.CBT)',
+  Yahoo_SR3_SOFRFutures: 'CME 3个月 SOFR 期货 (SR3*.CME)',
   CFTC_COT_TFF: 'CFTC COT 机构期货持仓',
   DTCC_CFTC_CDX: 'DTCC CFTC 5Y CDX 信用指数掉期',
   ChicagoFed_NFCI: '芝加哥联储 NFCI 金融条件',
@@ -101,7 +104,7 @@ export const state = {
   showSp500Overlay: true,
   directiveFilter: 'all', // 'all' | 'policy' | 'regulation' | 'liquidity'
   speakerId: 'all',
-  speakerStance: 'all', // 'all' | 'hawkish' | 'neutral' | 'dovish'
+  speakerTopic: 'all', // 'all' | '货币政策' | '通胀' | '就业' | '流动性' | '监管'
   speakerPolicyOnly: true,
   speakerShowAll: false,
   pendingAnchor: null,
@@ -302,8 +305,60 @@ export const dataLoader = {
     const req = ROUTE_DATASETS[route] || ROUTE_DATASETS[DEFAULT_ROUTE];
     await Promise.all(req.map((k) => fetchDataset(k)));
     return req;
+  },
+  prefetchDataset(key) {
+    if (!DATA_FILES[key] || dataCache.has(key) || inflightCache.has(key)) return Promise.resolve(null);
+    return fetchDataset(key).catch(() => null);
+  },
+  prefetchRoute(route) {
+    const req = ROUTE_DATASETS[route] || ROUTE_DATASETS[DEFAULT_ROUTE];
+    return Promise.all(req.map((k) => this.prefetchDataset(k))).catch(() => null);
   }
 };
+
+// =========================================================================
+// Same-Date Alignment & Quarter Formatting Helpers (v4.3)
+// =========================================================================
+
+export function getAlignedPair(seriesA, seriesB) {
+  const histA = seriesA && Array.isArray(seriesA.history) ? seriesA.history : [];
+  const histB = seriesB && Array.isArray(seriesB.history) ? seriesB.history : [];
+  if (histA.length === 0 || histB.length === 0) return null;
+  const mapB = new Map();
+  for (const pt of histB) {
+    if (pt && pt.date && isNum(pt.value)) {
+      mapB.set(String(pt.date), toNum(pt.value));
+    }
+  }
+  for (let i = histA.length - 1; i >= 0; i--) {
+    const ptA = histA[i];
+    if (!ptA || !ptA.date || !isNum(ptA.value)) continue;
+    const d = String(ptA.date);
+    if (mapB.has(d)) {
+      const a = toNum(ptA.value);
+      const b = mapB.get(d);
+      return {
+        date: d,
+        a,
+        b,
+        ratio: b !== 0 ? a / b : null,
+        spread: normalizeZero(a - b, 4)
+      };
+    }
+  }
+  return null;
+}
+
+export function formatQuarterLabel(isoDate) {
+  if (!isoDate) return '';
+  const m = String(isoDate).trim().match(/^(\d{4})-(\d{2})/);
+  if (!m) return String(isoDate);
+  const yr = m[1];
+  const mo = Number(m[2]);
+  if (!Number.isFinite(mo) || mo < 1 || mo > 12) return String(isoDate);
+  const q = Math.floor((mo - 1) / 3) + 1;
+  return `${yr} Q${q}`;
+}
 
 // =========================================================================
 // Defensive Normalizers & Shared Formatters / UI Components
@@ -354,6 +409,8 @@ export function inferDecimals(s) {
   if (u === 'index' || s.id === 'SP500' || s.id === 'ICSA' || s.id === 'CCSA' || s.id === 'NFP_PAYROLLS') return 0;
   if (u === '$T' || u === 'T' || u === 'T USD') return 2;
   if (u === 'USD/bbl' || u === 'JPY' || u === 'USD') return 2;
+  if (s.id === 'DXY' || s.id === 'US10Y_JP10Y_SPREAD') return 2;
+  if (s.id === 'JP10Y') return 3;
   if (u === 'ratio') {
     if (s.id === 'IWM_SPY_RATIO' || s.id === 'RSP_SPY_RATIO' || s.id === 'SMH_SPY_RATIO') return 4;
     return 3;
@@ -419,9 +476,21 @@ export function buildObjectiveTag(s) {
     const text = `${cmp} ${label} (${formatSignedDelta(diff, unit, dec)})`;
     return { text, tone: inferSeriesTone(s) };
   }
+  if (isNum(s.latest.percentile_20y)) {
+    const p = Math.round(toNum(s.latest.percentile_20y));
+    return { text: `20Y 跨周期 ${p}% 分位`, tone: p >= 80 ? 'hot' : p <= 20 ? 'cool' : 'anchor' };
+  }
   if (isNum(s.latest.percentile_5y)) {
     const p = Math.round(toNum(s.latest.percentile_5y));
     return { text: `近 5 年 ${p}% 分位`, tone: p >= 80 ? 'hot' : p <= 20 ? 'cool' : 'anchor' };
+  }
+  if (isNum(s.latest.percentile_3y)) {
+    const p = Math.round(toNum(s.latest.percentile_3y));
+    const isFredCap = String(s.source || '').toUpperCase() === 'FRED' && (s.id === 'BAMLH0A0HYM2' || s.id === 'BAMLC0A0CM' || s.latest.regime_basis === '20y_structural');
+    return {
+      text: isFredCap ? `近 3 年分位 ${p}%（FRED 3Y 样本上限）` : `近 3 年 ${p}% 分位`,
+      tone: isFredCap ? 'anchor' : (p >= 80 ? 'hot' : p <= 20 ? 'cool' : 'anchor')
+    };
   }
   return { text: s.latest.date ? `截至 ${s.latest.date}` : '已更新', tone: 'anchor' };
 }

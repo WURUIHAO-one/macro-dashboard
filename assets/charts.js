@@ -243,74 +243,178 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
     return Math.max(24, w);
   }
 
-  function buildThresholdLabelsLayer(labels, padLeft, padTop, plotW, plotH) {
+  function rectIntersectsBox(rx, ry, rw, rh, bx1, by1, bx2, by2, pad) {
+    const p = pad || 0;
+    return rx < bx2 + p && rx + rw > bx1 - p && ry < by2 + p && ry + rh > by1 - p;
+  }
+
+  function segmentIntersectsRect(x1, y1, x2, y2, rx, ry, rw, rh, pad) {
+    const p = pad || 0;
+    const xmin = rx - p;
+    const xmax = rx + rw + p;
+    const ymin = ry - p;
+    const ymax = ry + rh + p;
+    let t0 = 0;
+    let t1 = 1;
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const checks = [
+      [-dx, x1 - xmin],
+      [dx, xmax - x1],
+      [-dy, y1 - ymin],
+      [dy, ymax - y1]
+    ];
+    for (const [pk, qk] of checks) {
+      if (Math.abs(pk) < 1e-9) {
+        if (qk < 0) return false;
+      } else {
+        const r = qk / pk;
+        if (pk < 0) {
+          if (r > t1) return false;
+          if (r > t0) t0 = r;
+        } else {
+          if (r < t0) return false;
+          if (r < t1) t1 = r;
+        }
+      }
+    }
+    return t0 <= t1;
+  }
+
+  function countPillCollisions(px, py, pw, ph, obstacles, placedRects) {
+    let hits = 0;
+    if (obstacles && Array.isArray(obstacles.boxes)) {
+      for (const b of obstacles.boxes) {
+        if (rectIntersectsBox(px, py, pw, ph, b.x1, b.y1, b.x2, b.y2, 3)) {
+          hits += 3;
+        }
+      }
+    }
+    if (obstacles && Array.isArray(obstacles.segments)) {
+      for (const s of obstacles.segments) {
+        // Fast AABB reject
+        const sx1 = Math.min(s.x1, s.x2);
+        const sx2 = Math.max(s.x1, s.x2);
+        const sy1 = Math.min(s.y1, s.y2);
+        const sy2 = Math.max(s.y1, s.y2);
+        if (!rectIntersectsBox(px, py, pw, ph, sx1, sy1, sx2, sy2, 3.5)) continue;
+        if (segmentIntersectsRect(s.x1, s.y1, s.x2, s.y2, px, py, pw, ph, 3.5)) {
+          hits += 2;
+        }
+      }
+    }
+    for (const pr of placedRects || []) {
+      if (rectIntersectsBox(px, py, pw, ph, pr.x, pr.y, pr.x + pr.w, pr.y + pr.h, 3)) {
+        hits += 10;
+      }
+    }
+    return hits;
+  }
+
+  function findBestPillPlacement(lineY, preferLeft, pillW, pillH, padLeft, padTop, plotW, plotH, obstacles, placedRects) {
+    const minX = padLeft + 3;
+    const maxX = Math.max(minX, padLeft + plotW - pillW - 3);
+    const minY = padTop + 2;
+    const maxY = Math.max(minY, padTop + plotH - pillH - 2);
+
+    const clampX = (x) => Math.max(minX, Math.min(maxX, x));
+    const clampY = (y) => Math.max(minY, Math.min(maxY, y));
+
+    const xRight = maxX;
+    const xLeft = minX;
+    const primaryXs = preferLeft ? [xLeft, xRight] : [xRight, xLeft];
+    const sweepXs = [];
+    const steps = 10;
+    for (let i = 0; i <= steps; i++) {
+      const frac = preferLeft ? (i / steps) : (1 - i / steps);
+      sweepXs.push(clampX(minX + frac * (maxX - minX)));
+    }
+
+    const yAbove = lineY - pillH - 4;
+    const yBelow = lineY + 4;
+    const baseYs = [];
+    if (yAbove >= minY && yAbove <= maxY) baseYs.push(yAbove);
+    if (yBelow >= minY && yBelow <= maxY) baseYs.push(yBelow);
+    if (baseYs.length === 0) baseYs.push(clampY(lineY - pillH / 2));
+
+    // Build ordered candidate list: closest to threshold line first, then gentle vertical dodges
+    const candidates = [];
+    for (const y of baseYs) {
+      for (const x of primaryXs) candidates.push({ x, y });
+    }
+    for (const y of baseYs) {
+      for (const x of sweepXs) candidates.push({ x, y });
+    }
+    const extraOffsets = [-20, 20, -34, 34, -50, 50, -68, 68, -90, 90];
+    for (const dy of extraOffsets) {
+      const y = clampY(lineY + dy - (dy < 0 ? pillH : 0));
+      for (const x of sweepXs) candidates.push({ x, y });
+    }
+    // Always include top-edge and bottom-edge clear lanes
+    for (const y of [minY, maxY]) {
+      for (const x of sweepXs) candidates.push({ x, y });
+    }
+
+    let best = { x: primaryXs[0], y: baseYs[0], hits: Infinity };
+    for (const cand of candidates) {
+      const hits = countPillCollisions(cand.x, cand.y, pillW, pillH, obstacles, placedRects);
+      if (hits === 0) {
+        return { x: cand.x, y: cand.y };
+      }
+      if (hits < best.hits) {
+        best = { x: cand.x, y: cand.y, hits };
+      }
+    }
+    return { x: best.x, y: best.y };
+  }
+
+  function buildThresholdLabelsLayer(labels, padLeft, padTop, plotW, plotH, obstacles) {
     const group = svgEl('g', {
       class: 'threshold-labels-top',
       style: 'pointer-events:none'
     });
     if (!Array.isArray(labels) || labels.length === 0) return group;
 
-    const plotBottom = padTop + plotH;
-    const positioned = labels.map((tl) => {
+    const placedRects = [];
+    const pillPadX = 4.5;
+    const pillH = 16;
+
+    for (const tl of labels) {
       const lineY = tl.lineY != null ? tl.lineY : tl.y;
-      let labelY;
-      // When threshold sits near the very bottom of the chart (e.g. 0.0% at axis bottom), lift 6-7px above dashed line
-      if (lineY >= plotBottom - 16) {
-        labelY = lineY - 7;
-      } else if (lineY - 6 < padTop + 12) {
-        labelY = lineY + 14;
-      } else {
-        labelY = lineY - 6;
-      }
-      labelY = Math.max(padTop + 12, Math.min(plotBottom - 5, labelY));
-      return { ...tl, y: labelY };
-    });
-
-    // Gentle de-collision for multiple labels sharing the same side
-    for (const anchorSide of ['start', 'end']) {
-      const sideItems = positioned.filter((p) => p.anchor === anchorSide).sort((a, b) => a.y - b.y);
-      for (let i = 1; i < sideItems.length; i++) {
-        if (sideItems[i].y - sideItems[i - 1].y < 17) {
-          const shifted = sideItems[i - 1].y + 17;
-          if (shifted <= plotBottom - 5) {
-            sideItems[i].y = shifted;
-          } else if (sideItems[i - 1].y - 17 >= padTop + 12) {
-            sideItems[i - 1].y -= 17;
-          }
-        }
-      }
-    }
-
-    for (const tl of positioned) {
+      const preferLeft = tl.anchor === 'start';
       const estW = estimateLabelWidth(tl.label);
-      const pillPadX = 4.5;
-      const pillH = 15;
       const pillW = estW + pillPadX * 2;
-      let pillX = tl.anchor === 'end' ? tl.x - estW - pillPadX : tl.x - pillPadX;
-      pillX = Math.max(padLeft + 2, Math.min(padLeft + plotW - pillW - 2, pillX));
-      const pillY = tl.y - 11;
+      const pos = findBestPillPlacement(
+        lineY, preferLeft, pillW, pillH, padLeft, padTop, plotW, plotH, obstacles, placedRects
+      );
+      placedRects.push({ x: pos.x, y: pos.y, w: pillW, h: pillH });
+
+      const textX = pos.x + pillPadX;
+      const textY = pos.y + pillH - 4;
 
       const bgRect = svgEl('rect', {
         class: 'threshold-label-bg',
-        x: pillX.toFixed(1),
-        y: pillY.toFixed(1),
+        x: pos.x.toFixed(1),
+        y: pos.y.toFixed(1),
         width: pillW.toFixed(1),
         height: pillH.toFixed(1),
         rx: 2,
         ry: 2,
         fill: '#FAF7F2',
-        'fill-opacity': '0.92',
+        'fill-opacity': '0.94',
         stroke: '#E5DEC9',
         'stroke-width': '0.6'
       });
       const textEl = svgEl('text', {
-        x: tl.x,
-        y: tl.y,
-        'text-anchor': tl.anchor,
+        x: textX.toFixed(1),
+        y: textY.toFixed(1),
+        'text-anchor': 'start',
         fill: tl.col,
         'font-size': 10.5,
         'font-weight': 600,
         class: 'chart-threshold-label',
+        'data-line-y': lineY.toFixed(1),
+        'data-prefer-left': preferLeft ? '1' : '0',
         'paint-order': 'stroke',
         stroke: '#FAF7F2',
         'stroke-width': '3px',
@@ -323,49 +427,38 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
     return group;
   }
 
-  function fitThresholdLabelPills(svg, padLeft, padTop, plotW, plotH) {
+  function fitThresholdLabelPills(svg, padLeft, padTop, plotW, plotH, obstacles) {
     const group = svg.querySelector('g.threshold-labels-top');
     if (!group) return;
     const texts = group.querySelectorAll('text.chart-threshold-label');
     const bgs = group.querySelectorAll('rect.threshold-label-bg');
-    const padX = 4;
-    const padY = 1.5;
+    const padX = 4.5;
+    const padY = 2;
+    const placedRects = [];
+
     texts.forEach((textEl, idx) => {
       const bgRect = bgs[idx];
       if (!bgRect || typeof textEl.getBBox !== 'function') return;
       try {
         const bb = textEl.getBBox();
         if (!bb || !(bb.width > 0) || !(bb.height > 0)) return;
-        let rx = bb.x - padX;
         const rw = bb.width + padX * 2;
         const rh = bb.height + padY * 2;
-        let ry = bb.y - padY;
-        const minX = padLeft + 1.5;
-        const maxX = padLeft + plotW - 1.5;
-        if (rx < minX) {
-          const shift = minX - rx;
-          rx = minX;
-          const curTx = Number(textEl.getAttribute('x') || 0);
-          textEl.setAttribute('x', (curTx + shift).toFixed(1));
-        } else if (rx + rw > maxX) {
-          const shift = (rx + rw) - maxX;
-          rx = Math.max(minX, rx - shift);
-          const curTx = Number(textEl.getAttribute('x') || 0);
-          textEl.setAttribute('x', (curTx - shift).toFixed(1));
-        }
-        const minY = padTop + 1;
-        const maxY = padTop + plotH - 1;
-        if (ry < minY) {
-          const dy = minY - ry;
-          ry = minY;
-          textEl.setAttribute('y', (Number(textEl.getAttribute('y') || 0) + dy).toFixed(1));
-        } else if (ry + rh > maxY) {
-          const dy = (ry + rh) - maxY;
-          ry = Math.max(minY, ry - dy);
-          textEl.setAttribute('y', (Number(textEl.getAttribute('y') || 0) - dy).toFixed(1));
-        }
-        bgRect.setAttribute('x', rx.toFixed(1));
-        bgRect.setAttribute('y', ry.toFixed(1));
+        const lineY = Number(textEl.getAttribute('data-line-y') || bb.y);
+        const preferLeft = textEl.getAttribute('data-prefer-left') === '1';
+
+        const pos = findBestPillPlacement(
+          lineY, preferLeft, rw, rh, padLeft, padTop, plotW, plotH, obstacles, placedRects
+        );
+        placedRects.push({ x: pos.x, y: pos.y, w: rw, h: rh });
+
+        const dx = (pos.x + padX) - bb.x;
+        const dy = (pos.y + padY) - bb.y;
+        textEl.setAttribute('x', (Number(textEl.getAttribute('x') || 0) + dx).toFixed(1));
+        textEl.setAttribute('y', (Number(textEl.getAttribute('y') || 0) + dy).toFixed(1));
+
+        bgRect.setAttribute('x', pos.x.toFixed(1));
+        bgRect.setAttribute('y', pos.y.toFixed(1));
         bgRect.setAttribute('width', rw.toFixed(1));
         bgRect.setAttribute('height', rh.toFixed(1));
       } catch (_) {}
@@ -737,16 +830,26 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
         }
       }
 
-      // Draw Series Paths
+      // Draw Series Paths & collect line segments/dots as obstacles for threshold pill collision avoidance
+      const lineObstacles = { segments: [], boxes: [] };
       for (const s of activeSeries) {
         const ys = s.axis === 'right' ? yScaleR : yScaleL;
         const color = s.color || COLORS.navy;
         const pts = s.points;
-        const lineD = pts.map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${xScale(p.ms).toFixed(2)} ${ys(p.value).toFixed(2)}`).join(' ');
+        const coords = pts.map((p) => ({ x: xScale(p.ms), y: ys(p.value) }));
+        for (let ci = 1; ci < coords.length; ci++) {
+          lineObstacles.segments.push({
+            x1: coords[ci - 1].x,
+            y1: coords[ci - 1].y,
+            x2: coords[ci].x,
+            y2: coords[ci].y
+          });
+        }
+        const lineD = coords.map((c, idx) => `${idx === 0 ? 'M' : 'L'} ${c.x.toFixed(2)} ${c.y.toFixed(2)}`).join(' ');
 
         if (s.area && pts.length >= 2) {
           const baseY = padTop + plotH;
-          const areaD = lineD + ` L ${xScale(pts[pts.length - 1].ms).toFixed(2)} ${baseY} L ${xScale(pts[0].ms).toFixed(2)} ${baseY} Z`;
+          const areaD = lineD + ` L ${coords[coords.length - 1].x.toFixed(2)} ${baseY} L ${coords[0].x.toFixed(2)} ${baseY} Z`;
           svg.appendChild(svgEl('path', {
             d: areaD,
             fill: color,
@@ -766,32 +869,34 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 
         // Draw all point dots when sparse (e.g. 2-point partial H.4.1 series), else latest endpoint dot
         if (pts.length <= 10) {
-          for (const p of pts) {
+          for (const c of coords) {
             svg.appendChild(svgEl('circle', {
-              cx: xScale(p.ms),
-              cy: ys(p.value),
+              cx: c.x,
+              cy: c.y,
               r: 4,
               fill: color,
               stroke: COLORS.surface,
               'stroke-width': 1.8
             }));
+            lineObstacles.boxes.push({ x1: c.x - 4, y1: c.y - 4, x2: c.x + 4, y2: c.y + 4 });
           }
         } else {
-          const last = pts[pts.length - 1];
+          const lastC = coords[coords.length - 1];
           svg.appendChild(svgEl('circle', {
-            cx: xScale(last.ms),
-            cy: ys(last.value),
+            cx: lastC.x,
+            cy: lastC.y,
             r: 3.2,
             fill: color,
             stroke: COLORS.surface,
             'stroke-width': 1.5
           }));
+          lineObstacles.boxes.push({ x1: lastC.x - 4, y1: lastC.y - 4, x2: lastC.x + 4, y2: lastC.y + 4 });
         }
       }
 
       // Threshold text labels are rendered in a dedicated top-most layer after data paths & dots
       const thresholdTopGroup = deferredThresholdLabels.length > 0
-        ? buildThresholdLabelsLayer(deferredThresholdLabels, padLeft, padTop, plotW, plotH)
+        ? buildThresholdLabelsLayer(deferredThresholdLabels, padLeft, padTop, plotW, plotH, lineObstacles)
         : null;
 
       // Crosshair hover layer
@@ -933,7 +1038,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
       container.innerHTML = '';
       container.appendChild(svg);
       if (thresholdTopGroup) {
-        fitThresholdLabelPills(svg, padLeft, padTop, plotW, plotH);
+        fitThresholdLabelPills(svg, padLeft, padTop, plotW, plotH, lineObstacles);
       }
     });
   }
@@ -1050,6 +1155,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
       }
 
       const barRects = [];
+      const barObstacles = { segments: [], boxes: [] };
       pts.forEach((p, idx) => {
         const cx = padLeft + idx * step + step / 2;
         const x = cx - barW / 2;
@@ -1070,8 +1176,10 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
         });
         svg.appendChild(rect);
         barRects.push(rect);
+        barObstacles.boxes.push({ x1: x, y1: top, x2: x + barW, y2: top + h });
 
         if (p.isHighlight) {
+          const hlLabel = p.label || 'GDPNow';
           svg.appendChild(svgEl('text', {
             x: cx,
             y: top - 4,
@@ -1079,12 +1187,19 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
             fill: COLORS.ochre,
             'font-size': 10,
             'font-weight': 700
-          }, p.label || 'GDPNow'));
+          }, hlLabel));
+          const estHLW = estimateLabelWidth(hlLabel);
+          barObstacles.boxes.push({
+            x1: cx - estHLW / 2 - 2,
+            y1: top - 16,
+            x2: cx + estHLW / 2 + 2,
+            y2: top
+          });
         }
       });
 
       const barThresholdTopGroup = barThresholdLabels.length > 0
-        ? buildThresholdLabelsLayer(barThresholdLabels, padLeft, padTop, plotW, plotH)
+        ? buildThresholdLabelsLayer(barThresholdLabels, padLeft, padTop, plotW, plotH, barObstacles)
         : null;
 
       // X axis labels
@@ -1169,7 +1284,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
       container.innerHTML = '';
       container.appendChild(svg);
       if (barThresholdTopGroup) {
-        fitThresholdLabelPills(svg, padLeft, padTop, plotW, plotH);
+        fitThresholdLabelPills(svg, padLeft, padTop, plotW, plotH, barObstacles);
       }
     });
   }
@@ -1615,7 +1730,9 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
           horizon: String(o.horizon),
           rate: toNum(o.rate),
           label: o.label || '市场隐含',
-          contract: o.contract || ''
+          contract: o.contract || '',
+          instrumentType: o.instrument_type || '',
+          fallback: Boolean(o.fallback)
         });
       }
     }
@@ -1711,6 +1828,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
             '<div class="tt-row"><span class="tt-label">点阵中位数</span><span class="tt-val tabular">' + formatValue(p.median, '%', 2) + '</span></div>' +
             (ov
               ? '<div class="tt-row"><span class="tt-label">' + escapeHtml(ov.label) + '</span><span class="tt-val tabular">' + formatValue(ov.rate, '%', 2) + '</span></div>' +
+                (ov.contract ? '<div class="tt-row"><span class="tt-label">合约 / 工具</span><span class="tt-val tabular">' + escapeHtml(ov.contract) + (ov.fallback ? ' (兜底)' : '') + '</span></div>' : '') +
                 '<div class="tt-row"><span class="tt-label">市场 − 点阵差</span><span class="tt-val tabular">' + escapeHtml(formatSignedDelta(gapBps, 'bp', 0)) + '</span></div>'
               : '') +
             (isNum(p.prior_median)
@@ -1931,14 +2049,20 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
   function renderPercentileBarHTML(pct5y, pct3y, tone, opts) {
     const o = opts || {};
     const has20y = isNum(o.pct20y);
+    const has5y = isNum(pct5y);
+    const has3y = isNum(pct3y);
+    const isTactical = o.regimeBasis === '3y_tactical';
+    const isFred3yOnly = !has20y && !has5y && has3y && (Boolean(o.isFred3yCap) || o.regimeBasis === '20y_structural');
+
     const primary = has20y
       ? toNum(o.pct20y)
-      : (isNum(pct5y) ? toNum(pct5y) : (isNum(pct3y) ? toNum(pct3y) : null));
-    const isTactical = o.regimeBasis === '3y_tactical';
+      : (has5y ? toNum(pct5y) : (has3y ? toNum(pct3y) : null));
     const labelPrimary = has20y
       ? '20Y 跨周期分位'
-      : (isTactical && isNum(pct3y) ? '3Y 战术分位' : (isNum(pct5y) ? '近 5 年分位' : (isNum(pct3y) ? '近 3 年分位' : '历史分位')));
-    const displayVal = (!has20y && isTactical && isNum(pct3y)) ? toNum(pct3y) : primary;
+      : (isFred3yOnly
+          ? '近 3 年分位'
+          : (isTactical && has3y ? '3Y 战术分位' : (has5y ? '近 5 年分位' : (has3y ? '近 3 年分位' : '历史分位'))));
+    const displayVal = (!has20y && isTactical && has3y) ? toNum(pct3y) : primary;
     const toneClass = tone ? ' is-' + tone : '';
 
     if (displayVal === null) {
@@ -1956,20 +2080,22 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
       if (isNum(o.zscore20y)) {
         const z = normalizeZero(o.zscore20y, 2);
         secondaryStr = ' · Z ' + (z > 0 ? '+' : '') + z.toFixed(2);
-      } else if (isNum(pct5y)) {
+      } else if (has5y) {
         secondaryStr = ' · 5Y ' + Math.round(toNum(pct5y)) + '%';
       }
-    } else if (isTactical && isNum(pct5y)) {
+    } else if (isFred3yOnly) {
+      secondaryStr = '（FRED 3Y 样本上限）';
+    } else if (isTactical && has5y) {
       secondaryStr = ' · 5Y ' + Math.round(toNum(pct5y)) + '%';
-    } else if (o.regimeBasis === '20y_structural') {
-      secondaryStr = ' · 待 20Y 同步';
-    } else if (isNum(pct5y) && isNum(pct3y)) {
+    } else if (has5y && has3y) {
       secondaryStr = ' · 3Y ' + Math.round(toNum(pct3y)) + '%';
     }
 
     const titleText = has20y
-      ? `20Y 跨周期分位 ${Math.round(clamped)}%` + (isNum(o.zscore20y) ? ` (Z=${toNum(o.zscore20y).toFixed(2)})` : '') + (isNum(pct5y) ? ` · 5Y ${Math.round(toNum(pct5y))}%` : '')
-      : `${labelPrimary} ${Math.round(clamped)}%`;
+      ? `20Y 跨周期分位 ${Math.round(clamped)}%` + (isNum(o.zscore20y) ? ` (Z=${toNum(o.zscore20y).toFixed(2)})` : '') + (has5y ? ` · 5Y ${Math.round(toNum(pct5y))}%` : '')
+      : (isFred3yOnly
+          ? `近 3 年分位 ${Math.round(clamped)}%（FRED 3Y 样本上限）`
+          : `${labelPrimary} ${Math.round(clamped)}%`);
 
     return (
       '<div class="pct-block">' +

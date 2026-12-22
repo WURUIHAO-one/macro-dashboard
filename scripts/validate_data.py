@@ -19,9 +19,9 @@ from typing import Any
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(ROOT_DIR, "data")
 
-DEFAULT_STRICT_MIN_OK = 62
+DEFAULT_STRICT_MIN_OK = 65
 DEFAULT_STRICT_MIN_OK_RATIO = 0.85
-DEFAULT_STRICT_MAX_TOTAL_BYTES = int(3.0 * 1024 * 1024)  # 3.0 MiB ceiling
+DEFAULT_STRICT_MAX_TOTAL_BYTES = int(3.2 * 1024 * 1024)  # 3.2 MiB ceiling
 ALLOWED_FRESHNESS = {"live", "cached", "fallback", "stale"}
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -49,7 +49,7 @@ V2_FILES = [
     "fed-speakers.json",
 ]
 
-ALLOWED_SOURCES = {"FRED", "BLS", "BEA", "Treasury", "NYFed", "CBOE", "Fed", "EIA", "Yahoo", "CFTC", "Existing"}
+ALLOWED_SOURCES = {"FRED", "BLS", "BEA", "Treasury", "NYFed", "CBOE", "Fed", "EIA", "Yahoo", "CFTC", "MOF", "Existing"}
 ALLOWED_STATUS = {"ok", "partial", "unavailable"}
 ALLOWED_DIRECTION = {
     "higher_is_hotter",
@@ -125,6 +125,9 @@ PILLAR_SERIES_KEYS = {
         "BAMLH0A0HYM2",
         "VIXCLS",
         "DTWEXBGS",
+        "DXY",
+        "JP10Y",
+        "US10Y_JP10Y_SPREAD",
         "SP500",
         "SOFR",
         "SOFR_P75",
@@ -340,13 +343,26 @@ class Validator:
 
         hist_list = s.get("history")
         self.validate_history_list(hist_list, f"{ctx}.history")
-        # Anti-bloat guard: serialized history must stay <= 6.5Y (never dump 20Y daily points into JSON)
+        # Anti-bloat guard + Hard Sample-Span Gate for Percentiles (v4.3)
         if isinstance(hist_list, list) and len(hist_list) >= 2:
             d0 = hist_list[0].get("date") if isinstance(hist_list[0], dict) else None
             d1 = hist_list[-1].get("date") if isinstance(hist_list[-1], dict) else None
             if isinstance(d0, str) and isinstance(d1, str) and DATE_RE.match(d0) and DATE_RE.match(d1):
                 if int(d1[:4]) - int(d0[:4]) > 7:
                     self.err(f"{ctx}.history: spans >7 years ({d0}..{d1}); must truncate to 5Y to prevent JSON bloat")
+                import datetime as _dt
+                span_y = (_dt.date.fromisoformat(d1) - _dt.date.fromisoformat(d0)).days / 365.25
+                if isinstance(latest, dict):
+                    if span_y < 4.4 and latest.get("percentile_5y") is not None:
+                        self.err(
+                            f"{ctx}.latest.percentile_5y: MUST be null when sample span={span_y:.2f}y < 4.4y "
+                            f"(got {latest.get('percentile_5y')!r})"
+                        )
+                    if span_y < 2.4 and latest.get("percentile_3y") is not None:
+                        self.err(
+                            f"{ctx}.latest.percentile_3y: MUST be null when sample span={span_y:.2f}y < 2.4y "
+                            f"(got {latest.get('percentile_3y')!r})"
+                        )
         self.validate_history_list(s.get("history_mom"), f"{ctx}.history_mom")
         self.validate_history_list(s.get("history_3m_ann"), f"{ctx}.history_3m_ann")
 
@@ -393,7 +409,7 @@ class Validator:
 
         # 4. File-specific contract checks
         self._validate_markets(loaded.get("markets-liquidity.json"))
-        self._validate_desk(loaded.get("desk-vol-positioning.json"))
+        self._validate_desk(loaded.get("desk-vol-positioning.json"), loaded.get("markets-liquidity.json"))
         self._validate_inflation(loaded.get("inflation.json"))
         self._validate_labor(loaded.get("labor.json"))
         self._validate_growth(loaded.get("growth.json"))
@@ -404,9 +420,13 @@ class Validator:
 
         # 5. Publish Circuit Breaker (--strict-gate)
         counts = {"ok": 0, "partial": 0, "unavailable": 0}
+        fresh_counts = {"live": 0, "cached": 0, "fallback": 0, "stale": 0}
         for s in unique_series.values():
             st = s.get("status", "unavailable")
             counts[st] = counts.get(st, 0) + 1
+            fr = s.get("freshness")
+            if fr in fresh_counts:
+                fresh_counts[fr] += 1
         total_series = len(unique_series)
         ok_ratio = (counts["ok"] / total_series) if total_series > 0 else 0.0
 
@@ -432,7 +452,8 @@ class Validator:
         )
         print(
             f"Unique v2 series: {total_series} "
-            f"(ok={counts['ok']} [{ok_ratio:.1%}], partial={counts['partial']}, unavailable={counts['unavailable']})"
+            f"(ok={counts['ok']} [{ok_ratio:.1%}], partial={counts['partial']}, unavailable={counts['unavailable']}; "
+            f"freshness: live={fresh_counts['live']}, cached={fresh_counts['cached']}, fallback={fresh_counts['fallback']}, stale={fresh_counts['stale']})"
         )
         for w in self.warnings:
             print(f"[WARN] {w}")
@@ -465,10 +486,49 @@ class Validator:
                 self.err("markets-liquidity.json.market_implied_path.meeting_implied: must be list")
             if not isinstance(mip.get("dotplot_overlay"), list):
                 self.err("markets-liquidity.json.market_implied_path.dotplot_overlay: must be list")
+            else:
+                for oi, ov_pt in enumerate(mip.get("dotplot_overlay") or []):
+                    if not isinstance(ov_pt, dict):
+                        continue
+                    itype = ov_pt.get("instrument_type")
+                    lbl = str(ov_pt.get("label") or "")
+                    if itype == "Treasury_Forward_Fallback":
+                        if ov_pt.get("fallback") is not True:
+                            self.err(f"markets-liquidity.json.dotplot_overlay[{oi}]: Treasury fallback must set fallback=true")
+                        if "CME ZQ" in lbl or "SOFR" in lbl:
+                            self.err(f"markets-liquidity.json.dotplot_overlay[{oi}]: fallback point mislabeled as futures ({lbl!r})")
 
-        # Net liquidity & LCLoR Reserve Ratios unit plausibility checks
+        # Net liquidity, LCLoR Reserve Ratios & v4.3 DXY/JP10Y/US10Y-JP10Y plausibility checks
         series = doc.get("series", {})
         if isinstance(series, dict):
+            dxy_s = series.get("DXY", {})
+            if isinstance(dxy_s, dict) and dxy_s.get("status") == "ok":
+                dv = dxy_s.get("latest", {}).get("value")
+                if not isinstance(dv, (int, float)) or not (50.0 <= dv <= 200.0):
+                    self.err(f"markets-liquidity.json: DXY={dv} outside plausible [50, 200]")
+            jp10_s = series.get("JP10Y", {})
+            if isinstance(jp10_s, dict) and jp10_s.get("status") == "ok":
+                jv = jp10_s.get("latest", {}).get("value")
+                if not isinstance(jv, (int, float)) or not (-1.0 <= jv <= 10.0):
+                    self.err(f"markets-liquidity.json: JP10Y={jv} outside plausible [-1%, 10%]")
+            usjp_s = series.get("US10Y_JP10Y_SPREAD", {})
+            dgs10_s = series.get("DGS10", {})
+            if (
+                isinstance(usjp_s, dict) and usjp_s.get("status") == "ok"
+                and isinstance(dgs10_s, dict) and isinstance(jp10_s, dict)
+            ):
+                sp_d = usjp_s.get("latest", {}).get("date")
+                sp_v = usjp_s.get("latest", {}).get("value")
+                d10_map = {p["date"]: p["value"] for p in dgs10_s.get("history", []) if isinstance(p, dict)}
+                jp_map = {p["date"]: p["value"] for p in jp10_s.get("history", []) if isinstance(p, dict)}
+                if sp_d not in d10_map or sp_d not in jp_map:
+                    self.err(f"markets-liquidity.json: US10Y_JP10Y_SPREAD date {sp_d} not aligned in both DGS10 and JP10Y")
+                else:
+                    exp_sp = d10_map[sp_d] - jp_map[sp_d]
+                    if isinstance(sp_v, (int, float)) and abs(sp_v - exp_sp) > 0.02:
+                        self.err(
+                            f"markets-liquidity.json: US10Y_JP10Y_SPREAD={sp_v} != DGS10({d10_map[sp_d]}) - JP10Y({jp_map[sp_d]}) = {exp_sp:.3f} on {sp_d}"
+                        )
             rba = series.get("RESERVES_BANK_ASSETS_RATIO", {})
             if isinstance(rba, dict) and rba.get("status") == "ok":
                 rv = rba.get("latest", {}).get("value")
@@ -652,7 +712,7 @@ class Validator:
                     if rel.get("category") not in {"monetary", "regulatory", "liquidity", "legislation"}:
                         self.err(f"fed_policy_directives.recent_releases[{idx}]: invalid category {rel.get('category')!r}")
 
-    def _validate_desk(self, doc: Any) -> None:
+    def _validate_desk(self, doc: Any, markets_doc: Any = None) -> None:
         if not isinstance(doc, dict):
             return
         for key in ("meta", "vol_curve_snapshot", "cot_positioning", "series"):
@@ -667,12 +727,17 @@ class Validator:
             got_tenors = [pt.get("tenor") if isinstance(pt, dict) else None for pt in snap]
             if got_tenors != expected_tenors:
                 self.err(f"desk-vol-positioning.json.vol_curve_snapshot: expected tenors {expected_tenors}, got {got_tenors}")
+            snap_dates: set[str] = set()
             for idx, pt in enumerate(snap):
                 if not isinstance(pt, dict):
                     continue
                 val = pt.get("value")
                 if val is not None and (not isinstance(val, (int, float)) or isinstance(val, bool)):
                     self.err(f"desk-vol-positioning.json.vol_curve_snapshot[{idx}].value invalid: {val!r}")
+                if pt.get("date"):
+                    snap_dates.add(str(pt.get("date")))
+            if len(snap_dates) > 1:
+                self.err(f"desk-vol-positioning.json.vol_curve_snapshot: tenors have mismatched dates {sorted(snap_dates)}")
 
         cots = doc.get("cot_positioning")
         expected_codes = ["ES", "NQ", "ZN", "6J"]
@@ -757,9 +822,43 @@ class Validator:
                                 self.err(f"desk-vol-positioning.json.vol_cone.windows[{wi}].{wk} non-numeric: {wv!r}")
                         if not (w["min"] <= w["p25"] <= w["median"] <= w["p75"] <= w["max"]):
                             self.err(f"desk-vol-positioning.json.vol_cone.windows[{wi}]: quantile ordering broken")
+                        if w.get("aligned_date") and vc.get("as_of_date") and w.get("aligned_date") != vc.get("as_of_date"):
+                            self.err(
+                                f"desk-vol-positioning.json.vol_cone.windows[{wi}]: aligned_date {w.get('aligned_date')} != as_of_date {vc.get('as_of_date')}"
+                            )
+
+        # v4.3 Same-date alignment verification for VIX surface ratios
+        d_series = doc.get("series", {})
+        m_series = markets_doc.get("series", {}) if isinstance(markets_doc, dict) else {}
+        if isinstance(d_series, dict) and isinstance(m_series, dict):
+            vix_s = m_series.get("VIXCLS", {})
+            vix9d_s = d_series.get("VIX9D", {})
+            vix3m_s = d_series.get("VIX3M", {})
+            r3m_s = d_series.get("VIX_VIX3M_RATIO", {})
+            r9d_s = d_series.get("VIX9D_VIX_RATIO", {})
+            vix_map = {p["date"]: p["value"] for p in (vix_s.get("history") or []) if isinstance(p, dict)}
+            v9_map = {p["date"]: p["value"] for p in (vix9d_s.get("history") or []) if isinstance(p, dict)}
+            v3_map = {p["date"]: p["value"] for p in (vix3m_s.get("history") or []) if isinstance(p, dict)}
+            if r3m_s.get("status") == "ok":
+                rd = (r3m_s.get("latest") or {}).get("date")
+                rv = (r3m_s.get("latest") or {}).get("value")
+                if rd in vix_map and rd in v3_map and v3_map[rd] != 0:
+                    exp_r = vix_map[rd] / v3_map[rd]
+                    if isinstance(rv, (int, float)) and abs(rv - exp_r) > 0.005:
+                        self.err(f"desk-vol-positioning.json: VIX_VIX3M_RATIO={rv} != {vix_map[rd]}/{v3_map[rd]}={exp_r:.4f} on {rd}")
+                elif rd:
+                    self.err(f"desk-vol-positioning.json: VIX_VIX3M_RATIO latest date {rd} missing from VIXCLS or VIX3M")
+            if r9d_s.get("status") == "ok":
+                rd = (r9d_s.get("latest") or {}).get("date")
+                rv = (r9d_s.get("latest") or {}).get("value")
+                if rd in v9_map and rd in vix_map and vix_map[rd] != 0:
+                    exp_r = v9_map[rd] / vix_map[rd]
+                    if isinstance(rv, (int, float)) and abs(rv - exp_r) > 0.005:
+                        self.err(f"desk-vol-positioning.json: VIX9D_VIX_RATIO={rv} != {v9_map[rd]}/{vix_map[rd]}={exp_r:.4f} on {rd}")
+                elif rd:
+                    self.err(f"desk-vol-positioning.json: VIX9D_VIX_RATIO latest date {rd} missing from VIX9D or VIXCLS")
 
         # v4.2 SMH Semiconductor Spot Lens bounds & unit checks
-        d_series = doc.get("series", {})
         if isinstance(d_series, dict):
             smh_s = d_series.get("SMH", {})
             if isinstance(smh_s, dict):
@@ -985,24 +1084,34 @@ class Validator:
     def _validate_fed_speakers(self, doc: Any) -> None:
         if not isinstance(doc, dict):
             return
-        for k in ("meta", "methodology", "summary", "officials", "speeches"):
+        for k in ("stance_scoring_status", "meta", "methodology", "summary", "officials", "speeches"):
             if k not in doc:
                 self.err(f"fed-speakers.json: missing top-level key '{k}'")
-        allowed_stances = {"hawkish", "leaning_hawkish", "neutral", "leaning_dovish", "dovish"}
-        allowed_shifts = {"more_hawkish", "unchanged", "more_dovish", "initial"}
+        if doc.get("stance_scoring_status") != "deprecated_factual_only":
+            self.err(
+                f"fed-speakers.json.stance_scoring_status must be 'deprecated_factual_only', got {doc.get('stance_scoring_status')!r}"
+            )
         summary = doc.get("summary")
         if isinstance(summary, dict):
-            for sk in ("weighted_stance_score", "core_trio_score"):
+            for sk in ("weighted_stance_score", "avg_stance_score", "core_trio_score"):
                 if sk not in summary:
                     self.err(f"fed-speakers.json.summary: missing '{sk}'")
-                else:
-                    sv = summary.get(sk)
-                    if sv is not None and (not isinstance(sv, (int, float)) or isinstance(sv, bool) or not (-2.0 <= sv <= 2.0)):
-                        self.err(f"fed-speakers.json.summary.{sk} out of [-2,2]: {sv!r}")
+                elif summary.get(sk) is not None:
+                    self.err(f"fed-speakers.json.summary.{sk}: must be null when stance scoring is deprecated (got {summary.get(sk)!r})")
         officials = doc.get("officials")
         if not isinstance(officials, list):
             self.err("fed-speakers.json.officials: must be list")
         else:
+            active_actual = sum(1 for o in officials if isinstance(o, dict) and o.get("is_active_member") is True)
+            if isinstance(summary, dict):
+                if summary.get("active_officials_count") != active_actual:
+                    self.err(
+                        f"fed-speakers.json.summary.active_officials_count={summary.get('active_officials_count')} != actual active={active_actual}"
+                    )
+                if summary.get("officials_count") != active_actual:
+                    self.err(
+                        f"fed-speakers.json.summary.officials_count={summary.get('officials_count')} must equal active_officials_count={active_actual} (former officials must be excluded)"
+                    )
             for idx, off in enumerate(officials):
                 if not isinstance(off, dict):
                     self.err(f"fed-speakers.json.officials[{idx}]: must be object")
@@ -1013,12 +1122,15 @@ class Validator:
                     "name_en",
                     "role_zh",
                     "policy_weight",
+                    "is_active_member",
                     "latest_date",
+                    "latest_policy_date",
+                    "days_since_latest_policy",
+                    "is_stale_speech",
+                    "speeches_last_90d_count",
+                    "topic_tags",
                     "latest_score",
-                    "latest_stance_code",
-                    "latest_stance_label",
-                    "stance_shift",
-                    "stance_shift_label",
+                    "stance_score",
                     "trajectory",
                 ):
                     if ok not in off:
@@ -1026,13 +1138,10 @@ class Validator:
                 pw = off.get("policy_weight")
                 if not isinstance(pw, (int, float)) or isinstance(pw, bool) or pw <= 0:
                     self.err(f"fed-speakers.json.officials[{idx}].policy_weight invalid: {pw!r}")
-                sc = off.get("latest_score")
-                if not isinstance(sc, (int, float)) or isinstance(sc, bool) or not (-2.0 <= sc <= 2.0):
-                    self.err(f"fed-speakers.json.officials[{idx}].latest_score out of [-2,2]: {sc!r}")
-                if off.get("latest_stance_code") not in allowed_stances:
-                    self.err(f"fed-speakers.json.officials[{idx}]: invalid stance {off.get('latest_stance_code')!r}")
-                if off.get("stance_shift") not in allowed_shifts:
-                    self.err(f"fed-speakers.json.officials[{idx}]: invalid shift {off.get('stance_shift')!r}")
+                if off.get("latest_score") is not None or off.get("stance_score") is not None:
+                    self.err(f"fed-speakers.json.officials[{idx}]: deprecated stance score must be null")
+                if not isinstance(off.get("topic_tags"), list):
+                    self.err(f"fed-speakers.json.officials[{idx}].topic_tags: must be list")
 
         speeches = doc.get("speeches")
         if not isinstance(speeches, list):
@@ -1049,11 +1158,10 @@ class Validator:
                     "speaker_zh",
                     "title",
                     "url",
+                    "is_policy_relevant",
+                    "topic_tags",
+                    "digest_zh",
                     "stance_score",
-                    "stance_code",
-                    "stance_label",
-                    "stance_shift",
-                    "stance_shift_label",
                     "quotes",
                 ):
                     if sk not in sp:
@@ -1061,13 +1169,8 @@ class Validator:
                 d = sp.get("date")
                 if not isinstance(d, str) or not DATE_RE.match(d):
                     self.err(f"fed-speakers.json.speeches[{idx}].date invalid: {d!r}")
-                sc = sp.get("stance_score")
-                if not isinstance(sc, (int, float)) or isinstance(sc, bool) or not (-2.0 <= sc <= 2.0):
-                    self.err(f"fed-speakers.json.speeches[{idx}].stance_score out of [-2,2]: {sc!r}")
-                if sp.get("stance_code") not in allowed_stances:
-                    self.err(f"fed-speakers.json.speeches[{idx}]: invalid stance_code {sp.get('stance_code')!r}")
-                if sp.get("stance_shift") not in allowed_shifts:
-                    self.err(f"fed-speakers.json.speeches[{idx}]: invalid stance_shift {sp.get('stance_shift')!r}")
+                if sp.get("stance_score") is not None:
+                    self.err(f"fed-speakers.json.speeches[{idx}].stance_score: must be null when deprecated")
                 url = sp.get("url")
                 if not isinstance(url, str) or not url.startswith("https://"):
                     self.err(f"fed-speakers.json.speeches[{idx}].url must be https://, got {url!r}")
@@ -1097,6 +1200,22 @@ class Validator:
                     self.err(f"overview.json.regime: missing '{k}'")
             if regime.get("quadrant") not in ALLOWED_QUADRANTS:
                 self.err(f"overview.json.regime.quadrant: invalid value {regime.get('quadrant')!r}")
+            ip = regime.get("inflection_pulse")
+            if not isinstance(ip, dict):
+                self.err("overview.json.regime: missing 'inflection_pulse' object")
+            else:
+                for ik in (
+                    "nfp_latest_k",
+                    "nfp_3m_avg_k",
+                    "gdpnow_value",
+                    "ccsa_yoy",
+                    "icsa_latest_k",
+                    "iwm_spy_pct_5y",
+                    "high_freq_deceleration_warning",
+                    "warning_label",
+                ):
+                    if ik not in ip:
+                        self.err(f"overview.json.regime.inflection_pulse: missing '{ik}'")
 
         divs = doc.get("divergences")
         expected_div_ids = [
@@ -1126,6 +1245,10 @@ class Validator:
                     leg = d.get(leg_k)
                     if not isinstance(leg, dict) or not all(k in leg for k in ("label", "value", "tone")):
                         self.err(f"overview.json.divergences[{idx}].{leg_k}: malformed leg object")
+                if d.get("id") == "policy_vs_market":
+                    lv = str((d.get("left_leg") or {}).get("value") or "")
+                    if "加权表态" in lv:
+                        self.err("overview.json.divergences[policy_vs_market]: must be decoupled from speaker keyword scores")
 
         thermos = doc.get("thermometers")
         expected_ids = ["rates_policy", "usd_liquidity", "vol_credit", "growth_inflation"]

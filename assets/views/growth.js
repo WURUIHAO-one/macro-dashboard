@@ -8,6 +8,7 @@ import {
   ICONS,
   isSeriesAvailable,
   getSeries,
+  formatQuarterLabel,
   getUnavailableHint,
   renderSeriesValue,
   formatSeriesDelta,
@@ -33,6 +34,13 @@ export function renderGrowthView(root) {
     ? '环比 MoM ' + formatSignedDelta(rrsfs.latest.mom, '%', 2)
     : '';
 
+  const gdpNowSub = (gdpNow && gdpNow.latest && gdpNow.latest.period_label)
+    ? gdpNow.latest.period_label
+    : ((gdpNow && gdpNow.latest && gdpNow.latest.date) ? formatQuarterLabel(gdpNow.latest.date) + ' 实时预测' : '');
+  const gdpRealSub = (gdpReal && gdpReal.latest && gdpReal.latest.date)
+    ? '最新季度 ' + formatQuarterLabel(gdpReal.latest.date)
+    : '';
+
   root.innerHTML =
     '<div class="view-header">' +
     '<div>' +
@@ -50,8 +58,8 @@ export function renderGrowthView(root) {
     '<div class="data-sheet">' +
     readingGuideHTML('官方季度实际 GDP 滞后发布且经历三次估值；亚特兰大联储 GDPNow 随月度消费、库存与贸易数据实时滚动更新当季增速，消除宏观监测盲区。') +
     '<div class="kpi-ribbon">' +
-    kpiRibbonItem('亚特兰大联储 GDPNow', renderSeriesValue(gdpNow), (gdpNow && gdpNow.latest && gdpNow.latest.date) ? '更新于 ' + gdpNow.latest.date : '', 'warn') +
-    kpiRibbonItem('官方实际 GDP 折年率', renderSeriesValue(gdpReal), (gdpReal && gdpReal.latest && gdpReal.latest.date) ? '最新季度 ' + gdpReal.latest.date : '', 'anchor') +
+    kpiRibbonItem('亚特兰大联储 GDPNow', renderSeriesValue(gdpNow), gdpNowSub, 'warn') +
+    kpiRibbonItem('官方实际 GDP 折年率', renderSeriesValue(gdpReal), gdpRealSub, 'anchor') +
     kpiRibbonItem('实际零售销售 RRSFS', renderSeriesValue(rrsfs), rrsfsMomStr || '剔除通胀消费硬指标', inferSeriesTone(rrsfs)) +
     '</div>' +
     '<div class="chart-host" id="chart-growth-gdp"></div>' +

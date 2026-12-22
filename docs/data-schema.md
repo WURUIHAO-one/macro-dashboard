@@ -67,11 +67,11 @@
 | `priority` | `string` | 展示优先级：`primary` / `secondary` |
 | `unit` | `string` | 单位：`%`、`pp`、`T USD`、`M USD`、`B USD`、`K`、`pts`、`index`、`ratio`、`JPY` 等 |
 | `frequency` | `string` | `daily` / `weekly` / `monthly` / `quarterly` |
-| `source` | `string` | 枚举：`FRED` \| `BLS` \| `BEA` \| `Treasury` \| `NYFed` \| `CBOE` \| `Fed` \| `EIA` \| `Yahoo` \| `CFTC` \| `Existing` |
+| `source` | `string` | 枚举：`FRED` \| `BLS` \| `BEA` \| `Treasury` \| `NYFed` \| `CBOE` \| `Fed` \| `EIA` \| `Yahoo` \| `CFTC` \| `MOF` \| `Existing` |
 | `source_series` | `string` | 官方原始序列编码或接口标识 |
 | `status` | `string` | 枚举：`ok`（有效数据且覆盖达标）\| `partial`（部分历史或仅最新值可用）\| `unavailable`（当前不可达/缺 API Key） |
 | `latest` | `object` | 最新读数对象，所有数值缺省为 `null`；`delta_unit` 枚举 `pp`/`bps`/`%`/`K`/`T USD`/`B USD`/`M USD`/`pts`/`index` |
-| `latest.percentile_3y` / `percentile_5y` | `number \| null` | 基于近 3 年 / 近 5 年历史窗口计算的客观百分位（0–100，保留 1 位小数）；样本不足 12 个有效点时置 `null` |
+| `latest.percentile_3y` / `percentile_5y` | `number \| null` | 基于近 3 年 / 近 5 年历史窗口计算的客观百分位（0–100，保留 1 位小数）；执行硬样本跨度门控：`percentile_5y` 要求自然年跨度 `>= 4.4` 年，`percentile_3y` 要求 `>= 2.4` 年，且窗口至少 12 个有效点，不足严格置 `null` |
 | `latest.percentile_20y` / `zscore_20y` / `regime_basis` / `regime_sample_years` | `number \| string \| null` | v4.0 跨周期结构标量：对 7 条结构性指标（`BAMLH0A0HYM2`/`BAMLC0A0CM`/`NFCI`/`DFII10`/`ACM_TP10`/`T10Y2Y`/`UNRATE`）在后端基于 20 年历史（2006 至今）预计算标量写入 `latest`，**绝不将 20 年日频历史塞入 `history` 数组**；`regime_basis` 区分 `"20y_structural"` / `"3y_tactical"` / `"5y_cycle"` |
 | `latest.consensus` / `latest.surprise` | `number \| null` | 市场一致预期与预期差；首版纯官方 API 默认 `null`，若既有 `data/*.json` 已记录权威一致预期则原样透传 |
 | `thresholds` | `array` | 参考阈值线：`{ value, label, tone: "target" \| "warning" \| "danger" \| "neutral" }` |
@@ -242,14 +242,17 @@
     ]
   }
   ```
-- `series`: 精确包含 28 个键：`DGS3MO`, `DGS6MO`, `DGS1`, `DGS2`, `DGS10`, `T10Y2Y`, `T10Y3M`, `DFII10`, `T5YIFR`, `WALCL`, `WTREGEN`, `RRPONTSYD`, `NET_LIQUIDITY`, `NFCI`, `BAMLH0A0HYM2`, `VIXCLS`, `DTWEXBGS`, `SP500`, `SOFR`, `EFFR`, `SOFR_IORB_SPREAD`, `WRESBAL`, `DGS2_EFFR_SPREAD`, `ACM_TP10`, `TOTBKCR`, `RESERVES_BANK_ASSETS_RATIO`, `RESERVES_GDP_RATIO`, `CP_TBILL_SPREAD`
+- `series`: 精确包含 36 个键：`DGS3MO`, `DGS6MO`, `DGS1`, `DGS2`, `DGS10`, `T10Y2Y`, `T10Y3M`, `DFII10`, `T5YIFR`, `WALCL`, `WTREGEN`, `RRPONTSYD`, `NET_LIQUIDITY`, `NFCI`, `BAMLH0A0HYM2`, `VIXCLS`, `DTWEXBGS`, `DXY`, `JP10Y`, `US10Y_JP10Y_SPREAD`, `SP500`, `SOFR`, `SOFR_P75`, `SOFR_P99`, `SOFR_99_MEDIAN_SPREAD`, `SRF_USAGE`, `WLCFLPCL`, `EFFR`, `SOFR_IORB_SPREAD`, `WRESBAL`, `DGS2_EFFR_SPREAD`, `ACM_TP10`, `TOTBKCR`, `RESERVES_BANK_ASSETS_RATIO`, `RESERVES_GDP_RATIO`, `CP_TBILL_SPREAD`
 
-### 4.3B `data/desk-vol-positioning.json`（v3.0 纯真钱交易台新增）
+### 4.3B `data/desk-vol-positioning.json`（v3.0–v4.3 纯真钱交易台）
 - `meta`: `{ schema_version: "2.0", generated_at, as_of_date, sources, boundary }`
-- `vol_curve_snapshot`: 恰好 3 项数组 `[{ tenor: "9D"|"30D"|"3M", label, series_id, date, value }]`，基于最近共同交易日展示期权隐含波动率曲线形态。
+- `vol_curve_as_of`: `YYYY-MM-DD`，严格共同交易日对齐日期。
+- `vol_curve_snapshot`: 恰好 3 项数组 `[{ tenor: "9D"|"30D"|"3M", label, series_id, date, aligned_date, value }]`，基于最近共同交易日展示期权隐含波动率曲线形态。
+- `vol_cone`: SPY 5Y 滚动实现波动率锥（10D/20D/60D/120D）对照同日对齐 CBOE VIX9D / VIX / VIX3M（`as_of_date == aligned_date`）。
 - `cot_positioning`: 恰好 4 张核心金融期货合约（`ES` / `13874A`、`NQ` / `209742`、`ZN` / `043602`、`6J` / `097741`），源自美国政府 CFTC TFF（Traders in Financial Futures - Futures Only）免 Key Open Data API：
   - 每项包含 `code`, `name`, `en_name`, `contract_code`, `exchange`, `focus`, `source`, `status`, `latest_date`, `open_interest`, `lev_net`, `lev_net_pct_oi`, `lev_delta_1w`, `lev_percentile_3y`, `asset_mgr_net`, `asset_mgr_net_pct_oi`, `asset_mgr_delta_1w`, `asset_mgr_percentile_3y`, `history: [{ date, lev_net, asset_mgr_net, lev_net_pct_oi, asset_mgr_net_pct_oi, open_interest }]`。
-- `series`: 精确包含 12 个键：`VIX9D`, `VIX3M`, `VVIX`, `SKEW`, `VIX_VIX3M_RATIO`, `VIX9D_VIX_RATIO`, `MOVE`, `IWM_SPY_RATIO`, `RSP_SPY_RATIO`, `COPPER_GOLD_RATIO`, `DEXJPUS`, `BAMLC0A0CM`
+- `cdx_credit`: DTCC CFTC SDR 5Y CDX 信用指数掉期（含 `sample_trading_days`, `sample_start_date`, `sample_disclosure` 样本积累期提示）。
+- `series`: 精确包含 15 个键：`VIX9D`, `VIX3M`, `VVIX`, `SKEW`, `VIX_VIX3M_RATIO`, `VIX9D_VIX_RATIO`, `MOVE`, `IWM_SPY_RATIO`, `RSP_SPY_RATIO`, `SMH`, `SMH_SPY_RATIO`, `SMH_RV_20D`, `COPPER_GOLD_RATIO`, `DEXJPUS`, `BAMLC0A0CM`
 
 ### 4.4 `data/inflation.json`
 - `meta`
@@ -285,12 +288,13 @@
   - `surprise` / `surprise_tone`: 官方 `actual` 落地后与 `consensus_detail` 自动计算客观预期差（`surprise_tone` 枚举：`null` | `"hot"` | `"cool"` | `"inline"` | `"neutral"`）。
   - 月频滞后指标（`NFP` / `CPI` / `PPI` / `PCE`）由校验器强制保证 `(indicator, period)` 唯一无重复。
 
-### 4.8 `data/fed-speakers.json`（v2.1 新增）
-- `meta`: `{ schema_version: "2.1", generated_at, as_of_date, sources, window_months, boundary }`
-- `methodology`: 公开透明的政策文本关键词/短语打分与态度转变规则说明。
-- `summary`: `{ total_speeches, policy_speeches, officials_count, active_officials_count, hawkish_officials, neutral_officials, dovish_officials, avg_stance_score, weighted_stance_score, core_trio_score, status }`
-- `officials`: 核心官员立场矩阵列表，每项包含 `id`, `name_zh`, `name_en`, `role_zh`, `role_en`, `voter_status`, `policy_weight`, `is_active_member`, `is_core_trio`, `speech_count`, `policy_speech_count`, `latest_date`, `latest_title`, `latest_url`, `latest_quote`, `latest_score` (`-2.0..+2.0`), `latest_stance_code`, `latest_stance_label`, `stance_shift` (`more_hawkish|unchanged|more_dovish|initial`), `stance_shift_label`, `score_delta`, `trajectory`。
-- `speeches`: 近 18 个月真实历史讲话流（按日期降序），每项含 `id`, `date`, `official_id`, `speaker_zh`, `speaker_en`, `role_zh`, `title`, `location`, `source`, `url`（直达 `federalreserve.gov` / `newyorkfed.org` 原文）, `policy_relevant`, `stance_score`, `stance_code`, `stance_label`, `hawkish_hits`, `dovish_hits`, `quotes`（1–2 句官方原话摘录）, `stance_shift`, `stance_shift_label`, `score_delta`。
+### 4.8 `data/fed-speakers.json`（v4.3 纯事实官方讲话档案）
+- `stance_scoring_status`: `"deprecated_factual_only"`（已彻底废止词袋伪量化打分，旧打分键保留但置为 `null` 以保证下游 JSON 兼容）。
+- `meta`: `{ schema_version: "2.2", generated_at, as_of_date, sources, window_months, boundary }`
+- `methodology`: 纯事实官方演讲归档与在任严格统计口径说明。
+- `summary`: 严格仅统计在任成员（`active_officials_count == officials_count == 8`，卸任存档 `former_officials_count == 2` 独立记录），含 `active_speeches_last_90d`, `active_policy_speeches_last_90d`, `latest_active_speech_date`, `stale_active_officials_count`；旧键 `weighted_stance_score`, `avg_stance_score`, `core_trio_score`, `hawkish_officials`, `neutral_officials`, `dovish_officials` 均为 `null`。
+- `officials`: 每项包含 `id`, `name_zh`, `name_en`, `role_zh`, `role_en`, `voter_status`, `policy_weight`, `is_active_member`, `is_core_trio`, `speech_count`, `policy_speech_count`, `speeches_last_90d_count`, `policy_speeches_last_90d_count`, `latest_date`, `latest_policy_date`, `days_since_latest_policy`, `is_stale_speech`（`> 90` 天）, `topic_tags`, `latest_title`, `latest_url`, `latest_quote`, `latest_digest_zh`, `latest_score: null`, `stance_score: null`, `trajectory`。
+- `speeches`: 近 18 个月真实历史讲话流（按日期降序），每项含 `id`, `date`, `official_id`, `is_active_member`, `speaker_zh`, `speaker_en`, `role_zh`, `title`, `location`, `source`, `url`, `is_policy_relevant`, `policy_relevant`, `topic_tags`, `digest_zh`, `quotes`, `stance_score: null`。
 
 ---
 

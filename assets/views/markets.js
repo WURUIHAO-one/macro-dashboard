@@ -62,6 +62,10 @@ export function renderMarketsView(root) {
   const sp500 = getSeries('markets', 'SP500');
   const dgs2Effr = getSeries('markets', 'DGS2_EFFR_SPREAD');
   const acmTp10 = getSeries('markets', 'ACM_TP10');
+  const dxyIce = getSeries('markets', 'DXY');
+  const dtwex = getSeries('markets', 'DTWEXBGS');
+  const jp10y = getSeries('markets', 'JP10Y');
+  const usJpSpread = getSeries('markets', 'US10Y_JP10Y_SPREAD');
 
   const condKeys = [
     { key: 'VIXCLS', title: 'VIX 波动率指数', color: C.COLORS.vermilion },
@@ -134,11 +138,23 @@ export function renderMarketsView(root) {
           ? `<span class="status-stamp is-warn">低于 $3.0T 参考带 (${escapeHtml(formatValue(wrVal, '$T', 2))})</span>`
           : `<span class="status-stamp is-cool">高于 $3.0T 充裕带 (${escapeHtml(formatValue(wrVal, '$T', 2))})</span>`;
 
-  const mipGapBps = mip && isNum(mip.market_vs_sep_gap_bps) ? toNum(mip.market_vs_sep_gap_bps) : null;
-  const mipGapTone = mipGapBps === null ? 'neutral' : (mipGapBps >= 15 ? 'hot' : mipGapBps <= -15 ? 'cool' : 'anchor');
-  const mipGapBadge = mip && mip.market_vs_sep_label
-    ? '<span class="status-stamp is-' + mipGapTone + ' tabular">市场 vs 点阵图：' + escapeHtml(mip.market_vs_sep_label) + '</span>'
+  const mipDomGap = mip && isNum(mip.dominant_gap_bps)
+    ? toNum(mip.dominant_gap_bps)
+    : (mip && isNum(mip.market_vs_sep_gap_bps) ? toNum(mip.market_vs_sep_gap_bps) : null);
+  const mipGapTone = mipDomGap === null ? 'neutral' : (mipDomGap >= 25 ? 'hot' : mipDomGap <= -25 ? 'cool' : (Math.abs(mipDomGap) >= 15 ? 'warn' : 'anchor'));
+  const mipBadgeText = (mip && (mip.multi_horizon_gap_label || mip.market_vs_sep_label)) || '';
+  const mipGapBadge = mipBadgeText
+    ? '<span class="status-stamp is-' + mipGapTone + ' tabular">市场 vs 点阵图：' + escapeHtml(mipBadgeText) + '</span>'
     : '';
+  const overlayArr = mip && Array.isArray(mip.dotplot_overlay) ? mip.dotplot_overlay : [];
+  const hasZqOv = overlayArr.some((o) => o && o.instrument_type === 'CME_ZQ_Futures');
+  const hasSofrOv = overlayArr.some((o) => o && o.instrument_type === 'CME_SOFR_Futures');
+  const hasFbOv = overlayArr.some((o) => o && o.fallback);
+  const mipLegendLabel = (hasZqOv && hasSofrOv)
+    ? '市场期货隐含路径（2027 ZQ / 2028 SOFR）'
+    : (hasZqOv && hasFbOv)
+      ? '市场隐含路径（2027 ZQ / 2028 美债远期兜底）'
+      : (hasZqOv ? 'CME ZQ 期货隐含路径' : '美债远期隐含路径（兜底）');
 
   // DGS2 - EFFR implied pricing badge & SEP 2027 reference
   const deVal = isSeriesAvailable(dgs2Effr) ? toNum(dgs2Effr.latest.value) : null;
@@ -200,7 +216,7 @@ export function renderMarketsView(root) {
     '</div>' +
     '<div class="dotplot-legend">' +
     '<span><i class="dp-swatch is-sep"></i>SEP 点阵中位数</span>' +
-    '<span><i class="dp-swatch is-mkt"></i>' + escapeHtml(mip && mip.source === 'CME_ZQ_Futures' ? 'CME ZQ 期货隐含路径' : '美债远期隐含路径') + '</span>' +
+    '<span><i class="dp-swatch is-mkt"></i>' + escapeHtml(mipLegendLabel) + '</span>' +
     '</div>' +
     '<div class="chart-host is-dotplot" id="chart-fomc-dotplot"></div>' +
     '</div>' +
@@ -515,6 +531,51 @@ export function renderMarketsView(root) {
     ) +
     '</div>' +
     '</div>' +
+
+    // Third row (v4.3): Daily ICE DXY & Official Japan MOF US10Y-JP10Y Carry Spread
+    '<div class="split-equal" style="margin-top:20px" id="sec-dxy-usjp">' +
+    '<div class="data-sheet">' +
+    '<div class="sheet-header">' +
+    '<div class="sheet-title-group">' +
+    '<h4 class="sheet-title">ICE 美元指数（DXY · 日频实时）</h4>' +
+    '<p class="sheet-subtitle tabular">最新：' + escapeHtml((dxyIce && dxyIce.latest && dxyIce.latest.date) || 'N/A') + ' · DX-Y.NYB 免 Key 5Y 日频</p>' +
+    '</div>' +
+    '<div class="card-head-badges">' +
+    renderProvenanceBadge(dxyIce) +
+    '<span class="status-stamp is-' + buildObjectiveTag(dxyIce).tone + '">' + escapeHtml(buildObjectiveTag(dxyIce).text) + '</span>' +
+    '</div>' +
+    '</div>' +
+    readingGuideHTML('DXY 为交易台高频美元锚（欧元/日元等六大主要货币权重），与下方广义贸易加权美元（DTWEXBGS）互补监测全球美元金融条件收紧/放松传导。') +
+    '<div class="kpi-ribbon">' +
+    kpiRibbonItem('ICE 美元指数 DXY', renderSeriesValue(dxyIce, { decimals: 2 }), formatSeriesDelta(dxyIce), inferSeriesTone(dxyIce)) +
+    kpiRibbonItem('广义美元 DTWEXBGS', renderSeriesValue(dtwex), formatSeriesDelta(dtwex), 'neutral') +
+    kpiRibbonItem('近 5 年分位', dxyIce && dxyIce.latest && isNum(dxyIce.latest.percentile_5y) ? escapeHtml(Math.round(toNum(dxyIce.latest.percentile_5y)) + '%') : 'N/A', 'DXY 5Y 历史水位', 'anchor') +
+    '</div>' +
+    '<div class="chart-host" id="chart-markets-dxy"></div>' +
+    C.renderPercentileBarHTML(dxyIce && dxyIce.latest ? dxyIce.latest.percentile_5y : null, dxyIce && dxyIce.latest ? dxyIce.latest.percentile_3y : null, inferSeriesTone(dxyIce)) +
+    '</div>' +
+
+    '<div class="data-sheet">' +
+    '<div class="sheet-header">' +
+    '<div class="sheet-title-group">' +
+    '<h4 class="sheet-title">美日 10Y 利差（US10Y − JP10Y · 套息传导）</h4>' +
+    '<p class="sheet-subtitle tabular">对齐日 ' + escapeHtml((usJpSpread && usJpSpread.latest && usJpSpread.latest.date) || 'N/A') + ' · 日本财务省 MOF 官方日债 CSV</p>' +
+    '</div>' +
+    '<div class="card-head-badges">' +
+    renderProvenanceBadge(usJpSpread) +
+    '<span class="status-stamp is-' + buildObjectiveTag(usJpSpread).tone + '">' + escapeHtml(buildObjectiveTag(usJpSpread).text) + '</span>' +
+    '</div>' +
+    '</div>' +
+    readingGuideHTML('美日 10 年期国债利差（DGS10 − 日本财务省官方 10Y JGB，按完全相同交易日严格对齐）是日元套息交易（Carry Trade）与全球跨境流动性再定价的核心驱动尺。') +
+    '<div class="kpi-ribbon">' +
+    kpiRibbonItem('US10Y − JP10Y 利差', renderSeriesValue(usJpSpread, { decimals: 2 }), formatSeriesDelta(usJpSpread), 'warn') +
+    kpiRibbonItem('美国 10Y (DGS10)', renderSeriesValue(dgs10), '', 'anchor') +
+    kpiRibbonItem('日本 10Y (JP10Y)', renderSeriesValue(jp10y, { decimals: 3 }), formatSeriesDelta(jp10y), inferSeriesTone(jp10y)) +
+    '</div>' +
+    '<div class="chart-host" id="chart-markets-usjp"></div>' +
+    C.renderPercentileBarHTML(usJpSpread && usJpSpread.latest ? usJpSpread.latest.percentile_5y : null, usJpSpread && usJpSpread.latest ? usJpSpread.latest.percentile_3y : null, 'anchor') +
+    '</div>' +
+    '</div>' +
     '</section>' +
 
     // 5. Financial Conditions & Risk Thermometer 5-Panel (with 20Y Cross-Cycle Percentiles & CP-TBill Spread)
@@ -709,7 +770,8 @@ function renderConditionCellHTML(cfg, s) {
       pct20y: lat.percentile_20y,
       zscore20y: lat.zscore_20y,
       regimeBasis: lat.regime_basis,
-      sampleYears: lat.regime_sample_years
+      sampleYears: lat.regime_sample_years,
+      isFred3yCap: Boolean(s && String(s.source || '').toUpperCase() === 'FRED' && (s.id === 'BAMLH0A0HYM2' || s.id === 'BAMLC0A0CM'))
     }) +
     '</article>'
   );
@@ -1068,7 +1130,73 @@ function drawMarketsCharts(mkt, fomc, tgaDaily, issuanceMix, condKeys) {
     });
   }
 
-  // 4 Financial Condition Sparklines
+  // v4.3 Daily ICE DXY & Official Japan MOF US10Y-JP10Y Spread Charts
+  const dxyHost = document.getElementById('chart-markets-dxy');
+  if (dxyHost) {
+    const dxyIce = getSeries('markets', 'DXY');
+    C.renderLineChart(dxyHost, {
+      windowKey: state.timeWindow,
+      height: 225,
+      leftDecimals: 1,
+      thresholds: [
+        { value: 100.0, label: '100 强弱分水岭', tone: 'neutral', align: 'left' },
+        { value: 105.0, label: '105 强美元压力带', tone: 'warn' }
+      ],
+      series: [{
+        key: 'DXY',
+        name: 'ICE 美元指数 DXY',
+        data: dxyIce ? dxyIce.history : [],
+        color: C.COLORS.navy,
+        area: true,
+        unit: 'pts',
+        decimals: 2
+      }],
+      emptyTitle: 'ICE 美元指数 (DXY) 暂不可用',
+      emptySub: getUnavailableHint(dxyIce)
+    });
+  }
+
+  const usjpHost = document.getElementById('chart-markets-usjp');
+  if (usjpHost) {
+    const usJp = getSeries('markets', 'US10Y_JP10Y_SPREAD');
+    const jp10 = getSeries('markets', 'JP10Y');
+    const usjpSeries = [{
+      key: 'US10Y_JP10Y_SPREAD',
+      name: 'US10Y − JP10Y 利差 (左轴 %)',
+      data: usJp ? usJp.history : [],
+      color: C.COLORS.ochre,
+      area: true,
+      axis: 'left',
+      unit: '%',
+      decimals: 2
+    }];
+    if (isSeriesAvailable(jp10)) {
+      usjpSeries.push({
+        key: 'JP10Y',
+        name: '日本 10Y JGB (右轴 %)',
+        data: jp10.history,
+        color: C.COLORS.vermilion,
+        dash: '4 3',
+        axis: 'right',
+        unit: '%',
+        decimals: 3
+      });
+    }
+    C.renderLineChart(usjpHost, {
+      windowKey: state.timeWindow,
+      height: 225,
+      leftUnit: '%',
+      leftDecimals: 2,
+      rightUnit: '%',
+      rightDecimals: 2,
+      thresholds: [{ value: 2.0, label: '2.0% 套息压缩观察线', tone: 'warn', align: 'left' }],
+      series: usjpSeries,
+      emptyTitle: '美日 10Y 利差暂不可用',
+      emptySub: getUnavailableHint(usJp)
+    });
+  }
+
+  // 5 Financial Condition Sparklines
   condKeys.forEach((cfg) => {
     const host = document.getElementById('spark-' + cfg.key);
     const s = getSeries('markets', cfg.key);

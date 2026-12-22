@@ -175,9 +175,27 @@ def safe_float(val: Any) -> float | None:
 FRESHNESS_MAX_AGE_DAYS: dict[str, int] = {
     "daily": 7,
     "weekly": 18,
-    "monthly": 65,
-    "quarterly": 140,
+    "monthly": 62,
+    "quarterly": 130,
+    "quarterly_nowcast": 35,
 }
+
+SERIES_FRESHNESS_OVERRIDES: dict[str, tuple[int, str]] = {
+    # NY Fed ACM Term Premia updates on a monthly/irregular publication cadence
+    "ACM_TP10": (35, "NY Fed ACM 期限溢价按月度/不定期批次发布（35天 SLA）"),
+}
+
+
+def format_quarter_label(iso_date: str | None) -> str | None:
+    """Convert quarter-start ISO date (e.g. '2026-07-01') to '2026 Q3'."""
+    if not iso_date or len(str(iso_date)) < 7:
+        return None
+    try:
+        dt = datetime.date.fromisoformat(str(iso_date)[:10])
+    except ValueError:
+        return None
+    q = (dt.month - 1) // 3 + 1
+    return f"{dt.year} Q{q}"
 
 
 def clean_zero(val: float, digits: int | None = None) -> float:
@@ -201,18 +219,21 @@ def compute_freshness_meta(
     frequency: str,
     ref_date: datetime.date | None = None,
     *,
+    series_id: str | None = None,
     used_cache: bool = False,
     used_fallback: bool = False,
     fallback_reason: str | None = None,
     status: str = "ok",
 ) -> tuple[str, str]:
-    """Classify provenance freshness strictly by frequency SLA without false weekend/holiday alarms.
+    """Classify provenance freshness strictly by period-end frequency SLA without false alarms.
 
     Returns (freshness, freshness_note) where freshness in {'live', 'cached', 'fallback', 'stale'}.
     """
     ref = ref_date or TODAY_UTC
     freq_key = str(frequency or "daily").lower()
-    max_age = FRESHNESS_MAX_AGE_DAYS.get(freq_key, 35)
+    override = SERIES_FRESHNESS_OVERRIDES.get(str(series_id or ""))
+    max_age = override[0] if override else FRESHNESS_MAX_AGE_DAYS.get(freq_key, 35)
+    cadence_note = override[1] if override else None
 
     if status == "unavailable" or not latest_date:
         return "stale", "官方数据源暂未返回有效读数"
@@ -222,12 +243,24 @@ def compute_freshness_meta(
     except ValueError:
         return "stale", f"最新日期格式异常（{latest_date}）"
 
-    age_days = max(0, (ref - dt).days)
+    # Compute lag from observation period end (NOT period start) for monthly/quarterly/nowcast series
+    if freq_key == "monthly":
+        period_end = dt + datetime.timedelta(days=31)
+        age_days = max(0, (ref - period_end).days)
+    elif freq_key == "quarterly":
+        period_end = dt + datetime.timedelta(days=92)
+        age_days = max(0, (ref - period_end).days)
+    elif freq_key == "quarterly_nowcast":
+        period_end = dt + datetime.timedelta(days=92)
+        age_days = max(0, (ref - period_end).days)
+    else:
+        age_days = max(0, (ref - dt).days)
+
     if used_cache:
         if age_days > max_age:
             return (
                 "cached",
-                f"No-Downgrade 本地缓存（截至 {latest_date}，已滞后 {age_days} 天；配置主源或恢复连通后自动刷新）",
+                f"No-Downgrade 本地缓存（截至 {latest_date}，期末已滞后 {age_days} 天；配置主源或恢复连通后自动刷新）",
             )
         return (
             "cached",
@@ -236,13 +269,18 @@ def compute_freshness_meta(
     if age_days > max_age:
         return (
             "stale",
-            f"数据滞后 {age_days} 天（最新 {latest_date}，{freq_key} 口径 SLA 阈值 {max_age} 天）",
+            f"数据滞后 {age_days} 天（最新 {latest_date}，{freq_key} 期末 SLA 阈值 {max_age} 天）",
         )
     if used_fallback:
         return (
             "fallback",
             fallback_reason or f"已启用官方备用源降级直连（截至 {latest_date}）",
         )
+    if cadence_note:
+        return "live", f"{cadence_note}（截至 {latest_date}）"
+    if freq_key == "quarterly_nowcast":
+        q_lbl = format_quarter_label(latest_date) or latest_date
+        return "live", f"官方当季实时预测（{q_lbl} 实时更新）"
     return "live", f"官方实时直连新鲜数据（截至 {latest_date}）"
 
 
@@ -262,7 +300,14 @@ def dedupe_sort_points(
 def compute_percentile(history: list[dict[str, Any]], years: int) -> float | None:
     if len(history) < 12:
         return None
+    first_dt = datetime.date.fromisoformat(history[0]["date"])
     latest_dt = datetime.date.fromisoformat(history[-1]["date"])
+    span_years = (latest_dt - first_dt).days / 365.25
+    # Hard sample-span gate: never emit a fake 5Y/3Y percentile on truncated samples (e.g. FRED 3Y-capped OAS)
+    if years >= 5 and span_years < 4.4:
+        return None
+    if years >= 3 and span_years < 2.4:
+        return None
     cutoff = (latest_dt - datetime.timedelta(days=int(years * 365.25))).isoformat()
     window = [p["value"] for p in history if p["date"] >= cutoff]
     if len(window) < 12:
@@ -332,6 +377,7 @@ def build_series_v2(
     ann_6m: float | None = None,
     consensus: float | None = None,
     surprise: float | None = None,
+    period_label: str | None = None,
     digits: int = 2,
     delta_scale: float = 1.0,
 ) -> dict[str, Any]:
@@ -422,10 +468,13 @@ def build_series_v2(
             "consensus": rnum(consensus, digits) if consensus is not None else None,
             "surprise": rnum(surp, digits) if surp is not None else None,
         }
+        if period_label:
+            latest_obj["period_label"] = period_label
 
     auto_fresh, auto_note = compute_freshness_meta(
         latest_obj["date"],
         frequency,
+        series_id=series_id,
         used_cache=used_cache,
         used_fallback=used_fallback,
         fallback_reason=fallback_reason,
@@ -1315,8 +1364,8 @@ def fetch_yahoo_daily_close(symbol: str, start_date: str) -> list[tuple[str, flo
 
 
 def fetch_yahoo_cross_asset(start_date: str) -> dict[str, list[tuple[str, float]]]:
-    """Fetch MOVE and cross-asset ETF/futures daily closes (incl. SMH) from Yahoo Finance."""
-    symbols = ["^MOVE", "IWM", "SPY", "RSP", "SMH", "HG=F", "GC=F"]
+    """Fetch MOVE, DXY and cross-asset ETF/futures daily closes (incl. SMH) from Yahoo Finance."""
+    symbols = ["^MOVE", "DX-Y.NYB", "IWM", "SPY", "RSP", "SMH", "HG=F", "GC=F"]
     out: dict[str, list[tuple[str, float]]] = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
         futs = {pool.submit(fetch_yahoo_daily_close, sym, start_date): sym for sym in symbols}
@@ -1327,6 +1376,55 @@ def fetch_yahoo_cross_asset(start_date: str) -> dict[str, list[tuple[str, float]
                 print(f"[WARN] Yahoo Finance {sym} fetch failed: {exc}", file=sys.stderr)
                 out[sym] = []
     return out
+
+
+def parse_japan_mof_jgb_csv(csv_text: str, start_date: str = "") -> list[tuple[str, float]]:
+    """Parse Japan Ministry of Finance official daily JGB yield curve CSV and extract 10Y (%) series."""
+    lines = csv_text.splitlines()
+    header_idx: int | None = None
+    for idx, line in enumerate(lines[:10]):
+        if line.strip().lower().startswith("date,"):
+            header_idx = idx
+            break
+    if header_idx is None:
+        return []
+    reader = csv.DictReader(io.StringIO("\n".join(lines[header_idx:])))
+    by_date: dict[str, float] = {}
+    for row in reader:
+        raw_d = (row.get("Date") or row.get("DATE") or "").strip()
+        if not raw_d:
+            continue
+        m = re.match(r"^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$", raw_d)
+        if not m:
+            continue
+        iso = f"{int(m.group(1)):04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+        if start_date and iso < start_date:
+            continue
+        v10 = safe_float(row.get("10Y"))
+        if v10 is not None:
+            by_date[iso] = clean_zero(v10, 3)
+    return sorted(by_date.items())
+
+
+def fetch_japan_mof_jgb_10y(start_date: str) -> list[tuple[str, float]]:
+    """Fetch official daily Japan 10Y JGB yield from Japan Ministry of Finance (historical + current month)."""
+    urls = [
+        "https://www.mof.go.jp/english/policy/jgbs/reference/interest_rate/historical/jgbcme_all.csv",
+        "https://www.mof.go.jp/english/policy/jgbs/reference/interest_rate/jgbcme.csv",
+    ]
+    merged: dict[str, float] = {}
+    for url in urls:
+        try:
+            raw = http_get(url, timeout=22, headers={"User-Agent": BROWSER_USER_AGENT}, retries=2)
+            try:
+                text = raw.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                text = raw.decode("cp932", errors="replace")
+            for d, v in parse_japan_mof_jgb_csv(text, start_date=start_date):
+                merged[d] = v
+        except Exception as exc:
+            print(f"[WARN] Japan MOF JGB CSV failed ({url}): {exc}", file=sys.stderr)
+    return sorted(merged.items())
 
 
 def compute_rolling_realized_vol(
@@ -1383,9 +1481,16 @@ def compute_spy_vol_cone(
     vix9d_val: float | None = None,
     vix_val: float | None = None,
     vix3m_val: float | None = None,
+    vix9d_pts: list[dict[str, Any]] | list[tuple[str, float]] | None = None,
+    vix_pts: list[dict[str, Any]] | list[tuple[str, float]] | None = None,
+    vix3m_pts: list[dict[str, Any]] | list[tuple[str, float]] | None = None,
     ref_date: datetime.date | None = None,
 ) -> dict[str, Any]:
-    """Precompute compact 5Y SPY Realized Volatility Cone (10D/20D/60D/120D) vs Current IV & VRP."""
+    """Precompute compact 5Y SPY Realized Volatility Cone (10D/20D/60D/120D) vs Current IV & VRP.
+
+    When daily IV histories (vix9d_pts / vix_pts / vix3m_pts) are supplied, strictly align SPY RV
+    and all IV readings on the exact latest common trading date (eliminating T-1 / T-2 VRP skew).
+    """
     clean = sorted({d: float(v) for d, v in spy_pts if d and math.isfinite(v) and v > 0}.items())
     if len(clean) < 130:
         fr, fn = compute_freshness_meta(None, "daily", ref_date=ref_date, status="unavailable")
@@ -1394,13 +1499,46 @@ def compute_spy_vol_cone(
             "underlying": "SPY",
             "source": "Yahoo SPY + CBOE VIX Surface",
             "as_of_date": None,
+            "aligned_date": None,
             "sample_days": len(clean),
             "freshness": fr,
             "freshness_note": fn,
             "windows": [],
         }
 
-    as_of = clean[-1][0]
+    def _to_date_map(pts: list[dict[str, Any]] | list[tuple[str, float]] | None) -> dict[str, float]:
+        out_m: dict[str, float] = {}
+        for it in pts or []:
+            if isinstance(it, dict):
+                d_s, v_s = it.get("date"), safe_float(it.get("value"))
+            else:
+                d_s, v_s = it[0], safe_float(it[1])
+            if d_s and v_s is not None:
+                out_m[str(d_s)] = v_s
+        return out_m
+
+    m9 = _to_date_map(vix9d_pts)
+    m30 = _to_date_map(vix_pts)
+    m3m = _to_date_map(vix3m_pts)
+    spy_dates = {d for d, _ in clean}
+
+    aligned_date: str | None = None
+    if m9 or m30 or m3m:
+        common = set(spy_dates)
+        for mp in (m9, m30, m3m):
+            if mp:
+                common &= set(mp.keys())
+        if common:
+            aligned_date = max(common)
+            clean = [(d, v) for d, v in clean if d <= aligned_date]
+            if aligned_date in m9:
+                vix9d_val = m9[aligned_date]
+            if aligned_date in m30:
+                vix_val = m30[aligned_date]
+            if aligned_date in m3m:
+                vix3m_val = m3m[aligned_date]
+
+    as_of = aligned_date or clean[-1][0]
     log_rets: list[float] = []
     for i in range(1, len(clean)):
         p0 = clean[i - 1][1]
@@ -1434,6 +1572,8 @@ def compute_spy_vol_cone(
             {
                 "window": w_label,
                 "days": w_days,
+                "as_of": as_of,
+                "aligned_date": as_of,
                 "min": clean_zero(s_rvs[0], 2),
                 "p25": clean_zero(_linear_quantile(s_rvs, 0.25), 2),
                 "median": clean_zero(_linear_quantile(s_rvs, 0.50), 2),
@@ -1453,6 +1593,7 @@ def compute_spy_vol_cone(
         "underlying": "SPY",
         "source": "Yahoo SPY + CBOE VIX Surface",
         "as_of_date": as_of,
+        "aligned_date": as_of,
         "sample_days": len(clean),
         "freshness": fr,
         "freshness_note": fn,
@@ -1528,6 +1669,75 @@ def fetch_zq_fed_funds_futures(ref_date: datetime.date, months: int = 13) -> lis
     return out
 
 
+def fetch_sofr_3m_futures(ref_date: datetime.date) -> list[dict[str, Any]]:
+    """Fetch CME 3-Month SOFR Futures (SR3*.CME) covering yr+1 Dec and yr+2 quarterly IMM contracts."""
+    yr1 = ref_date.year + 1
+    yr2 = ref_date.year + 2
+    targets: list[tuple[int, int, str]] = [
+        (yr1, 12, f"SR3Z{yr1 % 100:02d}.CME"),
+        (yr2, 3, f"SR3H{yr2 % 100:02d}.CME"),
+        (yr2, 6, f"SR3M{yr2 % 100:02d}.CME"),
+        (yr2, 9, f"SR3U{yr2 % 100:02d}.CME"),
+        (yr2, 12, f"SR3Z{yr2 % 100:02d}.CME"),
+    ]
+
+    def fetch_one(item: tuple[int, int, str]) -> dict[str, Any] | None:
+        yr, mo, sym = item
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(sym)}?range=1mo&interval=1d"
+        try:
+            raw = http_get(
+                url,
+                timeout=14,
+                headers={"User-Agent": BROWSER_USER_AGENT, "Accept": "application/json"},
+                retries=2,
+            )
+            doc = json.loads(raw.decode("utf-8"))
+            res = (doc.get("chart", {}).get("result") or [None])[0]
+            if not res:
+                return None
+            meta = res.get("meta") or {}
+            ts_list = res.get("timestamp") or []
+            quote_list = (res.get("indicators") or {}).get("quote") or []
+            closes = quote_list[0].get("close") or [] if quote_list else []
+            by_date: dict[str, float] = {}
+            for ts, cl in zip(ts_list, closes):
+                v = safe_float(cl)
+                if ts is None or v is None or not (80.0 <= v <= 100.5):
+                    continue
+                d_iso = datetime.datetime.fromtimestamp(int(ts), tz=datetime.timezone.utc).date().isoformat()
+                by_date[d_iso] = round(v, 4)
+            if not by_date:
+                reg = safe_float(meta.get("regularMarketPrice"))
+                if reg is not None and 80.0 <= reg <= 100.5:
+                    by_date[ref_date.isoformat()] = round(reg, 4)
+            if not by_date:
+                return None
+            sorted_pts = sorted(by_date.items())
+            last_d, last_price = sorted_pts[-1]
+            implied = clean_zero(100.0 - last_price, 3)
+            return {
+                "symbol": sym,
+                "ym": f"{yr:04d}-{mo:02d}",
+                "year": yr,
+                "month": mo,
+                "date": last_d,
+                "price": round(last_price, 4),
+                "implied_rate": implied,
+                "recent_implied": [(d, clean_zero(100.0 - p, 3)) for d, p in sorted_pts[-15:]],
+            }
+        except Exception as exc:
+            print(f"[WARN] Yahoo SR3 SOFR futures {sym} failed: {exc}", file=sys.stderr)
+            return None
+
+    out: list[dict[str, Any]] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+        for r in pool.map(fetch_one, targets):
+            if r is not None:
+                out.append(r)
+    out.sort(key=lambda x: x["ym"])
+    return out
+
+
 def compute_treasury_implied_forwards(
     dgs3mo_h: list[dict[str, Any]],
     dgs6mo_h: list[dict[str, Any]],
@@ -1578,9 +1788,10 @@ def build_market_implied_path(
     fomc_structured: dict[str, Any],
     schedule_events: list[dict[str, Any]],
     spot_effr: float | None,
+    sr3_raw: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], int]:
-    """Build market_implied_path with CME ZQ*.CBT primary (Clean Month rule) and Treasury forward fallback.
-    Returns (market_implied_path_doc, gap_streak_days_ge_40bp).
+    """Build market_implied_path with CME ZQ*.CBT (yr+1) + CME SR3*.CME SOFR (yr+2) primary and Treasury forward fallback.
+    Returns (market_implied_path_doc, max_gap_streak_days_ge_40bp).
     """
     # Collect future FOMC dates from schedule.json + official 2027 FOMC calendar
     fomc_dates_by_ym: dict[str, str] = {
@@ -1618,6 +1829,7 @@ def build_market_implied_path(
     next_yr_str = str(TODAY_UTC.year + 1)
     yr2_str = str(TODAY_UTC.year + 2)
     sep_next_yr = sep_by_horizon.get(next_yr_str)
+    sep_yr2 = sep_by_horizon.get(yr2_str)
 
     use_zq = len(zq_raw) >= 6
     by_ym = {c["ym"]: c for c in zq_raw}
@@ -1634,6 +1846,19 @@ def build_market_implied_path(
                 "fomc_date": fomc_dates_by_ym.get(c["ym"]),
             }
         )
+
+    sofr_list = sr3_raw or []
+    sofr_by_ym = {c["ym"]: c for c in sofr_list}
+    sofr_contracts_clean: list[dict[str, Any]] = [
+        {
+            "symbol": c["symbol"],
+            "ym": c["ym"],
+            "date": c["date"],
+            "price": c["price"],
+            "implied_rate": c["implied_rate"],
+        }
+        for c in sofr_list
+    ]
 
     def _next_ym_str(ym: str) -> str:
         y_i, m_i = int(ym[:4]), int(ym[5:7])
@@ -1688,7 +1913,7 @@ def build_market_implied_path(
                     }
                 )
 
-    # Determine next-year (e.g. end-2027) implied rate & dotplot overlay
+    # Determine next-year (e.g. end-2027) & yr+2 (e.g. end-2028) implied rates & dotplot overlay
     dotplot_overlay: list[dict[str, Any]] = []
     if spot_effr is not None and cur_yr_str in sep_by_horizon:
         dotplot_overlay.append(
@@ -1697,6 +1922,8 @@ def build_market_implied_path(
                 "rate": round(spot_effr, 3),
                 "label": "当前 EFFR",
                 "contract": "EFFR",
+                "instrument_type": "Spot_EFFR",
+                "fallback": False,
             }
         )
 
@@ -1731,8 +1958,10 @@ def build_market_implied_path(
                 {
                     "horizon": next_yr_str,
                     "rate": round(mkt_next_yr_rate, 3),
-                    "label": f"期货隐含 ({mkt_next_yr_contract})",
+                    "label": f"CME ZQ 期货 ({mkt_next_yr_contract})",
                     "contract": mkt_next_yr_contract,
+                    "instrument_type": "CME_ZQ_Futures",
+                    "fallback": False,
                 }
             )
     else:
@@ -1746,49 +1975,131 @@ def build_market_implied_path(
                     "rate": round(mkt_next_yr_rate, 3),
                     "label": "美债远期 6m6m (兜底)",
                     "contract": "DGS1/DGS6MO",
+                    "instrument_type": "Treasury_Forward_Fallback",
+                    "fallback": True,
                 }
             )
 
-    if treasury_fwds.get("fwd_1y1y") is not None and yr2_str in sep_by_horizon:
+    # yr+2 (e.g. 2028) point: strictly prefer real CME 3M SOFR futures SR3Z<yr+2>.CME; Treasury 1y1y ONLY as fallback
+    yr2_dec_ym = f"{yr2_str}-12"
+    sr3_yr2_c = sofr_by_ym.get(yr2_dec_ym)
+    if sr3_yr2_c is None and sofr_list:
+        yr2_candidates = [c for c in sofr_list if str(c.get("year")) == yr2_str]
+        if yr2_candidates:
+            sr3_yr2_c = yr2_candidates[-1]
+
+    mkt_yr2_rate: float | None = None
+    mkt_yr2_contract: str | None = None
+    mkt_yr2_inst_type: str | None = None
+    mkt_yr2_trail: list[tuple[str, float]] = []
+    if sr3_yr2_c is not None and yr2_str in sep_by_horizon:
+        sym_full = sr3_yr2_c["symbol"]
+        sym_short = sym_full.split(".")[0]
+        mkt_yr2_rate = round(float(sr3_yr2_c["implied_rate"]), 3)
+        mkt_yr2_contract = sym_full
+        mkt_yr2_inst_type = "CME_SOFR_Futures"
+        mkt_yr2_trail = sr3_yr2_c.get("recent_implied") or []
         dotplot_overlay.append(
             {
                 "horizon": yr2_str,
-                "rate": round(float(treasury_fwds["fwd_1y1y"]), 3),
-                "label": "美债隐含远期 1y1y",
+                "rate": mkt_yr2_rate,
+                "label": f"CME 3M SOFR 期货 ({sym_short})",
+                "contract": sym_full,
+                "instrument_type": "CME_SOFR_Futures",
+                "fallback": False,
+            }
+        )
+    elif treasury_fwds.get("fwd_1y1y") is not None and yr2_str in sep_by_horizon:
+        mkt_yr2_rate = round(float(treasury_fwds["fwd_1y1y"]), 3)
+        mkt_yr2_contract = "DGS2/DGS1"
+        mkt_yr2_inst_type = "Treasury_Forward_Fallback"
+        dotplot_overlay.append(
+            {
+                "horizon": yr2_str,
+                "rate": mkt_yr2_rate,
+                "label": "美债隐含远期 1y1y (兜底)",
                 "contract": "DGS2/DGS1",
+                "instrument_type": "Treasury_Forward_Fallback",
+                "fallback": True,
             }
         )
 
-    gap_bps: float | None = None
-    gap_label = "暂缺"
-    gap_streak_days = 0
-    if mkt_next_yr_rate is not None and sep_next_yr is not None:
-        gap_bps = clean_zero((mkt_next_yr_rate - sep_next_yr) * 100.0, 1)
-        sign_s = "+" if gap_bps > 0 else ""
-        if gap_bps >= 15.0:
-            gap_label = f"{sign_s}{gap_bps:.0f} bps / 市场较点阵图偏鹰"
-        elif gap_bps <= -15.0:
-            gap_label = f"{sign_s}{gap_bps:.0f} bps / 市场较点阵图偏鸽"
-        else:
-            gap_label = f"{sign_s}{gap_bps:.0f} bps / 市场与点阵图基本一致"
-        # Count consecutive trailing trading days where |market - SEP| >= 40 bps
-        for _, hist_r in reversed(mkt_next_yr_trail):
-            if abs((hist_r - sep_next_yr) * 100.0) >= 40.0:
-                gap_streak_days += 1
+    def _calc_gap_and_streak(
+        mkt_r: float | None, sep_r: float | None, trail: list[tuple[str, float]]
+    ) -> tuple[float | None, int]:
+        if mkt_r is None or sep_r is None:
+            return None, 0
+        g_bp = clean_zero((mkt_r - sep_r) * 100.0, 1)
+        st = 0
+        for _, hist_r in reversed(trail):
+            if abs((hist_r - sep_r) * 100.0) >= 40.0:
+                st += 1
             else:
                 break
+        return g_bp, st
+
+    gap_next_yr_bps, gap_next_yr_streak = _calc_gap_and_streak(mkt_next_yr_rate, sep_next_yr, mkt_next_yr_trail)
+    gap_yr2_bps, gap_yr2_streak = _calc_gap_and_streak(mkt_yr2_rate, sep_yr2, mkt_yr2_trail)
+
+    # Backwards-compatible primary gap_bps (yr+1) + multi-horizon max gap across yr+1 & yr+2
+    gap_bps = gap_next_yr_bps
+    gap_streak_days = gap_next_yr_streak
+
+    horizon_gaps: list[tuple[str, float, int]] = []
+    if gap_next_yr_bps is not None:
+        horizon_gaps.append((next_yr_str, gap_next_yr_bps, gap_next_yr_streak))
+    if gap_yr2_bps is not None:
+        horizon_gaps.append((yr2_str, gap_yr2_bps, gap_yr2_streak))
+
+    max_abs_gap_bps: float | None = None
+    dominant_gap_year: str | None = None
+    dominant_gap_bps: float | None = None
+    dominant_gap_streak: int = 0
+    if horizon_gaps:
+        dom = max(horizon_gaps, key=lambda x: abs(x[1]))
+        dominant_gap_year = dom[0]
+        dominant_gap_bps = dom[1]
+        max_abs_gap_bps = clean_zero(abs(dom[1]), 1)
+        # If any horizon sustained >=40bp, pick the highest streak among >=40bp horizons
+        ge40_streaks = [x[2] for x in horizon_gaps if abs(x[1]) >= 40.0]
+        dominant_gap_streak = max(ge40_streaks) if ge40_streaks else dom[2]
+
+    multi_parts: list[str] = []
+    if gap_next_yr_bps is not None:
+        s1 = "+" if gap_next_yr_bps > 0 else ""
+        multi_parts.append(f"{next_yr_str} {s1}{gap_next_yr_bps:.0f}bp")
+    if gap_yr2_bps is not None:
+        s2 = "+" if gap_yr2_bps > 0 else ""
+        multi_parts.append(f"{yr2_str} {s2}{gap_yr2_bps:.0f}bp")
+    multi_horizon_gap_label = " · ".join(multi_parts) if multi_parts else "暂缺"
+
+    gap_label = "暂缺"
+    if dominant_gap_bps is not None:
+        sign_s = "+" if dominant_gap_bps > 0 else ""
+        if abs(dominant_gap_bps) >= 25.0:
+            dir_txt = "市场较点阵图偏鹰" if dominant_gap_bps > 0 else "市场较点阵图偏鸽"
+            gap_label = f"{multi_horizon_gap_label} / {dir_txt}"
+        elif abs(dominant_gap_bps) >= 15.0:
+            dir_txt = "市场小幅偏鹰" if dominant_gap_bps > 0 else "市场小幅偏鸽"
+            gap_label = f"{multi_horizon_gap_label} / {dir_txt}"
+        else:
+            gap_label = f"{multi_horizon_gap_label} / 市场与点阵图基本一致"
+    elif gap_bps is not None:
+        sign_s = "+" if gap_bps > 0 else ""
+        gap_label = f"{sign_s}{gap_bps:.0f} bps"
 
     src_code = "CME_ZQ_Futures" if use_zq else "Treasury_Forward_Fallback"
+    has_sr3 = mkt_yr2_inst_type == "CME_SOFR_Futures"
     src_label = (
-        f"CME 30天联邦基金期货 (ZQ*.CBT · Yahoo Finance, {len(contracts_clean)} 合约)"
+        f"CME 联邦基金期货 (ZQ*.CBT, {len(contracts_clean)} 合约)"
+        + (f" + CME 3M SOFR 期货 ({mkt_yr2_contract})" if has_sr3 else "")
         if use_zq
         else "美国财政部短端收益率曲线隐含远期 (DGS3MO/6MO/1Y/2Y 兜底)"
     )
-    as_of = (
-        max((c["date"] for c in contracts_clean if c.get("date")), default=None)
-        if use_zq
-        else treasury_fwds.get("date")
-    )
+    all_dates_mip = [c["date"] for c in contracts_clean if c.get("date")] + [
+        c["date"] for c in sofr_contracts_clean if c.get("date")
+    ]
+    as_of = max(all_dates_mip) if (use_zq and all_dates_mip) else treasury_fwds.get("date")
     mip_status = "ok" if (use_zq or treasury_fwds.get("fwd_6m6m") is not None) else "unavailable"
     mip_fresh, mip_fresh_note = compute_freshness_meta(
         as_of,
@@ -1816,17 +2127,31 @@ def build_market_implied_path(
         "market_vs_sep_gap_bps": gap_bps,
         "market_vs_sep_label": gap_label,
         "gap_streak_days": gap_streak_days,
+        "gap_2027_bps": gap_next_yr_bps,
+        "gap_2028_bps": gap_yr2_bps,
+        "gap_2027_streak_days": gap_next_yr_streak,
+        "gap_2028_streak_days": gap_yr2_streak,
+        "sep_2028_median": sep_yr2,
+        "market_2028_rate": mkt_yr2_rate,
+        "market_2028_contract": mkt_yr2_contract,
+        "market_2028_instrument_type": mkt_yr2_inst_type,
+        "max_abs_gap_bps": max_abs_gap_bps,
+        "dominant_gap_year": dominant_gap_year,
+        "dominant_gap_bps": dominant_gap_bps,
+        "dominant_gap_streak_days": dominant_gap_streak,
+        "multi_horizon_gap_label": multi_horizon_gap_label,
         "contracts": contracts_clean,
+        "sofr_contracts": sofr_contracts_clean,
         "meeting_implied": meeting_implied,
         "dotplot_overlay": dotplot_overlay,
         "methodology_note": (
-            "主源采用 Yahoo Finance CME 30天联邦基金期货（ZQ<月><年>.CBT，隐含利率 = 100 − 收盘价）；"
-            "若 FOMC 会议落于下旬（>15日），自动跳取次月 Clean Month 合约剥离会前天数混杂。"
-            "2Y 远端锚点与兜底路径采用无套利美债远期公式：fwd_3m3m=((1+r6)^0.5/(1+r3)^0.25)^4-1，"
-            "fwd_6m6m=((1+r1)/(1+r6)^0.5)^2-1，fwd_1y1y=((1+r2)^2/(1+r1))-1。"
+            "近端（yr+1）采用 CME 30天联邦基金期货（ZQ<月><年>.CBT，隐含利率 = 100 − 收盘价），"
+            "若 FOMC 会议落于下旬（>15日）自动跳取次月 Clean Month 合约剥离会前天数混杂；"
+            "远端（yr+2）优先采用真实 CME 3个月 SOFR 期货（SR3Z<yr+2>.CME，隐含利率 = 100 − 收盘价），"
+            "仅在期货接口不可用时以无套利美债远期（1y1y）作为兜底并显式标注 fallback。"
         ),
     }
-    return doc, gap_streak_days
+    return doc, max(gap_streak_days, dominant_gap_streak)
 
 
 COT_CONTRACTS: list[dict[str, str]] = [
@@ -2219,6 +2544,16 @@ def fetch_dtcc_cftc_cdx(
 
     ok_cnt = sum(1 for x in indices_out.values() if x["status"] == "ok")
     as_of = max(all_latest_dates) if all_latest_dates else None
+    all_hist_dates = sorted(
+        {pt["date"] for x in indices_out.values() for pt in (x.get("history") or []) if pt.get("date")}
+    )
+    sample_trading_days = len(all_hist_dates)
+    sample_start_date = all_hist_dates[0] if all_hist_dates else None
+    sample_disclosure = (
+        f"样本积累期 · 仅 {sample_trading_days} 个交易日（自 {sample_start_date} 起，暂不计跨周期分位）"
+        if sample_trading_days > 0 and sample_start_date
+        else "样本积累期 · 暂不计跨周期分位"
+    )
     used_cache_overall = live_days_ok == 0 and ok_cnt > 0
     fr_top, fn_top = compute_freshness_meta(
         as_of,
@@ -2235,6 +2570,9 @@ def fetch_dtcc_cftc_cdx(
         "freshness_note": fn_top,
         "as_of_date": as_of,
         "live_days_fetched": live_days_ok,
+        "sample_trading_days": sample_trading_days,
+        "sample_start_date": sample_start_date,
+        "sample_disclosure": sample_disclosure,
         "methodology_note": "CFTC 强制披露 DTCC 互换数据仓库（SDR）5Y 主力合约（On-The-Run）新成交加权均价，剔除偏离中位数异常错报；CDX IG 按利差（bp）报价，CDX HY 按价格（pts）报价。",
         "indices": indices_out,
     }
@@ -3690,109 +4028,83 @@ FLIP_DOVE_PHRASES = {
 }
 
 
-def _score_speech_content(title: str, paragraphs: list[str]) -> dict[str, Any]:
-    full_text = f"{title}. " + " ".join(paragraphs)
-    low = full_text.lower()
+POLICY_TITLE_RE = re.compile(
+    r"(monetary\s+policy|economic\s+(?:outlook|conditions|update|perspectives|activity)|"
+    r"inflation|price\s+stability|labor\s+market|employment|interest\s+rate|federal\s+funds|"
+    r"balance\s+sheet|fomc|dual\s+mandate|u\.s\.\s+economy|cross\s+currents|undiscovered\s+country)",
+    re.I,
+)
 
-    context_hits = sum(1 for kw in MONETARY_CONTEXT_KEYWORDS if kw in low)
-    hawk_total = 0.0
-    dove_total = 0.0
-    hawk_tags: list[str] = []
-    dove_tags: list[str] = []
-    hawk_counts: dict[str, float] = {}
-    dove_counts: dict[str, float] = {}
+NON_POLICY_TITLE_RE = re.compile(
+    r"(community\s+(?:reinvestment|development|banking)|underserved\s+communities|"
+    r"financial\s+literacy|payment\s+system|fednow|cybersecurity|climate|supervision\s+of\s+banks|"
+    r"inequality\s+and\s+the\s+future|financial\s+stability\s+implications)",
+    re.I,
+)
 
-    # Split into sentences and clauses to apply concession down-weighting (0.35x) and 4-word negation window
-    sentences: list[str] = [title]
-    for para in paragraphs:
-        sentences.extend(re.split(r"(?<=[.!?])\s+", para))
+SPEECH_TOPIC_RULES: list[tuple[str, tuple[str, ...]]] = [
+    ("货币政策", ("monetary policy", "federal funds", "target range", "fomc", "policy rate", "interest rate", "dual mandate")),
+    ("通胀", ("inflation", "price stability", "pce", "cpi", "disinflation", "tariff", "price pressures")),
+    ("就业", ("labor market", "employment", "unemployment", "payroll", "hiring", "layoff", "wages", "job market")),
+    ("流动性", ("balance sheet", "liquidity", "reserves", "quantitative tightening", "repo", "treasury market", "discount window", "standing repo")),
+    ("监管", ("supervision", "bank regulation", "capital requirement", "basel", "stress test", "community bank", "financial stability", "banking system")),
+    ("经济前景", ("economic outlook", "economic conditions", "gdp", "productivity", "consumer spending", "growth", "supply side")),
+    ("人工智能", ("artificial intelligence", "generative ai", "ai adoption", "automation")),
+]
 
-    def is_negated(clause_low: str, match_start: int) -> bool:
-        prefix = clause_low[:match_start].strip()
-        if not prefix:
-            return False
-        if prefix.endswith("no longer"):
-            return True
-        words = re.findall(r"[a-z']+", prefix)[-4:]
-        if any(w in NEGATION_TOKENS for w in words):
-            return True
-        if len(words) >= 2 and words[-2:] == ["no", "longer"]:
-            return True
-        return False
 
-    for sent in sentences:
-        s_clean = sent.strip()
-        if not s_clean:
-            continue
-        # Split into clauses on comma/semicolon or explicit contrast conjunctions
-        raw_clauses = re.split(r"(?:;|,\s+(?:but|yet|however|while|although|though)\b|,\s+)", s_clean, flags=re.I)
-        has_multiple = len(raw_clauses) >= 2
-        for idx_c, clause in enumerate(raw_clauses):
-            cl = clause.lower().strip()
-            if not cl:
-                continue
-            # Concessive lead clause (although/despite/while ... ,) gets 0.35x weight when followed by main clause
-            c_mult = 0.35 if (has_multiple and idx_c == 0 and CONCESSION_LEAD_RE.search(cl)) else 1.0
+def classify_speech_factual(title: str, paragraphs: list[str]) -> dict[str, Any]:
+    """Pure factual classifier for official Fed speeches (zero bag-of-words hawk/dove sentiment scoring).
 
-            for phrase, weight, zh in HAWKISH_PHRASES:
-                start_pos = 0
-                while True:
-                    pos = cl.find(phrase, start_pos)
-                    if pos < 0:
-                        break
-                    start_pos = pos + len(phrase)
-                    if is_negated(cl, pos):
-                        if phrase in FLIP_HAWK_PHRASES and dove_counts.get(f"neg:{phrase}", 0.0) < 2.0:
-                            dove_total += weight * 0.5 * c_mult
-                            dove_counts[f"neg:{phrase}"] = dove_counts.get(f"neg:{phrase}", 0.0) + 1.0
-                        continue
-                    prev_cnt = hawk_counts.get(phrase, 0.0)
-                    if prev_cnt < 3.0:
-                        eff = min(c_mult, 3.0 - prev_cnt)
-                        hawk_total += weight * eff
-                        hawk_counts[phrase] = prev_cnt + eff
-                        if zh not in hawk_tags:
-                            hawk_tags.append(zh)
+    Returns policy relevance, factual Chinese topic tags, verbatim quotes, and a concise factual Chinese digest.
+    """
+    title_clean = (title or "").strip()
+    title_low = title_clean.lower()
+    body_text = " ".join(paragraphs)
+    full_low = f"{title_clean}. {body_text}".lower()
 
-            for phrase, weight, zh in DOVISH_PHRASES:
-                start_pos = 0
-                while True:
-                    pos = cl.find(phrase, start_pos)
-                    if pos < 0:
-                        break
-                    start_pos = pos + len(phrase)
-                    if is_negated(cl, pos):
-                        if phrase in FLIP_DOVE_PHRASES and hawk_counts.get(f"neg:{phrase}", 0.0) < 2.0:
-                            hawk_total += weight * 0.5 * c_mult
-                            hawk_counts[f"neg:{phrase}"] = hawk_counts.get(f"neg:{phrase}", 0.0) + 1.0
-                        continue
-                    prev_cnt = dove_counts.get(phrase, 0.0)
-                    if prev_cnt < 3.0:
-                        eff = min(c_mult, 3.0 - prev_cnt)
-                        dove_total += weight * eff
-                        dove_counts[phrase] = prev_cnt + eff
-                        if zh not in dove_tags:
-                            dove_tags.append(zh)
+    context_hits = sum(1 for kw in MONETARY_CONTEXT_KEYWORDS if kw in full_low)
+    title_is_policy = bool(POLICY_TITLE_RE.search(title_low))
+    title_is_non_policy = bool(NON_POLICY_TITLE_RE.search(title_low))
 
-    total_signal = hawk_total + dove_total
-    policy_relevant = context_hits >= 2 and total_signal >= 1.2
-    if total_signal <= 0.0:
-        score = 0.0
+    # Fix: explicitly honor monetary-policy / economic-conditions titles (e.g. Barr "Economic Conditions and Monetary Policy")
+    # as well as speeches with >=3 substantive monetary context keywords in body.
+    if title_is_policy:
+        is_policy_relevant = True
+    elif title_is_non_policy:
+        is_policy_relevant = False
     else:
-        # Smooth normalized score in [-2.0, +2.0], damped when total signal is tiny
-        raw_ratio = (hawk_total - dove_total) / (total_signal + 2.2)
-        score = max(-2.0, min(2.0, round(raw_ratio * 2.4, 2)))
-    if not policy_relevant and abs(score) > 0.24:
-        # Non-monetary/supervision remarks stay neutral unless clear monetary policy substance exists
-        score = 0.0
-    if score == 0.0:
-        score = 0.0  # eliminate -0.0
+        is_policy_relevant = context_hits >= 3
 
-    stance_code, stance_label = _score_to_stance(score)
+    topic_tags: list[str] = []
+    for tag_zh, keywords in SPEECH_TOPIC_RULES:
+        if any(kw in title_low for kw in keywords):
+            topic_tags.append(tag_zh)
+        elif sum(1 for kw in keywords if kw in full_low) >= 2:
+            topic_tags.append(tag_zh)
+    if not topic_tags:
+        topic_tags.append("货币政策" if is_policy_relevant else "监管与机构致辞")
+    topic_tags = topic_tags[:4]
 
-    # Extract 1-2 genuine verbatim policy sentences from official paragraphs
+    # Extract 1-2 genuine verbatim substantive sentences from official paragraphs
     scored_sents: list[tuple[float, str]] = []
-    all_phrases = [p for p, _, _ in HAWKISH_PHRASES] + [p for p, _, _ in DOVISH_PHRASES]
+    quote_anchors = (
+        "monetary policy",
+        "inflation",
+        "labor market",
+        "employment",
+        "target range",
+        "federal funds",
+        "balance sheet",
+        "economic outlook",
+        "dual mandate",
+        "price stability",
+        "fomc",
+        "reserves",
+        "interest rate",
+        "gdp",
+        "growth",
+    )
     for para in paragraphs[:35]:
         for sent in re.split(r"(?<=[.!?])\s+", para):
             s = sent.strip()
@@ -3801,13 +4113,7 @@ def _score_speech_content(title: str, paragraphs: list[str]) -> dict[str, Any]:
             sl = s.lower()
             if any(b in sl for b in ("thank you", "pleasure to be", "views are my own", "disclaimer", "footnote")):
                 continue
-            pts = 0.0
-            for ph in all_phrases:
-                if ph in sl:
-                    pts += 3.0
-            for kw in MONETARY_CONTEXT_KEYWORDS:
-                if kw in sl:
-                    pts += 1.0
+            pts = sum(2.0 for kw in quote_anchors if kw in sl)
             if pts > 0:
                 scored_sents.append((pts, s))
 
@@ -3819,26 +4125,184 @@ def _score_speech_content(title: str, paragraphs: list[str]) -> dict[str, Any]:
         if len(quotes) >= 2:
             break
     if not quotes and paragraphs:
-        # Fallback to first clean substantive sentence from the official speech
         for sent in re.split(r"(?<=[.!?])\s+", paragraphs[0]):
             s = sent.strip()
             if 50 <= len(s) <= 270:
                 quotes.append(s)
                 break
 
+    kind_zh = "货币政策 / 宏观前景主题讲话" if is_policy_relevant else "监管 / 专题或开幕致辞"
+    digest_zh = f"{kind_zh}，议题涉及{'、'.join(topic_tags)}（详见官方英文原句与原文链接）。"
+
     return {
-        "policy_relevant": policy_relevant,
-        "stance_score": score,
-        "stance_code": stance_code,
-        "stance_label": stance_label,
-        "hawkish_hits": hawk_tags[:5],
-        "dovish_hits": dove_tags[:5],
+        "is_policy_relevant": is_policy_relevant,
+        "policy_relevant": is_policy_relevant,
+        "topic_tags": topic_tags,
+        "digest_zh": digest_zh,
         "quotes": quotes,
     }
 
 
+def build_fed_speakers_archive(
+    processed: list[dict[str, Any]],
+    *,
+    sources_used: list[str] | None = None,
+    months_back: int = 18,
+    ref_date: datetime.date | None = None,
+) -> dict[str, Any]:
+    """Assemble pure-fact Fed speakers archive with strict active-only aggregation & deprecated stance fields."""
+    ref = ref_date or TODAY_UTC
+    cutoff_90d = (ref - datetime.timedelta(days=90)).isoformat()
+
+    by_off_done: dict[str, list[dict[str, Any]]] = {}
+    for sp in processed:
+        by_off_done.setdefault(sp["official_id"], []).append(sp)
+
+    officials_out: list[dict[str, Any]] = []
+    for oid, prof in sorted(FED_OFFICIAL_PROFILES.items(), key=lambda kv: int(kv[1]["priority"])):
+        sp_list = by_off_done.get(oid, [])
+        if not sp_list:
+            continue
+        sp_list.sort(key=lambda x: (x["date"], x["id"]))
+        is_active = bool(prof.get("is_active_member", True))
+        policy_sps = [x for x in sp_list if x.get("is_policy_relevant", x.get("policy_relevant", False))]
+        latest_policy_sp = policy_sps[-1] if policy_sps else None
+        anchor_sp = latest_policy_sp or sp_list[-1]
+
+        latest_policy_date = latest_policy_sp["date"] if latest_policy_sp else None
+        days_since_policy: int | None = None
+        if latest_policy_date:
+            try:
+                days_since_policy = max(0, (ref - datetime.date.fromisoformat(latest_policy_date)).days)
+            except ValueError:
+                days_since_policy = None
+        is_stale_speech = bool(days_since_policy is None or days_since_policy > 90)
+
+        speeches_90d = sum(1 for x in sp_list if x["date"] >= cutoff_90d)
+        policy_speeches_90d = sum(1 for x in policy_sps if x["date"] >= cutoff_90d)
+
+        # Deduplicated factual topic tags from latest policy speech (or recent 3 speeches)
+        off_tags: list[str] = []
+        for sp_item in ([anchor_sp] + list(reversed(sp_list[-3:]))):
+            for t in sp_item.get("topic_tags") or []:
+                if t not in off_tags:
+                    off_tags.append(t)
+            if len(off_tags) >= 4:
+                break
+
+        timeline_src = policy_sps if len(policy_sps) >= 2 else sp_list
+        trajectory = [
+            {
+                "date": x["date"],
+                "title": x["title"],
+                "is_policy_relevant": bool(x.get("is_policy_relevant", x.get("policy_relevant", False))),
+                "topic_tags": list(x.get("topic_tags") or []),
+                "score": None,
+                "stance_code": None,
+                "stance_label": None,
+            }
+            for x in timeline_src[-6:]
+        ]
+
+        officials_out.append(
+            {
+                "id": oid,
+                "name_zh": prof["name_zh"],
+                "name_en": prof["name_en"],
+                "role_zh": prof["role_zh"],
+                "role_en": prof["role_en"],
+                "voter_status": prof["voter_status"],
+                "policy_weight": float(prof.get("policy_weight", 1.0)),
+                "is_active_member": is_active,
+                "is_core_trio": bool(prof.get("is_core_trio", False)),
+                "speech_count": len(sp_list),
+                "policy_speech_count": len(policy_sps),
+                "speeches_last_90d_count": speeches_90d,
+                "policy_speeches_last_90d_count": policy_speeches_90d,
+                "latest_date": anchor_sp["date"],
+                "latest_policy_date": latest_policy_date,
+                "days_since_latest_policy": days_since_policy,
+                "is_stale_speech": is_stale_speech,
+                "latest_title": anchor_sp["title"],
+                "latest_url": anchor_sp["url"],
+                "latest_quote": anchor_sp["quotes"][0] if anchor_sp.get("quotes") else "",
+                "latest_digest_zh": anchor_sp.get("digest_zh") or "",
+                "topic_tags": off_tags,
+                # Deprecated pseudo-quant stance keys preserved as null for backwards JSON compatibility
+                "stance_score": None,
+                "latest_score": None,
+                "latest_stance_code": None,
+                "latest_stance_label": None,
+                "stance_shift": None,
+                "stance_shift_label": None,
+                "score_delta": None,
+                "trajectory": trajectory,
+            }
+        )
+
+    processed_sorted = sorted(
+        processed,
+        key=lambda x: (x["date"], bool(x.get("is_policy_relevant", x.get("policy_relevant", False)))),
+        reverse=True,
+    )
+
+    # STRICT active-only aggregation (NEVER include former officials Powell/Kugler in active counts!)
+    active_offs = [o for o in officials_out if o.get("is_active_member") is True]
+    former_offs = [o for o in officials_out if o.get("is_active_member") is not True]
+    active_ids = {o["id"] for o in active_offs}
+    active_speeches = [x for x in processed_sorted if x.get("official_id") in active_ids]
+    active_policy_speeches = [
+        x for x in active_speeches if x.get("is_policy_relevant", x.get("policy_relevant", False))
+    ]
+    active_speeches_90d = sum(1 for x in active_speeches if x["date"] >= cutoff_90d)
+    active_policy_speeches_90d = sum(1 for x in active_policy_speeches if x["date"] >= cutoff_90d)
+    latest_active_date = active_speeches[0]["date"] if active_speeches else None
+    stale_active_count = sum(1 for o in active_offs if o.get("is_stale_speech"))
+
+    return {
+        "stance_scoring_status": "deprecated_factual_only",
+        "meta": {
+            "schema_version": "2.2",
+            "generated_at": GENERATED_AT,
+            "as_of_date": latest_active_date or (processed_sorted[0]["date"] if processed_sorted else ref.isoformat()),
+            "sources": sources_used or ["Federal Reserve"],
+            "window_months": months_back,
+            "boundary": BOUNDARY_NOTE,
+        },
+        "methodology": (
+            "纯事实官方讲话档案（已彻底废止词袋伪量化鹰鸽打分）：直连美联储理事会（federalreserve.gov）与纽约联储（newyorkfed.org）"
+            "官方演讲全文，仅提取政策相关性分类、事实议题标签（货币政策/通胀/就业/流动性/监管等）、英文原句摘录、中文事实摘要及距今天数（>90天标示陈旧）；"
+            "在任统计严格仅计入现任 FOMC 核心/理事（8人），卸任官员独立存档不混入在任汇总。"
+        ),
+        "summary": {
+            "stance_scoring_status": "deprecated_factual_only",
+            "total_speeches": len(processed_sorted),
+            "active_total_speeches": len(active_speeches),
+            "policy_speeches": len(active_policy_speeches),
+            "active_speeches_last_90d": active_speeches_90d,
+            "active_policy_speeches_last_90d": active_policy_speeches_90d,
+            "latest_active_speech_date": latest_active_date,
+            "officials_count": len(active_offs),
+            "total_archived_officials_count": len(officials_out),
+            "active_officials_count": len(active_offs),
+            "former_officials_count": len(former_offs),
+            "stale_active_officials_count": stale_active_count,
+            # Deprecated bag-of-words pseudo-quant keys preserved as null
+            "hawkish_officials": None,
+            "neutral_officials": None,
+            "dovish_officials": None,
+            "avg_stance_score": None,
+            "weighted_stance_score": None,
+            "core_trio_score": None,
+            "status": "ok" if processed_sorted else "unavailable",
+        },
+        "officials": officials_out,
+        "speeches": processed_sorted,
+    }
+
+
 def fetch_fed_speakers(months_back: int = 18) -> dict[str, Any]:
-    """Fetch official Federal Reserve & NY Fed speeches, extract verbatim quotes, and score stance shifts."""
+    """Fetch official Federal Reserve & NY Fed speeches, extract factual tags, digests & verbatim quotes."""
     cutoff_date = (TODAY_UTC - datetime.timedelta(days=int(months_back * 30.5))).isoformat()
     raw_candidates: list[dict[str, Any]] = []
     seen_urls: set[str] = set()
@@ -3973,7 +4437,6 @@ def fetch_fed_speakers(months_back: int = 18) -> dict[str, Any]:
     selected: list[dict[str, Any]] = []
     for oid, items in by_official.items():
         items.sort(key=lambda x: x["date"], reverse=True)
-        # Keep most recent 3 unconditionally + up to 5 additional monetary-policy-titled speeches
         picked: list[dict[str, Any]] = []
         picked_urls: set[str] = set()
         for it in items:
@@ -3992,7 +4455,7 @@ def fetch_fed_speakers(months_back: int = 18) -> dict[str, Any]:
                     break
         selected.extend(picked)
 
-    # Parallel fetch full official speech text & score objectively
+    # Parallel fetch full official speech text & classify factually (zero pseudo-quant sentiment scores)
     def process_one(cand: dict[str, Any]) -> dict[str, Any] | None:
         try:
             raw_html = http_get(cand["url"], timeout=16, retries=2).decode("utf-8", errors="ignore")
@@ -4009,12 +4472,13 @@ def fetch_fed_speakers(months_back: int = 18) -> dict[str, Any]:
         paragraphs = _extract_speech_paragraphs(raw_html, cand["is_nyfed"])
         if not paragraphs:
             return None
-        scored = _score_speech_content(title, paragraphs)
+        classified = classify_speech_factual(title, paragraphs)
         prof = FED_OFFICIAL_PROFILES[cand["official_id"]]
         return {
             "id": f"{cand['official_id']}-{cand['date'].replace('-', '')}-{abs(hash(cand['url'])) % 10000:04d}",
             "date": cand["date"],
             "official_id": cand["official_id"],
+            "is_active_member": bool(prof.get("is_active_member", True)),
             "speaker_zh": prof["name_zh"],
             "speaker_en": prof["name_en"],
             "role_zh": prof["role_zh"],
@@ -4023,16 +4487,20 @@ def fetch_fed_speakers(months_back: int = 18) -> dict[str, Any]:
             "location": cand["location"],
             "source": cand["source"],
             "url": cand["url"],
-            "policy_relevant": scored["policy_relevant"],
-            "stance_score": scored["stance_score"],
-            "stance_code": scored["stance_code"],
-            "stance_label": scored["stance_label"],
-            "hawkish_hits": scored["hawkish_hits"],
-            "dovish_hits": scored["dovish_hits"],
-            "quotes": scored["quotes"],
-            "stance_shift": "initial",
-            "stance_shift_label": "首次记录",
+            "is_policy_relevant": classified["is_policy_relevant"],
+            "policy_relevant": classified["policy_relevant"],
+            "topic_tags": classified["topic_tags"],
+            "digest_zh": classified["digest_zh"],
+            "quotes": classified["quotes"],
+            # Deprecated pseudo-quant keys preserved as null / empty list for backwards compatibility
+            "stance_score": None,
+            "stance_code": None,
+            "stance_label": None,
+            "stance_shift": None,
+            "stance_shift_label": None,
             "score_delta": None,
+            "hawkish_hits": [],
+            "dovish_hits": [],
         }
 
     processed: list[dict[str, Any]] = []
@@ -4041,137 +4509,12 @@ def fetch_fed_speakers(months_back: int = 18) -> dict[str, Any]:
             if res is not None:
                 processed.append(res)
 
-    # Compute chronological stance_shift per official (preferring policy-relevant prior speeches)
-    by_off_done: dict[str, list[dict[str, Any]]] = {}
-    for sp in processed:
-        by_off_done.setdefault(sp["official_id"], []).append(sp)
-
-    officials_out: list[dict[str, Any]] = []
-    for oid, prof in sorted(FED_OFFICIAL_PROFILES.items(), key=lambda kv: int(kv[1]["priority"])):
-        sp_list = by_off_done.get(oid, [])
-        if not sp_list:
-            continue
-        sp_list.sort(key=lambda x: (x["date"], x["id"]))
-        # Attach per-speech shift vs previous speech (for policy-relevant speeches, compare vs previous policy-relevant if available)
-        prev_policy_scores: list[tuple[str, float]] = []
-        prev_any_score: float | None = None
-        for sp in sp_list:
-            if not sp["policy_relevant"]:
-                sp["stance_shift"] = "unchanged"
-                sp["stance_shift_label"] = "非政策主题"
-                sp["score_delta"] = None
-                continue
-            if prev_policy_scores:
-                # Compare against prior 90-day average of policy-relevant speeches, else immediate prior policy speech
-                cur_dt = datetime.date.fromisoformat(sp["date"])
-                win90 = [
-                    sc
-                    for d_s, sc in prev_policy_scores
-                    if 0 < (cur_dt - datetime.date.fromisoformat(d_s)).days <= 90
-                ]
-                ref_score = statistics.mean(win90) if win90 else prev_policy_scores[-1][1]
-            elif prev_any_score is not None:
-                ref_score = prev_any_score
-            else:
-                ref_score = None
-            sh_code, sh_lbl, sh_delta = _compute_shift(sp["stance_score"], ref_score)
-            sp["stance_shift"] = sh_code
-            sp["stance_shift_label"] = sh_lbl
-            sp["score_delta"] = sh_delta
-            prev_any_score = sp["stance_score"]
-            prev_policy_scores.append((sp["date"], sp["stance_score"]))
-
-        # Official card summary uses latest policy-relevant speech (falling back to latest speech)
-        policy_sps = [x for x in sp_list if x["policy_relevant"]]
-        anchor_sp = policy_sps[-1] if policy_sps else sp_list[-1]
-        timeline_src = policy_sps if len(policy_sps) >= 2 else sp_list
-        trajectory = [
-            {
-                "date": x["date"],
-                "score": x["stance_score"],
-                "stance_code": x["stance_code"],
-                "stance_label": x["stance_label"],
-                "title": x["title"],
-            }
-            for x in timeline_src[-6:]
-        ]
-        officials_out.append(
-            {
-                "id": oid,
-                "name_zh": prof["name_zh"],
-                "name_en": prof["name_en"],
-                "role_zh": prof["role_zh"],
-                "role_en": prof["role_en"],
-                "voter_status": prof["voter_status"],
-                "policy_weight": float(prof.get("policy_weight", 1.0)),
-                "is_active_member": bool(prof.get("is_active_member", True)),
-                "is_core_trio": bool(prof.get("is_core_trio", False)),
-                "speech_count": len(sp_list),
-                "policy_speech_count": len(policy_sps),
-                "latest_date": anchor_sp["date"],
-                "latest_title": anchor_sp["title"],
-                "latest_url": anchor_sp["url"],
-                "latest_quote": anchor_sp["quotes"][0] if anchor_sp["quotes"] else "",
-                "latest_score": anchor_sp["stance_score"],
-                "latest_stance_code": anchor_sp["stance_code"],
-                "latest_stance_label": anchor_sp["stance_label"],
-                "stance_shift": anchor_sp["stance_shift"],
-                "stance_shift_label": anchor_sp["stance_shift_label"],
-                "score_delta": anchor_sp["score_delta"],
-                "trajectory": trajectory,
-            }
-        )
-
-    processed.sort(key=lambda x: (x["date"], x["policy_relevant"]), reverse=True)
-    hawk_n = sum(1 for o in officials_out if o["latest_stance_code"] in {"hawkish", "leaning_hawkish"})
-    dove_n = sum(1 for o in officials_out if o["latest_stance_code"] in {"dovish", "leaning_dovish"})
-    neut_n = len(officials_out) - hawk_n - dove_n
-    avg_score = round(statistics.mean([o["latest_score"] for o in officials_out]), 2) if officials_out else None
-
-    active_offs = [o for o in officials_out if o.get("is_active_member", True)]
-    if active_offs:
-        w_sum = sum(o["policy_weight"] for o in active_offs)
-        weighted_score = round(sum(o["latest_score"] * o["policy_weight"] for o in active_offs) / w_sum, 2) if w_sum > 0 else avg_score
-    else:
-        weighted_score = avg_score
-
-    trio_offs = [o for o in officials_out if o.get("is_core_trio", False)]
-    if trio_offs:
-        t_sum = sum(o["policy_weight"] for o in trio_offs)
-        core_trio_score = round(sum(o["latest_score"] * o["policy_weight"] for o in trio_offs) / t_sum, 2) if t_sum > 0 else None
-    else:
-        core_trio_score = None
-
-    return {
-        "meta": {
-            "schema_version": "2.1",
-            "generated_at": GENERATED_AT,
-            "as_of_date": processed[0]["date"] if processed else TODAY_UTC.isoformat(),
-            "sources": sources_used or ["Federal Reserve"],
-            "window_months": months_back,
-            "boundary": BOUNDARY_NOTE,
-        },
-        "methodology": (
-            "立场与转变基于美联储理事会（federalreserve.gov）及纽约联储（newyorkfed.org）官方演讲全文的分句级规则自动统计："
-            "识别 although/despite/while 让步分句（降权 0.35×）与 4 词否定窗口（not/no longer/unlikely 跳过或翻转），归一化至 [-2.0, +2.0]；"
-            "委员会汇总采用公开政策权重（主席 3.0×、副主席及纽约联储主席 2.0×、现任理事 1.5×，前任卸任官员 0.5× 且不计入现任加权均值），并单独汇报核心三巨头立场。"
-        ),
-        "summary": {
-            "total_speeches": len(processed),
-            "policy_speeches": sum(1 for x in processed if x["policy_relevant"]),
-            "officials_count": len(officials_out),
-            "active_officials_count": len(active_offs),
-            "hawkish_officials": hawk_n,
-            "neutral_officials": neut_n,
-            "dovish_officials": dove_n,
-            "avg_stance_score": avg_score,
-            "weighted_stance_score": weighted_score,
-            "core_trio_score": core_trio_score,
-            "status": "ok" if processed else "unavailable",
-        },
-        "officials": officials_out,
-        "speeches": processed,
-    }
+    return build_fed_speakers_archive(
+        processed,
+        sources_used=sources_used,
+        months_back=months_back,
+        ref_date=TODAY_UTC,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -5098,8 +5441,8 @@ def upgrade_schedule(
     ff_degraded = (tw_status != "ok") or (nw_status != "ok")
     if nw_status == "http_404" and tw_status == "ok":
         ff_status_note = (
-            "ForexFactory 下周排期接口暂未放出（HTTP 404，通常于美东周日晚更新）；"
-            "官方发布排期、前值与克利夫兰联储 Nowcast 模型锚均正常显示。"
+            "ForexFactory 下周日历暂未开放（HTTP 404），当前显示本周及官方排期；"
+            "官方前值与克利夫兰联储 Nowcast 模型锚均正常显示。"
         )
     elif ff_degraded:
         ff_status_note = (
@@ -5137,6 +5480,7 @@ def compute_regime_model(
     labor_series: dict[str, dict[str, Any]],
     growth_series: dict[str, dict[str, Any]],
     as_of_date: str,
+    desk_series: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Compute Growth x Inflation absolute-baseline regime quadrant, independent 2nd-derivative momentum & 6M trail."""
     def clamp(x: float, lo: float = -100.0, hi: float = 100.0) -> float:
@@ -5326,6 +5670,67 @@ def compute_regime_model(
         f"通胀轴={inf_score}（绝对偏离2.0%目标50% + 核心3M折年偏离50%）；{mom_note_str}；{gr_mom_note_str}。"
         f"最新实测输入：{'；'.join(basis_items)}。"
     )
+
+    # High-Frequency Inflection Pulse (explicit auditable thresholds, zero N=5 overfitting)
+    nfp_hist = (labor_series.get("NFP_PAYROLLS") or {}).get("history") or []
+    nfp_latest_k = clean_zero(nfp_hist[-1]["value"], 1) if nfp_hist else None
+    nfp_latest_date = nfp_hist[-1]["date"] if nfp_hist else None
+    nfp_3m_avg_k = (
+        clean_zero(statistics.mean(pt["value"] for pt in nfp_hist[-3:]), 1)
+        if len(nfp_hist) >= 3
+        else None
+    )
+    ccsa_yoy_cur = _ccsa_yoy_at(None)
+    ccsa_latest_k = ((labor_series.get("CCSA") or {}).get("latest") or {}).get("value")
+    icsa_latest_k = ((labor_series.get("ICSA") or {}).get("latest") or {}).get("value")
+    gdpnow_date = ((growth_series.get("GDPNOW") or {}).get("latest") or {}).get("date")
+    gdp_date = ((growth_series.get("GDP_REAL_QOQ_SAAR") or {}).get("latest") or {}).get("date")
+    unrate_cur = ((labor_series.get("UNRATE") or {}).get("latest") or {}).get("value")
+    sahm_cur = ((labor_series.get("SAHMREALTIME") or {}).get("latest") or {}).get("value")
+    iwm_spy_lat = ((desk_series or {}).get("IWM_SPY_RATIO") or {}).get("latest") or {}
+    iwm_spy_pct_5y = iwm_spy_lat.get("percentile_5y")
+
+    hf_decel_warn = bool(
+        gr_mom_delta is not None
+        and gr_mom_delta <= -0.8
+        and (
+            (nfp_3m_avg_k is not None and nfp_3m_avg_k < 80.0)
+            or (gdpnow_cur is not None and gdpnow_cur < 1.8)
+        )
+    )
+    warn_parts: list[str] = []
+    if nfp_3m_avg_k is not None:
+        s_n = "+" if nfp_3m_avg_k > 0 else ""
+        warn_parts.append(f"NFP 3M均值 {s_n}{nfp_3m_avg_k:.0f}K")
+    if gdpnow_cur is not None:
+        warn_parts.append(f"GDPNow {gdpnow_cur:.2f}%")
+    warning_label = (
+        f"高频增长拐头警示：{' · '.join(warn_parts)}"
+        if (hf_decel_warn and warn_parts)
+        else ("高频增长拐头警示" if hf_decel_warn else None)
+    )
+
+    inflection_pulse = {
+        "nfp_latest_k": nfp_latest_k,
+        "nfp_latest_date": nfp_latest_date,
+        "nfp_3m_avg_k": nfp_3m_avg_k,
+        "gdpnow_value": rnum(gdpnow_cur, 2) if gdpnow_cur is not None else None,
+        "gdpnow_period": format_quarter_label(gdpnow_date),
+        "ccsa_yoy": ccsa_yoy_cur,
+        "ccsa_latest_k": rnum(ccsa_latest_k, 0) if ccsa_latest_k is not None else None,
+        "icsa_latest_k": rnum(icsa_latest_k, 0) if icsa_latest_k is not None else None,
+        "iwm_spy_pct_5y": rnum(iwm_spy_pct_5y, 1) if iwm_spy_pct_5y is not None else None,
+        "lagged_hard_level": {
+            "gdp_saar": rnum(gdp_saar_cur, 1) if gdp_saar_cur is not None else None,
+            "gdp_period": format_quarter_label(gdp_date),
+            "unrate": rnum(unrate_cur, 1) if unrate_cur is not None else None,
+            "sahm": rnum(sahm_cur, 2) if sahm_cur is not None else None,
+            "core_pce": rnum(core_pce_cur, 2) if core_pce_cur is not None else None,
+        },
+        "high_freq_deceleration_warning": hf_decel_warn,
+        "warning_label": warning_label,
+    }
+
     return {
         "growth_score": gr_score,
         "inflation_score": inf_score,
@@ -5337,6 +5742,7 @@ def compute_regime_model(
         "quadrant": quadrant,
         "quadrant_label": quadrant_label,
         "basis_note": basis_note,
+        "inflection_pulse": inflection_pulse,
         "trajectory": traj,
     }
 
@@ -5349,12 +5755,16 @@ def compute_divergence_radar(
     growth_series: dict[str, dict[str, Any]],
     market_implied_path: dict[str, Any],
     mkt_sep_gap_streak: int,
-    fed_speakers_doc: dict[str, Any],
-    gr_score: float | None,
+    fed_speakers_doc: dict[str, Any] | None = None,
+    gr_score: float | None = None,
+    labor_series: dict[str, dict[str, Any]] | None = None,
+    fomc_structured: dict[str, Any] | None = None,
+    inflection_pulse: dict[str, Any] | None = None,
     today_utc: datetime.date | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Evaluate 5 cross-dimensional divergence pairs with strict bilateral extreme + >=5d persistence thresholds."""
     ref_today = today_utc or TODAY_UTC
+    _ = fed_speakers_doc  # Intentionally decoupled: never mix speaker keyword scores into policy_vs_market
 
     def _best_pct(s: dict[str, Any]) -> tuple[float | None, str]:
         lat = s.get("latest") or {}
@@ -5384,60 +5794,115 @@ def compute_divergence_radar(
 
     divergences: list[dict[str, Any]] = []
 
-    # Pair 1: Policy Path vs Market Pricing
+    # Pair 1: Policy Path vs Market Pricing (Strictly hard FOMC policy & multi-horizon 2027/2028 SEP vs ZQ/SOFR futures)
     sep_cmp_yr = market_implied_path.get("sep_compare_horizon") or str(ref_today.year + 1)
+    yr2_str = str(ref_today.year + 2)
     sep_cmp_val = market_implied_path.get("sep_compare_median")
     mkt_cmp_val = market_implied_path.get("market_compare_rate")
     mkt_cmp_c = market_implied_path.get("market_compare_contract") or "ZQ Futures"
-    gap_bp_v = market_implied_path.get("market_vs_sep_gap_bps")
-    sp_sum_d = fed_speakers_doc.get("summary") or {}
-    w_stance = sp_sum_d.get("weighted_stance_score")
-    if sep_cmp_val is not None and mkt_cmp_val is not None and gap_bp_v is not None:
-        w_str = f" · 加权表态 {w_stance:+.2f}" if w_stance is not None else ""
-        left_v_str = f"SEP {sep_cmp_yr} {sep_cmp_val:.2f}%{w_str}"
-        right_v_str = f"{mkt_cmp_val:.2f}% ({gap_bp_v:+.0f} bps)"
-        if abs(gap_bp_v) >= 40.0 and mkt_sep_gap_streak >= 5:
+    gap_2027 = market_implied_path.get("gap_2027_bps")
+    if gap_2027 is None:
+        gap_2027 = market_implied_path.get("market_vs_sep_gap_bps")
+    gap_2028 = market_implied_path.get("gap_2028_bps")
+    sep_2028_val = market_implied_path.get("sep_2028_median")
+    mkt_2028_val = market_implied_path.get("market_2028_rate")
+    mkt_2028_c = market_implied_path.get("market_2028_contract") or "SOFR Futures"
+    mkt_2028_type = market_implied_path.get("market_2028_instrument_type")
+
+    st_2027 = int(market_implied_path.get("gap_2027_streak_days") or mkt_sep_gap_streak or 0)
+    st_2028 = int(market_implied_path.get("gap_2028_streak_days") or 0)
+
+    gap_candidates: list[tuple[str, float, int]] = []
+    if gap_2027 is not None:
+        gap_candidates.append((sep_cmp_yr, float(gap_2027), max(st_2027, mkt_sep_gap_streak if gap_2028 is None else st_2027)))
+    if gap_2028 is not None:
+        gap_candidates.append((yr2_str, float(gap_2028), st_2028))
+
+    if gap_candidates and (sep_cmp_val is not None or sep_2028_val is not None):
+        target_range = (fomc_structured or {}).get("range_text") or (fomc_structured or {}).get("target_range")
+        sep_parts: list[str] = []
+        if sep_cmp_val is not None:
+            sep_parts.append(f"{sep_cmp_yr} {sep_cmp_val:.2f}%")
+        if sep_2028_val is not None:
+            sep_parts.append(f"{yr2_str} {sep_2028_val:.2f}%")
+        left_prefix = f"FOMC {target_range} · " if target_range else ""
+        left_v_str = f"{left_prefix}SEP {' / '.join(sep_parts)}"
+
+        right_parts: list[str] = []
+        if mkt_cmp_val is not None and gap_2027 is not None:
+            right_parts.append(f"{sep_cmp_yr} {mkt_cmp_val:.2f}% ({gap_2027:+.0f}bp)")
+        if mkt_2028_val is not None and gap_2028 is not None:
+            right_parts.append(f"{yr2_str} {mkt_2028_val:.2f}% ({gap_2028:+.0f}bp)")
+        right_v_str = " · ".join(right_parts)
+
+        dom_yr, dom_gap, dom_streak = max(gap_candidates, key=lambda x: abs(x[1]))
+        max_abs_gap = abs(dom_gap)
+        has_sustained_div = any(abs(g) >= 40.0 and st >= 5 for _, g, st in gap_candidates)
+
+        if has_sustained_div:
+            div_yr, div_gap, div_st = max(
+                [x for x in gap_candidates if abs(x[1]) >= 40.0 and x[2] >= 5],
+                key=lambda x: abs(x[1]),
+            )
             p1_st, p1_lbl = "divergence", "显著背离"
             p1_note = (
-                f"市场定价（{mkt_cmp_c}）与 FOMC {sep_cmp_yr} 点阵图中位数偏离 {gap_bp_v:+.0f} bps，"
-                f"已连续 {mkt_sep_gap_streak} 个交易日突破 40 bps 硬阈值。"
+                f"期货隐含路径与 FOMC {div_yr} 点阵图中位数偏离 {div_gap:+.0f} bps，"
+                f"已连续 {div_st} 个交易日突破 40 bps 硬阈值。"
             )
-        elif abs(gap_bp_v) >= 20.0:
+        elif max_abs_gap >= 25.0:
             p1_st, p1_lbl = "mild_split", "轻度分化"
             p1_note = (
-                f"市场隐含利率（{mkt_cmp_val:.2f}%）与 SEP {sep_cmp_yr}（{sep_cmp_val:.2f}%）存在 {gap_bp_v:+.0f} bps 预期差，"
-                f"尚未触发 >=40 bps 且持续 >=5 日的显著背离阈值。"
+                f"多期限核验显示 {dom_yr} 期货定价与 FOMC 点阵图存在 {dom_gap:+.0f} bps 预期差"
+                f"（{sep_cmp_yr}: {gap_2027:+.0f}bp"
+                + (f"，{yr2_str}: {gap_2028:+.0f}bp" if gap_2028 is not None else "")
+                + "），尚未触发 >=40 bps 且持续 >=5 日的显著背离红灯。"
             )
         else:
             p1_st, p1_lbl = "aligned", "同向共振"
             p1_note = (
-                f"市场隐含路径（{mkt_cmp_c} = {mkt_cmp_val:.2f}%）与 SEP {sep_cmp_yr} 中位数（{sep_cmp_val:.2f}%）"
-                f"仅差 {gap_bp_v:+.0f} bps，政策锚与市场定价基本对齐。"
+                f"市场期货隐含路径（{mkt_cmp_c}"
+                + (f" / {mkt_2028_c}" if mkt_2028_val is not None else "")
+                + f"）与 FOMC 点阵图最大偏离仅 {dom_gap:+.0f} bps（{dom_yr}），政策锚与市场定价基本对齐。"
             )
-        p1_left_tone = "hot" if (w_stance is not None and w_stance >= 0.25) else ("cool" if (w_stance is not None and w_stance <= -0.25) else "anchor")
-        p1_right_tone = "hot" if gap_bp_v >= 20 else ("cool" if gap_bp_v <= -20 else "anchor")
+        p1_left_tone = "anchor"
+        p1_right_tone = "hot" if dom_gap >= 25.0 else ("cool" if dom_gap <= -25.0 else "anchor")
+        right_leg_lbl = (
+            "期货隐含路径 (2027 ZQ / 2028 SOFR)"
+            if mkt_2028_type == "CME_SOFR_Futures"
+            else "期货隐含路径 (ZQ / 美债远期)"
+        )
     else:
         p1_st, p1_lbl = "na", "待补全"
         left_v_str, right_v_str = "N/A", "N/A"
         p1_note = "FOMC 点阵图或市场隐含路径数据待同步。"
         p1_left_tone, p1_right_tone = "neutral", "neutral"
+        right_leg_lbl = "期货隐含路径"
     divergences.append(
         {
             "id": "policy_vs_market",
             "title": "政策路径 vs 市场定价",
             "status": p1_st,
             "status_label": p1_lbl,
-            "left_leg": {"label": "FOMC 点阵图 & 官员加权", "value": left_v_str, "tone": p1_left_tone},
-            "right_leg": {"label": "联邦基金期货隐含路径", "value": right_v_str, "tone": p1_right_tone},
+            "left_leg": {"label": "FOMC 官方政策与 SEP 点阵", "value": left_v_str, "tone": p1_left_tone},
+            "right_leg": {"label": right_leg_lbl, "value": right_v_str, "tone": p1_right_tone},
             "objective_note": p1_note,
-            "trigger_rule": "|市场 − SEP| >= 40 bps 且持续 >= 5 交易日",
+            "trigger_rule": "max(|2027|, |2028|) >= 40 bps 且持续 >= 5 交易日；>= 25 bps 轻度分化",
             "target_route": "#markets",
         }
     )
 
-    # Pair 2: Hard Data vs Credit & Breadth
+    # Pair 2: Hard Data (Lagged + High-Freq Pulse) vs Credit & Breadth
     gdp_saar_cur = ((growth_series.get("GDP_REAL_QOQ_SAAR") or {}).get("latest") or {}).get("value")
+    gdp_date_cur = ((growth_series.get("GDP_REAL_QOQ_SAAR") or {}).get("latest") or {}).get("date")
+    gdp_q_short = (format_quarter_label(gdp_date_cur) or "").split()[-1] if format_quarter_label(gdp_date_cur) else ""
+    gdpnow_cur = ((growth_series.get("GDPNOW") or {}).get("latest") or {}).get("value")
     rrsfs_yoy_cur = ((growth_series.get("RRSFS") or {}).get("latest") or {}).get("yoy")
+    nfp_3m_val = (inflection_pulse or {}).get("nfp_3m_avg_k")
+    if nfp_3m_val is None and labor_series:
+        nfp_h_l = (labor_series.get("NFP_PAYROLLS") or {}).get("history") or []
+        if len(nfp_h_l) >= 3:
+            nfp_3m_val = clean_zero(statistics.mean(pt["value"] for pt in nfp_h_l[-3:]), 1)
+
     hy_s = markets_series.get("BAMLH0A0HYM2") or {}
     iwm_s = desk_series.get("IWM_SPY_RATIO") or {}
     rsp_s = desk_series.get("RSP_SPY_RATIO") or {}
@@ -5445,12 +5910,24 @@ def compute_divergence_radar(
     hy_pct, hy_win = _best_pct(hy_s)
     iwm_pct, _ = _best_pct(iwm_s)
     if gr_score is not None and hy_v is not None and hy_pct is not None:
-        hard_parts = []
+        lagged_parts: list[str] = []
         if gdp_saar_cur is not None:
-            hard_parts.append(f"GDP {gdp_saar_cur:.1f}%")
-        if rrsfs_yoy_cur is not None:
-            hard_parts.append(f"零售 {rrsfs_yoy_cur:+.1f}%")
-        hard_str = " · ".join(hard_parts) if hard_parts else f"增长分 {gr_score:+.1f}"
+            lagged_parts.append(f"{gdp_q_short + ' ' if gdp_q_short else ''}GDP {gdp_saar_cur:.1f}%")
+        elif rrsfs_yoy_cur is not None:
+            lagged_parts.append(f"零售 {rrsfs_yoy_cur:+.1f}%")
+        hf_parts: list[str] = []
+        if nfp_3m_val is not None:
+            s_n = "+" if nfp_3m_val > 0 else ""
+            hf_parts.append(f"NFP 3M {s_n}{nfp_3m_val:.0f}K")
+        if gdpnow_cur is not None:
+            hf_parts.append(f"GDPNow {gdpnow_cur:.1f}%")
+        if lagged_parts and hf_parts:
+            hard_str = f"滞后 {' · '.join(lagged_parts)} ｜ 高频 {' · '.join(hf_parts)}"
+        elif lagged_parts:
+            hard_str = " · ".join(lagged_parts)
+        else:
+            hard_str = f"增长分 {gr_score:+.1f}"
+
         breadth_str = (
             f"HY {hy_v:.2f}% ({hy_win} {hy_pct:.0f}%)"
             + (f" · IWM/SPY {iwm_pct:.0f}%" if iwm_pct is not None else "")
@@ -5461,24 +5938,30 @@ def compute_divergence_radar(
         rsp_q25 = _percentile_threshold_val(rsp_s.get("history") or [], 25.0)
         iwm_low_5d = _trailing_streak(iwm_s.get("history") or [], lambda x: iwm_q25 is not None and x <= iwm_q25) >= 5
         rsp_low_5d = _trailing_streak(rsp_s.get("history") or [], lambda x: rsp_q25 is not None and x <= rsp_q25) >= 5
-        hy_high_5d = _trailing_streak(hy_s.get("history") or [], lambda x: x >= 4.0) >= 5
+        # Structural credit stress gate: NEVER let a 3Y-only HY OAS percentile alone count as structural stress!
+        hy_has_structural_pct = hy_win in {"20Y", "5Y"} and hy_pct is not None
+        hy_structural_stress = (hy_v >= 4.5) or (hy_has_structural_pct and hy_pct >= 80.0)
+        hy_high_5d = _trailing_streak(hy_s.get("history") or [], lambda x: x >= 4.5) >= 5
         hy_low_5d = _trailing_streak(hy_s.get("history") or [], lambda x: x <= 3.1) >= 5
-        credit_breadth_stress = (hy_high_5d and (iwm_low_5d or rsp_low_5d)) or (hy_pct >= 75.0 and iwm_low_5d and rsp_low_5d)
+        credit_breadth_stress = (hy_high_5d and (iwm_low_5d or rsp_low_5d)) or (hy_structural_stress and iwm_low_5d and rsp_low_5d)
         credit_breadth_euphoric = hy_low_5d and (iwm_pct is not None and iwm_pct >= 75.0)
         if (hard_strong and credit_breadth_stress) or (hard_weak and credit_breadth_euphoric):
             p2_st, p2_lbl = "divergence", "显著背离"
             p2_note = (
                 f"实体硬数据（{hard_str}）与信用/广度定价（{breadth_str}）连续 >=5 个交易日呈双边极端反向打架。"
             )
-        elif (hard_strong and ((iwm_pct is not None and iwm_pct <= 25.0) or hy_pct >= 75.0)) or (hard_weak and hy_pct <= 25.0):
+        elif (hard_strong and ((iwm_pct is not None and iwm_pct <= 25.0) or hy_structural_stress)) or (
+            hard_weak and hy_has_structural_pct and hy_pct <= 25.0
+        ):
             p2_st, p2_lbl = "mild_split", "轻度分化"
             p2_note = (
-                f"实体硬数据（{hard_str}）保持韧性，但市场广度/利差局部偏弱（{breadth_str}），尚未达到双边全面信用恶化阈值。"
+                f"滞后硬数据仍有韧性，但高频脉冲与市场广度局部走弱（{breadth_str}）；"
+                + ("HY OAS 仅具 3Y 样本分位（仅作参考，绝对利差未破 4.5% 结构压力线）。" if not hy_has_structural_pct else "尚未触发双边全面信用恶化阈值。")
             )
         else:
             p2_st, p2_lbl = "aligned", "同向共振"
             p2_note = f"实体硬数据（{hard_str}）与信用利差及市场广度（{breadth_str}）方向一致，未见极端背离。"
-        p2_left_tone = "cool" if hard_strong else ("hot" if hard_weak else "anchor")
+        p2_left_tone = "warn" if (inflection_pulse or {}).get("high_freq_deceleration_warning") else ("cool" if hard_strong else ("hot" if hard_weak else "anchor"))
         p2_right_tone = "hot" if credit_breadth_stress else ("warn" if (iwm_pct is not None and iwm_pct <= 25.0) else "cool")
     else:
         p2_st, p2_lbl = "na", "待补全"
@@ -5491,10 +5974,10 @@ def compute_divergence_radar(
             "title": "硬数据 vs 信用与广度",
             "status": p2_st,
             "status_label": p2_lbl,
-            "left_leg": {"label": "实体硬数据 (GDP / 零售)", "value": hard_str, "tone": p2_left_tone},
+            "left_leg": {"label": "滞后硬数据 ｜ 高频脉冲", "value": hard_str, "tone": p2_left_tone},
             "right_leg": {"label": "HY OAS & IWM/RSP 广度", "value": breadth_str, "tone": p2_right_tone},
             "objective_note": p2_note,
-            "trigger_rule": "硬数据强/弱极端 + 信用与小盘/等权广度反向极端 >= 5 日",
+            "trigger_rule": "硬数据极端 + (HY >= 4.5% 或 5Y/20Y >= 80% + 小盘/等权广度极端 >= 5 日)",
             "target_route": "#desk",
         }
     )
@@ -5706,12 +6189,12 @@ def build_api_contract(data_dir: str, manifest_bytes: int = 0) -> dict[str, Any]
         ("manifest.json", "Discovery manifest, source health, coverage summary & static API contract", "6x/weekday (UTC)", 1, ["schema_version", "as_of_date", "coverage_summary", "sources", "api_contract"]),
         ("overview.json", "Executive macro pulse: 4-quadrant regime, 5-pair divergence radar, 4 thermometers & causal chain", "6x/weekday (UTC)", 1, ["regime", "divergences", "divergence_summary", "thermometers", "transmission_chain", "next_tier1_events"]),
         ("schedule.json", "Upcoming & released US macro event calendar with previous, consensus, nowcast & surprises", "6x/weekday (UTC)", 1, ["meta.consensus_feed_status", "events", "rows"]),
-        ("markets-liquidity.json", "FOMC policy anchor, CME ZQ implied path, Fed net liquidity, LCLoR reserves, SOFR dispersion, SRF & Discount Window, Treasury plumbing & rates", "6x/weekday (UTC)", 2, ["fomc", "market_implied_path", "treasury_plumbing", "fed_policy_directives", "series"]),
-        ("desk-vol-positioning.json", "Prop-desk vol surface, 5Y SPY vol cone vs IV/VRP, CFTC COT TFF, DTCC CFTC 5Y CDX, SMH spot/ratio/20D RV & cross-asset tape", "6x/weekday (UTC)", 2, ["vol_curve_snapshot", "vol_cone", "cot_positioning", "cdx_credit", "series"]),
+        ("markets-liquidity.json", "FOMC policy anchor, CME ZQ/SR3 implied path, Fed net liquidity, LCLoR reserves, SOFR dispersion, SRF & Discount Window, TGA/auctions, rates, DXY & US10Y-JP10Y spread", "6x/weekday (UTC)", 2, ["fomc", "market_implied_path", "treasury_plumbing", "fed_policy_directives", "series"]),
+        ("desk-vol-positioning.json", "Prop-desk vol surface (same-date aligned), 5Y SPY vol cone vs IV/VRP, CFTC COT TFF, DTCC CFTC 5Y CDX, SMH spot/ratio/20D RV & cross-asset tape", "6x/weekday (UTC)", 2, ["vol_curve_snapshot", "vol_curve_as_of", "vol_cone", "cot_positioning", "cdx_credit", "series"]),
         ("inflation.json", "PPI/CPI/PCE/5Y5Y chain, short-end expectations, Cleveland Nowcast, 27-node breakdowns & EIA 5Y seasonal stocks", "6x/weekday (UTC)", 2, ["nowcast", "energy_inventories", "cpi_breakdown", "pce_breakdown", "ppi_breakdown", "series"]),
         ("labor.json", "Weekly ICSA/CCSA, JOLTS, NFP/UNRATE/AHE, Sahm Rule & quarterly ECI", "6x/weekday (UTC)", 2, ["nfp_breakdown", "eci_detail", "series"]),
-        ("growth.json", "Atlanta Fed GDPNow, Real GDP QoQ SAAR, INDPRO, PERMIT, RRSFS & GDP components", "6x/weekday (UTC)", 2, ["gdp_components", "series"]),
-        ("fed-speakers.json", "Federal Reserve & NY Fed officials speech archive with deterministic stance scores & trajectories", "6x/weekday (UTC)", 3, ["summary", "officials", "speeches"]),
+        ("growth.json", "Atlanta Fed GDPNow (quarterly_nowcast), Real GDP QoQ SAAR, INDPRO, PERMIT, RRSFS & GDP components", "6x/weekday (UTC)", 2, ["gdp_components", "series"]),
+        ("fed-speakers.json", "Pure-fact Federal Reserve & NY Fed officials speech archive (active-only stats, topic tags, verbatim quotes; stance scoring deprecated)", "6x/weekday (UTC)", 3, ["stance_scoring_status", "summary", "officials", "speeches"]),
     ]
     endpoints: list[dict[str, Any]] = []
     for fname, role, cadence, prio, keys in specs:
@@ -5998,6 +6481,8 @@ def main() -> int:
         f_cboe_vol = pool.submit(fetch_cboe_vol_surface, HISTORY_CUTOFF_5Y)
         f_yahoo_desk = pool.submit(fetch_yahoo_cross_asset, HISTORY_CUTOFF_5Y)
         f_yahoo_zq = pool.submit(fetch_zq_fed_funds_futures, TODAY_UTC, 13)
+        f_yahoo_sr3 = pool.submit(fetch_sofr_3m_futures, TODAY_UTC)
+        f_mof_jgb = pool.submit(fetch_japan_mof_jgb_10y, HISTORY_CUTOFF_5Y)
         f_cftc_cot = pool.submit(fetch_cftc_cot_tff, HISTORY_CUTOFF_5Y)
         f_dtcc_cdx = pool.submit(fetch_dtcc_cftc_cdx, TODAY_UTC, prev_v2_desk.get("cdx_credit"), 16)
         f_nfci = pool.submit(fetch_chicago_fed_nfci, HISTORY_CUTOFF_20Y)
@@ -6075,6 +6560,17 @@ def main() -> int:
             "status": "ok" if len(yahoo_zq_raw) >= 6 else ("partial" if yahoo_zq_raw else "unavailable"),
             "note": f"CME 30-Day Fed Funds Futures (ZQ*.CBT) fetched {len(yahoo_zq_raw)}/13 monthly contracts.",
         }
+        yahoo_sr3_raw = safe_res(f_yahoo_sr3, [], "Yahoo_SR3_SOFRFutures")
+        source_status["Yahoo_SR3_SOFRFutures"] = {
+            "status": "ok" if len(yahoo_sr3_raw) >= 1 else "unavailable",
+            "note": f"CME 3M SOFR Futures (SR3*.CME) fetched {len(yahoo_sr3_raw)}/5 IMM contracts.",
+        }
+        mof_jp10y_pts = safe_res(f_mof_jgb, [], "Japan_MOF_JGB")
+        if mof_jp10y_pts:
+            source_status["Japan_MOF_JGB"] = {
+                "status": "ok",
+                "note": f"Japan Ministry of Finance official daily 10Y JGB CSV fetched {len(mof_jp10y_pts)} days (latest={mof_jp10y_pts[-1][0]}, val={mof_jp10y_pts[-1][1]:.3f}%).",
+            }
         cftc_cot_raw = safe_res(f_cftc_cot, [], "CFTC_COT_TFF")
         cdx_credit_doc = safe_res(
             f_dtcc_cdx,
@@ -6183,8 +6679,9 @@ def main() -> int:
         fed_speakers_doc = safe_res(
             f_speakers,
             {
+                "stance_scoring_status": "deprecated_factual_only",
                 "meta": {
-                    "schema_version": "2.1",
+                    "schema_version": "2.2",
                     "generated_at": GENERATED_AT,
                     "as_of_date": TODAY_UTC.isoformat(),
                     "sources": ["Federal Reserve"],
@@ -6193,13 +6690,21 @@ def main() -> int:
                 },
                 "methodology": "官方讲话源暂不可达。",
                 "summary": {
+                    "stance_scoring_status": "deprecated_factual_only",
                     "total_speeches": 0,
+                    "active_total_speeches": 0,
                     "policy_speeches": 0,
+                    "active_speeches_last_90d": 0,
+                    "active_policy_speeches_last_90d": 0,
+                    "latest_active_speech_date": None,
                     "officials_count": 0,
+                    "total_archived_officials_count": 0,
                     "active_officials_count": 0,
-                    "hawkish_officials": 0,
-                    "neutral_officials": 0,
-                    "dovish_officials": 0,
+                    "former_officials_count": 0,
+                    "stale_active_officials_count": 0,
+                    "hawkish_officials": None,
+                    "neutral_officials": None,
+                    "dovish_officials": None,
                     "avg_stance_score": None,
                     "weighted_stance_score": None,
                     "core_trio_score": None,
@@ -6439,11 +6944,27 @@ def main() -> int:
     net_liq_status_ov = "partial" if (0 < len(net_liq_h) < 12) else None
     net_liq_src = "FRED" if walcl_src == "FRED" else "Fed"
 
-    # NFCI, VIX, HY OAS, DXY, SP500 (with 20Y structural histories for NFCI & BAMLH0A0HYM2)
+    # NFCI, VIX (CBOE T-1 primary, FRED fallback), HY OAS, DTWEXBGS, DXY, JP10Y, US10Y-JP10Y, SP500
     nfci_h, nfci_20y, nfci_src, nfci_code, nfci_c20 = pick_source_long("NFCI", nfci_cf_pts, "Fed", "CHICAGO_FED_NFCI")
-    vix_h, vix_src, vix_code = pick_source("VIXCLS", vix_cboe_pts, "CBOE", "VIX_CLOSE")
+    if vix_cboe_pts:
+        vix_h = dedupe_sort_points(vix_cboe_pts, HISTORY_CUTOFF_5Y)
+        vix_src, vix_code = "CBOE", "VIX_CLOSE"
+    else:
+        vix_h, vix_src, vix_code = pick_source("VIXCLS", [], "FRED", "VIXCLS")
+        if vix_h and vix_src == "FRED":
+            fallback_series_reasons["VIXCLS"] = "CBOE VIX_History.csv 暂未返回，自动降级使用 FRED VIXCLS"
     hy_h, hy_20y, hy_src, hy_code, hy_c20 = pick_source_long("BAMLH0A0HYM2", [], "FRED", "BAMLH0A0HYM2")
     dxy_h, dxy_src, dxy_code = pick_source("DTWEXBGS", [], "FRED", "DTWEXBGS")
+    dxy_ice_h, dxy_ice_src, dxy_ice_code = pick_no_key_series(
+        "DXY", yahoo_desk_raw.get("DX-Y.NYB", []), "Yahoo", "DX-Y.NYB"
+    )
+    jp10y_h, jp10y_src, jp10y_code = pick_no_key_series("JP10Y", mof_jp10y_pts, "MOF", "JGB_10Y")
+    us10y_pts_for_jp = [(p["date"], p["value"]) for p in dgs10_h]
+    jp10y_pts_for_sp = [(p["date"], p["value"]) for p in jp10y_h]
+    us10_jp10_live = compute_spread(us10y_pts_for_jp, jp10y_pts_for_sp, HISTORY_CUTOFF_5Y)
+    us10_jp10_h, us10_jp10_src, us10_jp10_code = pick_no_key_series(
+        "US10Y_JP10Y_SPREAD", us10_jp10_live, "MOF", "DGS10-JP10Y"
+    )
     sp500_h, sp500_src, sp500_code = pick_source("SP500", [], "FRED", "SP500")
 
     # Post-RRP LCLoR Reserve Ratios (Primary: WRESBAL / TLAACBW027SBOG; Secondary: WRESBAL / Nominal GDP)
@@ -6832,6 +7353,70 @@ def main() -> int:
             description="美联储编制的名义广义美元指数" + ("" if dxy_h else "（需要配置 FRED_API_KEY）"),
             thresholds=[],
             history=dxy_h,
+        ),
+        "DXY": build_series_v2(
+            series_id="DXY",
+            name="ICE 美元指数 (DXY)",
+            en_name="ICE U.S. Dollar Index (DXY)",
+            pillar="markets",
+            tier="market",
+            priority="primary",
+            unit="pts",
+            delta_unit="pts",
+            frequency="daily",
+            source=dxy_ice_src,
+            source_series=dxy_ice_code,
+            direction_semantics="higher_is_tighter",
+            description="ICE 美元指数日频收盘（对欧元/日元/英镑等六大主要货币一篮子加权，免 Key 实时追踪全球美元金融条件）。",
+            thresholds=[
+                {"value": 100.0, "label": "100 强弱分水岭", "tone": "neutral"},
+                {"value": 105.0, "label": "105 强美元压力带", "tone": "warning"},
+            ],
+            history=dxy_ice_h,
+            digits=2,
+        ),
+        "JP10Y": build_series_v2(
+            series_id="JP10Y",
+            name="日本 10Y 国债收益率 (JP10Y)",
+            en_name="Japan 10-Year JGB Yield (MOF Official)",
+            pillar="markets",
+            tier="market",
+            priority="primary",
+            unit="%",
+            delta_unit="bps",
+            delta_scale=100.0,
+            frequency="daily",
+            source=jp10y_src,
+            source_series=jp10y_code,
+            direction_semantics="higher_is_tighter",
+            description="日本财务省（MOF）官方日频 10 年期日本国债（JGB）收益率，监测全球日元融资锚与套息平仓压力。",
+            thresholds=[
+                {"value": 1.0, "label": "1.0% 利率正常化关口", "tone": "warning"},
+                {"value": 2.0, "label": "2.0% 高利率警戒", "tone": "danger"},
+            ],
+            history=jp10y_h,
+            digits=3,
+        ),
+        "US10Y_JP10Y_SPREAD": build_series_v2(
+            series_id="US10Y_JP10Y_SPREAD",
+            name="美日 10Y 利差 (US10Y − JP10Y)",
+            en_name="US 10Y minus Japan 10Y Sovereign Yield Spread",
+            pillar="markets",
+            tier="market",
+            priority="primary",
+            unit="%",
+            delta_unit="bps",
+            delta_scale=100.0,
+            frequency="daily",
+            source=us10_jp10_src,
+            source_series=us10_jp10_code,
+            direction_semantics="neutral",
+            description="美国 10Y 国债收益率（DGS10）减日本财务省官方 10Y 日债收益率（JP10Y），按完全相同的共同交易日严格对齐计算，监测美日套息利差与 USD/JPY 汇率传导。",
+            thresholds=[
+                {"value": 2.0, "label": "2.0% 套息压缩观察线", "tone": "warning"},
+            ],
+            history=us10_jp10_h,
+            digits=2,
         ),
         "SP500": build_series_v2(
             series_id="SP500",
@@ -8250,6 +8835,11 @@ def main() -> int:
             rrsfs_h, rrsfs_mom_h, rrsfs_3m_h, rrsfs_6m_val = [], [], [], None
             rrsfs_src, rrsfs_code = "FRED", "RRSFS"
 
+    gdpnow_q_lbl = (
+        f"{format_quarter_label(gdpnow_h[-1]['date'])} 实时预测"
+        if gdpnow_h and format_quarter_label(gdpnow_h[-1]["date"])
+        else None
+    )
     growth_series = {
         "GDPNOW": build_series_v2(
             series_id="GDPNOW",
@@ -8260,13 +8850,14 @@ def main() -> int:
             priority="primary",
             unit="%",
             delta_unit="pp",
-            frequency="weekly",
+            frequency="quarterly_nowcast",
             source=gdpnow_src,
             source_series=gdpnow_code,
             direction_semantics="higher_is_stronger",
             description="亚特兰大联储当季实际GDP折年增速实时模型跟踪" + ("" if gdpnow_h else "（需要配置 FRED_API_KEY）"),
             thresholds=[{"value": 2.0, "label": "2.0% 潜在增速参考", "tone": "neutral"}],
             history=gdpnow_h,
+            period_label=gdpnow_q_lbl,
         ),
         "GDP_REAL_QOQ_SAAR": build_series_v2(
             series_id="GDP_REAL_QOQ_SAAR",
@@ -8415,13 +9006,13 @@ def main() -> int:
         "status": "ok" if cboe_ok_cnt == 4 else ("partial" if cboe_ok_cnt > 0 else "unavailable"),
         "note": f"CBOE Vol Surface fetched {cboe_ok_cnt}/4 series (VIX9D/VIX3M/VVIX/SKEW).",
     }
-    yh_ok_cnt = sum(1 for arr in (move_h, iwm_spy_h, rsp_spy_h, cu_au_h, smh_h, smh_spy_h, smh_rv20_h) if arr)
+    yh_ok_cnt = sum(1 for arr in (move_h, dxy_ice_h, iwm_spy_h, rsp_spy_h, cu_au_h, smh_h, smh_spy_h, smh_rv20_h) if arr)
     source_status["Yahoo_CrossAsset_MOVE"] = {
-        "status": "ok" if yh_ok_cnt == 7 else ("partial" if yh_ok_cnt > 0 else "unavailable"),
-        "note": f"Yahoo Finance fetched {yh_ok_cnt}/7 series (MOVE, IWM/SPY, RSP/SPY, Copper/Gold, SMH, SMH/SPY, SMH 20D RV).",
+        "status": "ok" if yh_ok_cnt == 8 else ("partial" if yh_ok_cnt > 0 else "unavailable"),
+        "note": f"Yahoo Finance fetched {yh_ok_cnt}/8 series (MOVE, DXY, IWM/SPY, RSP/SPY, Copper/Gold, SMH, SMH/SPY, SMH 20D RV).",
     }
 
-    # Build vol_curve_snapshot: align on latest common date if possible, else latest available per tenor
+    # Build vol_curve_snapshot: strictly align on latest exact common trading date across VIX9D, VIXCLS, VIX3M
     vix9d_map = {p["date"]: p["value"] for p in vix9d_h}
     vix30_map = {p["date"]: p["value"] for p in vix_h}
     vix3m_map = {p["date"]: p["value"] for p in vix3m_h}
@@ -8433,6 +9024,7 @@ def main() -> int:
             "label": "VIX9D (9日)",
             "series_id": "VIX9D",
             "date": snap_date or (vix9d_h[-1]["date"] if vix9d_h else None),
+            "aligned_date": snap_date,
             "value": round(vix9d_map[snap_date], 2) if snap_date else (round(vix9d_h[-1]["value"], 2) if vix9d_h else None),
         },
         {
@@ -8440,6 +9032,7 @@ def main() -> int:
             "label": "VIX (30日)",
             "series_id": "VIXCLS",
             "date": snap_date or (vix_h[-1]["date"] if vix_h else None),
+            "aligned_date": snap_date,
             "value": round(vix30_map[snap_date], 2) if snap_date else (round(vix_h[-1]["value"], 2) if vix_h else None),
         },
         {
@@ -8447,6 +9040,7 @@ def main() -> int:
             "label": "VIX3M (3月)",
             "series_id": "VIX3M",
             "date": snap_date or (vix3m_h[-1]["date"] if vix3m_h else None),
+            "aligned_date": snap_date,
             "value": round(vix3m_map[snap_date], 2) if snap_date else (round(vix3m_h[-1]["value"], 2) if vix3m_h else None),
         },
     ]
@@ -8821,6 +9415,7 @@ def main() -> int:
         fomc_structured,
         upgraded_schedule.get("events") or [],
         spot_effr_val,
+        sr3_raw=yahoo_sr3_raw,
     )
 
     # All unique series across 5 pillars (markets, inflation, labor, growth, desk)
@@ -8837,6 +9432,7 @@ def main() -> int:
         fr, fn = compute_freshness_meta(
             lat_d,
             str(s_obj.get("frequency") or "daily"),
+            series_id=sid,
             used_cache=used_cache,
             used_fallback=bool(fb_reason),
             fallback_reason=fb_reason,
@@ -8845,7 +9441,7 @@ def main() -> int:
         s_obj["freshness"] = fr
         s_obj["freshness_note"] = fn
 
-    # Build SPY 5Y Realized Volatility Cone vs Current Implied Vol (VIX9D / VIX / VIX3M)
+    # Build SPY 5Y Realized Volatility Cone vs Current Implied Vol (strictly same-date aligned)
     vix9d_cur_v = (desk_series["VIX9D"]["latest"] or {}).get("value")
     vix_cur_v = (markets_series["VIXCLS"]["latest"] or {}).get("value")
     vix3m_cur_v = (desk_series["VIX3M"]["latest"] or {}).get("value")
@@ -8855,6 +9451,9 @@ def main() -> int:
         vix9d_val=vix9d_cur_v,
         vix_val=vix_cur_v,
         vix3m_val=vix3m_cur_v,
+        vix9d_pts=desk_series["VIX9D"].get("history") or [],
+        vix_pts=markets_series["VIXCLS"].get("history") or [],
+        vix3m_pts=desk_series["VIX3M"].get("history") or [],
     )
     if vol_cone_doc.get("status") != "ok" and isinstance(prev_v2_desk.get("vol_cone"), dict):
         prev_vc = prev_v2_desk["vol_cone"]
@@ -8917,8 +9516,10 @@ def main() -> int:
     ]
     as_of_date = max(all_dates) if all_dates else TODAY_UTC.isoformat()
 
-    # Objective Regime Quadrant & 6-month Trajectory (v4.0/v4.1 pure module-level function)
-    regime_doc = compute_regime_model(inflation_series, labor_series, growth_series, as_of_date)
+    # Objective Regime Quadrant, High-Frequency Inflection Pulse & 6-month Trajectory
+    regime_doc = compute_regime_model(
+        inflation_series, labor_series, growth_series, as_of_date, desk_series=desk_series
+    )
     gr_score = regime_doc["growth_score"]
     inf_score = regime_doc["inflation_score"]
 
@@ -8932,17 +9533,23 @@ def main() -> int:
         mkt_sep_gap_streak=mkt_sep_gap_streak,
         fed_speakers_doc=fed_speakers_doc,
         gr_score=gr_score,
+        labor_series=labor_series,
+        fomc_structured=fomc_structured,
+        inflection_pulse=regime_doc.get("inflection_pulse"),
         today_utc=TODAY_UTC,
     )
 
     # Thermometers (4 fixed IDs, with TGA daily + 4w change in usd_liquidity)
-    def sec_metric(label: str, s: dict[str, Any]) -> dict[str, Any]:
-        return {
+    def sec_metric(label: str, s: dict[str, Any], *, signed: bool = False) -> dict[str, Any]:
+        obj: dict[str, Any] = {
             "label": label,
             "value": s["latest"]["value"],
             "unit": s["unit"],
             "date": s["latest"]["date"],
         }
+        if signed:
+            obj["signed"] = True
+        return obj
 
     dgs2_val = markets_series["DGS2"]["latest"]["value"]
     rates_tone = "na" if dgs2_val is None else ("tightening" if dgs2_val >= 4.25 else ("neutral" if dgs2_val >= 3.0 else "easing"))
@@ -8982,8 +9589,8 @@ def main() -> int:
             },
             "secondary_metrics": [
                 sec_metric("10Y 名义收益率", markets_series["DGS10"]),
-                sec_metric("2Y−EFFR 隐含利差", markets_series["DGS2_EFFR_SPREAD"]),
-                sec_metric("ACM 10Y 期限溢价", markets_series["ACM_TP10"]),
+                sec_metric("2Y−EFFR 隐含利差", markets_series["DGS2_EFFR_SPREAD"], signed=True),
+                sec_metric("ACM 10Y 期限溢价", markets_series["ACM_TP10"], signed=True),
                 {
                     "label": "FOMC 目标中点",
                     "value": fomc_mid,
@@ -9018,9 +9625,10 @@ def main() -> int:
                     "value": tga_daily_obj["delta_4w_b_usd"],
                     "unit": "B USD",
                     "date": tga_daily_obj["latest_date"],
+                    "signed": True,
                 },
                 sec_metric("银行准备金 WRESBAL", markets_series["WRESBAL"]),
-                sec_metric("SOFR−IORB 利差", markets_series["SOFR_IORB_SPREAD"]),
+                sec_metric("SOFR−IORB 利差", markets_series["SOFR_IORB_SPREAD"], signed=True),
             ],
         },
         {
@@ -9062,7 +9670,7 @@ def main() -> int:
             "secondary_metrics": [
                 sec_metric("核心 CPI 同比", inflation_series["CPI_CORE_YOY"]),
                 sec_metric("失业率 U-3", labor_series["UNRATE"]),
-                sec_metric("萨姆规则指标", labor_series["SAHMREALTIME"]),
+                sec_metric("萨姆规则指标", labor_series["SAHMREALTIME"], signed=True),
                 sec_metric("实际 GDP SAAR", growth_series["GDP_REAL_QOQ_SAAR"]),
             ],
         },
@@ -9216,6 +9824,7 @@ def main() -> int:
             "sources": ["CBOE", "CFTC", "DTCC", "Yahoo", "FRED" if has_fred else "Existing"],
             "boundary": BOUNDARY_NOTE,
         },
+        "vol_curve_as_of": snap_date,
         "vol_curve_snapshot": vol_curve_snapshot,
         "vol_cone": vol_cone_doc,
         "cot_positioning": cot_positioning,
@@ -9298,7 +9907,7 @@ def main() -> int:
     write_json_file("manifest.json", manifest_doc)
 
     # Print clear summary for CLI / CI logs
-    print(f"Generated v4.2 underwater-liquidity & SMH datasets as of {as_of_date} (FRED_API_KEY={has_fred}).")
+    print(f"Generated v4.3 data-integrity, inflection-pulse & DXY/US-JP datasets as of {as_of_date} (FRED_API_KEY={has_fred}).")
     print(f"Coverage: total={len(all_unique_series)}, ok={ok_n}, partial={part_n}, unavailable={unav_n}")
     for sid in sorted(all_unique_series.keys()):
         s = all_unique_series[sid]

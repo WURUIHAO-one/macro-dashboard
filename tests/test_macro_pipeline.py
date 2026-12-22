@@ -457,21 +457,28 @@ class TestNegativeZeroFreshnessAndNewModels(unittest.TestCase):
             self.assertGreater(math.copysign(1.0, v), 0.0)
 
     def test_freshness_sla_classification(self) -> None:
-        ref = datetime.date(2026, 12, 19)  # Saturday
-        # Weekend daily lag (Friday = 1d ago, or holiday Monday = 4d ago) MUST stay 'live'
-        self.assertEqual(fm.compute_freshness_meta("2026-12-18", "daily", ref_date=ref)[0], "live")
+        ref = datetime.date(2026, 12, 22)
+        # Weekend/holiday daily lag (<=7d) MUST stay 'live'; >7d -> 'stale'
+        self.assertEqual(fm.compute_freshness_meta("2026-12-21", "daily", ref_date=ref)[0], "live")
         self.assertEqual(fm.compute_freshness_meta("2026-12-15", "daily", ref_date=ref)[0], "live")
-        # Daily > 7d -> stale
         self.assertEqual(fm.compute_freshness_meta("2026-12-10", "daily", ref_date=ref)[0], "stale")
+        # ACM_TP10 per-series cadence override (<=35d live, >35d stale)
+        self.assertEqual(fm.compute_freshness_meta("2026-12-11", "daily", ref_date=ref, series_id="ACM_TP10")[0], "live")
+        self.assertEqual(fm.compute_freshness_meta("2026-11-10", "daily", ref_date=ref, series_id="ACM_TP10")[0], "stale")
         # Weekly <= 18d -> live; > 18d -> stale
         self.assertEqual(fm.compute_freshness_meta("2026-12-05", "weekly", ref_date=ref)[0], "live")
         self.assertEqual(fm.compute_freshness_meta("2026-11-28", "weekly", ref_date=ref)[0], "stale")
-        # Monthly <= 65d -> live; > 65d -> stale
-        self.assertEqual(fm.compute_freshness_meta("2026-10-20", "monthly", ref_date=ref)[0], "live")
-        self.assertEqual(fm.compute_freshness_meta("2026-10-01", "monthly", ref_date=ref)[0], "stale")
-        # Quarterly <= 140d -> live; > 140d -> stale
-        self.assertEqual(fm.compute_freshness_meta("2026-08-15", "quarterly", ref_date=ref)[0], "live")
-        self.assertEqual(fm.compute_freshness_meta("2026-07-01", "quarterly", ref_date=ref)[0], "stale")
+        # Monthly period-end SLA: Oct 2026 (2026-10-01 -> period_end ~2026-11-01, lag 51d <= 62d) -> live!
+        self.assertEqual(fm.compute_freshness_meta("2026-10-01", "monthly", ref_date=ref)[0], "live")
+        # Sep 2026 (2026-09-01 -> period_end ~2026-10-02, lag 81d > 62d) -> stale
+        self.assertEqual(fm.compute_freshness_meta("2026-09-01", "monthly", ref_date=ref)[0], "stale")
+        # Quarterly period-end SLA: 2026 Q3 (2026-07-01 -> period_end ~2026-10-01, lag 82d <= 130d) -> live!
+        self.assertEqual(fm.compute_freshness_meta("2026-07-01", "quarterly", ref_date=ref)[0], "live")
+        # 2026 Q1 (2026-01-01 -> period_end ~2026-04-03, lag > 130d) -> stale
+        self.assertEqual(fm.compute_freshness_meta("2026-01-01", "quarterly", ref_date=ref)[0], "stale")
+        # GDPNOW quarterly_nowcast: 2026 Q4 (2026-10-01) during Q4 + 35d grace -> live!
+        self.assertEqual(fm.compute_freshness_meta("2026-10-01", "quarterly_nowcast", ref_date=ref)[0], "live")
+        self.assertEqual(fm.compute_freshness_meta("2026-04-01", "quarterly_nowcast", ref_date=ref)[0], "stale")
         # Cache & fallback flags
         self.assertEqual(fm.compute_freshness_meta("2026-12-18", "daily", ref_date=ref, used_cache=True)[0], "cached")
         self.assertEqual(fm.compute_freshness_meta("2026-12-18", "daily", ref_date=ref, used_fallback=True)[0], "fallback")
@@ -826,6 +833,241 @@ class TestV42UnderwaterLiquidityAndSmh(unittest.TestCase):
         self.assertEqual(len(rv20_series), len(synth_pts) - 20)
         self.assertEqual(rv20_series[-1]["date"], synth_pts[-1][0])
         self.assertEqual(rv20_series[-1]["value"], cone_20d["current_rv"])
+
+
+class TestV43DataIntegrityAndUpgrades(unittest.TestCase):
+    def test_percentile_hard_sample_span_gates(self) -> None:
+        # 2.99-year daily sample (like FRED-capped BAMLH0A0HYM2) -> percentile_5y MUST be None, percentile_3y valid
+        start_3y = datetime.date(2023, 12, 22)
+        hist_3y = []
+        d = start_3y
+        i = 0
+        while d <= datetime.date(2026, 12, 18):
+            if d.weekday() < 5:
+                hist_3y.append({"date": d.isoformat(), "value": 3.0 + (i % 20) * 0.05})
+                i += 1
+            d += datetime.timedelta(days=1)
+        self.assertIsNone(fm.compute_percentile(hist_3y, 5))
+        self.assertIsNotNone(fm.compute_percentile(hist_3y, 3))
+
+        # 4.50-year quarterly sample (like GDP_REAL_QOQ_SAAR) -> passes >= 4.4y gate cleanly!
+        hist_q = [
+            {"date": f"{2022 + (k // 4):04d}-{((k % 4) * 3) + 1:02d}-01", "value": 1.5 + (k % 5) * 0.4}
+            for k in range(19)
+        ]
+        self.assertIsNotNone(fm.compute_percentile(hist_q, 5))
+        self.assertIsNotNone(fm.compute_percentile(hist_q, 3))
+
+        # Short 1.5-year sample (< 2.4y) -> BOTH percentile_3y and percentile_5y MUST be None
+        hist_short = [
+            {"date": (datetime.date(2025, 6, 1) + datetime.timedelta(days=15 * k)).isoformat(), "value": 2.0 + k * 0.1}
+            for k in range(36)
+        ]
+        self.assertIsNone(fm.compute_percentile(hist_short, 3))
+        self.assertIsNone(fm.compute_percentile(hist_short, 5))
+
+    def test_vol_cone_and_us10y_jp10y_same_date_alignment(self) -> None:
+        # SPY has data through 2026-12-21, VIXCLS lags to 2026-12-18 -> vol_cone MUST align on 2026-12-18!
+        spy_pts = []
+        px = 500.0
+        d = datetime.date(2025, 11, 1)
+        while d <= datetime.date(2026, 12, 21):
+            if d.weekday() < 5:
+                px *= math.exp(0.006 if len(spy_pts) % 2 == 0 else -0.005)
+                spy_pts.append((d.isoformat(), round(px, 2)))
+            d += datetime.timedelta(days=1)
+        vix9d_pts = [(dt, 14.5) for dt, _ in spy_pts]
+        vix_pts = [(dt, 17.0) for dt, _ in spy_pts if dt <= "2026-12-18"]
+        vix3m_pts = [(dt, 19.5) for dt, _ in spy_pts]
+        cone = fm.compute_spy_vol_cone(
+            spy_pts, vix9d_pts=vix9d_pts, vix_pts=vix_pts, vix3m_pts=vix3m_pts, ref_date=datetime.date(2026, 12, 22)
+        )
+        self.assertEqual(cone["aligned_date"], "2026-12-18")
+        self.assertEqual(cone["as_of_date"], "2026-12-18")
+        for w in cone["windows"]:
+            self.assertEqual(w["aligned_date"], "2026-12-18")
+
+        # Japan MOF JGB CSV parser + US10Y - JP10Y exact same-date intersection
+        mof_csv = "\n".join(
+            [
+                "Interest Rate (December 2026),,,,,,,,,,,,,,,(Unit : %)",
+                "Date,1Y,2Y,3Y,4Y,5Y,6Y,7Y,8Y,9Y,10Y,15Y,20Y,25Y,30Y,40Y",
+                "2026/12/17,1.60,1.80,1.90,2.00,2.10,2.20,2.30,2.40,2.55,2.710,3.30,3.60,3.90,3.95,4.05",
+                "2026/12/18,1.61,1.81,1.91,2.01,2.11,2.21,2.31,2.41,2.56,2.730,3.31,3.61,3.91,3.96,4.06",
+                "2026/12/21,1.62,1.82,1.92,2.02,2.12,2.22,2.32,2.42,2.57,2.744,3.32,3.62,3.92,3.97,4.07",
+            ]
+        )
+        jp_pts = fm.parse_japan_mof_jgb_csv(mof_csv, start_date="2026-01-01")
+        self.assertEqual(jp_pts, [("2026-12-17", 2.71), ("2026-12-18", 2.73), ("2026-12-21", 2.744)])
+        us_pts = [("2026-12-17", 4.95), ("2026-12-18", 4.98)]  # 2026-12-21 missing in US -> MUST stop at 2026-12-18!
+        spread = fm.compute_spread(us_pts, jp_pts, min_date="2026-01-01")
+        self.assertEqual([p["date"] for p in spread], ["2026-12-17", "2026-12-18"])
+        self.assertAlmostEqual(spread[-1]["value"], 2.25, places=2)
+
+    def test_dotplot_2028_sofr_futures_honesty_and_multi_horizon_divergence(self) -> None:
+        yr1 = fm.TODAY_UTC.year + 1
+        yr2 = fm.TODAY_UTC.year + 2
+        zq_raw = [
+            {
+                "symbol": f"ZQ{fm.ZQ_MONTH_CODES[mo]}{yr1 % 100:02d}.CBT",
+                "ym": f"{yr1:04d}-{mo:02d}",
+                "year": yr1,
+                "month": mo,
+                "date": fm.TODAY_UTC.isoformat(),
+                "price": 95.30,
+                "implied_rate": 4.70,
+                "recent_implied": [(f"2026-12-{10 + i:02d}", 4.70) for i in range(6)],
+            }
+            for mo in range(1, 13)
+        ]
+        sr3_raw = [
+            {
+                "symbol": f"SR3Z{yr2 % 100:02d}.CME",
+                "ym": f"{yr2:04d}-12",
+                "year": yr2,
+                "month": 12,
+                "date": fm.TODAY_UTC.isoformat(),
+                "price": 95.505,  # implied = 4.495% vs SEP 4.125% -> +37.0bp!
+                "implied_rate": 4.495,
+                "recent_implied": [(f"2026-12-{10 + i:02d}", 4.495) for i in range(6)],
+            }
+        ]
+        fomc_s = {
+            "range_text": "4.00%–4.25%",
+            "sep_median": [
+                {"year": str(yr1), "precise": 4.625},
+                {"year": str(yr2), "precise": 4.125},
+            ],
+        }
+        tr_fwds = {"date": fm.TODAY_UTC.isoformat(), "fwd_3m3m": 4.8, "fwd_6m6m": 4.85, "fwd_1y1y": 4.88}
+        doc, _ = fm.build_market_implied_path(zq_raw, tr_fwds, [], fomc_s, [], 4.14, sr3_raw=sr3_raw)
+        ov_2028 = next(o for o in doc["dotplot_overlay"] if o["horizon"] == str(yr2))
+        self.assertEqual(ov_2028["instrument_type"], "CME_SOFR_Futures")
+        self.assertEqual(ov_2028["contract"], f"SR3Z{yr2 % 100:02d}.CME")
+        self.assertFalse(ov_2028["fallback"])
+        self.assertAlmostEqual(doc["gap_2027_bps"], 7.5, places=1)
+        self.assertAlmostEqual(doc["gap_2028_bps"], 37.0, places=1)
+        self.assertAlmostEqual(doc["max_abs_gap_bps"], 37.0, places=1)
+        self.assertEqual(doc["dominant_gap_year"], str(yr2))
+
+        # Fallback case (sr3_raw=[]): MUST tag fallback=True and NEVER mislabel as CME ZQ/SOFR
+        doc_fb, _ = fm.build_market_implied_path(zq_raw, tr_fwds, [], fomc_s, [], 4.14, sr3_raw=[])
+        ov_fb = next(o for o in doc_fb["dotplot_overlay"] if o["horizon"] == str(yr2))
+        self.assertEqual(ov_fb["instrument_type"], "Treasury_Forward_Fallback")
+        self.assertTrue(ov_fb["fallback"])
+        self.assertNotIn("CME ZQ", ov_fb["label"])
+
+        # Divergence radar Pair 1 MUST catch the +37bp 2028 split as mild_split (never aligned!) AND ignore speaker scores
+        divs, _ = fm.compute_divergence_radar(
+            markets_series={},
+            desk_series={},
+            inflation_series={},
+            growth_series={},
+            market_implied_path=doc,
+            mkt_sep_gap_streak=0,
+            fed_speakers_doc={"summary": {"weighted_stance_score": 1.99}},
+            gr_score=None,
+            fomc_structured=fomc_s,
+        )
+        p1 = divs[0]
+        self.assertEqual(p1["id"], "policy_vs_market")
+        self.assertEqual(p1["status"], "mild_split")
+        self.assertNotIn("加权表态", p1["left_leg"]["value"])
+        self.assertIn("4.00%–4.25%", p1["left_leg"]["value"])
+
+    def test_speakers_active_only_barr_classifier_and_deprecated_stance(self) -> None:
+        # 1) Barr's 'Economic Conditions and Monetary Policy' MUST be classified policy-relevant
+        barr_cls = fm.classify_speech_factual(
+            "Economic Conditions and Monetary Policy",
+            ["The Federal Open Market Committee remains committed to achieving maximum employment and price stability."],
+        )
+        self.assertTrue(barr_cls["is_policy_relevant"])
+        self.assertIn("货币政策", barr_cls["topic_tags"])
+
+        # Non-policy community speech MUST NOT be misclassified as policy-relevant
+        comm_cls = fm.classify_speech_factual(
+            "Investing in America's Underserved Communities",
+            ["Community development supports employment, inflation resilience, labor market access, and economic outlook."],
+        )
+        self.assertFalse(comm_cls["is_policy_relevant"])
+
+        # 2) Active-only aggregation MUST exclude former officials Powell & Kugler from active counts
+        fake_speeches = [
+            {
+                "id": "williams-20261215-0001",
+                "date": "2026-12-15",
+                "official_id": "williams",
+                "is_active_member": True,
+                "speaker_zh": "约翰·威廉姆斯",
+                "speaker_en": "John C. Williams",
+                "role_zh": "纽约联储主席",
+                "role_en": "President, NY Fed",
+                "title": "Economic Outlook and Monetary Policy",
+                "location": "NY",
+                "source": "NYFed",
+                "url": "https://www.newyorkfed.org/newsevents/speeches/2026/wil261215",
+                "is_policy_relevant": True,
+                "policy_relevant": True,
+                "topic_tags": ["货币政策", "通胀"],
+                "digest_zh": "货币政策主题讲话",
+                "quotes": ["Inflation has moderated."],
+                "stance_score": None,
+                "stance_code": None,
+                "stance_label": None,
+                "stance_shift": None,
+                "stance_shift_label": None,
+                "score_delta": None,
+                "hawkish_hits": [],
+                "dovish_hits": [],
+            },
+            {
+                "id": "powell-20251014-0002",
+                "date": "2025-10-14",
+                "official_id": "powell",
+                "is_active_member": False,
+                "speaker_zh": "杰罗姆·鲍威尔",
+                "speaker_en": "Jerome H. Powell",
+                "role_zh": "前主席",
+                "role_en": "Former Chair",
+                "title": "Balance Sheet Remarks",
+                "location": "DC",
+                "source": "Fed",
+                "url": "https://www.federalreserve.gov/newsevents/speech/powell20251014a.htm",
+                "is_policy_relevant": True,
+                "policy_relevant": True,
+                "topic_tags": ["流动性"],
+                "digest_zh": "流动性主题讲话",
+                "quotes": ["Reserves remain ample."],
+                "stance_score": None,
+                "stance_code": None,
+                "stance_label": None,
+                "stance_shift": None,
+                "stance_shift_label": None,
+                "score_delta": None,
+                "hawkish_hits": [],
+                "dovish_hits": [],
+            },
+        ]
+        arch = fm.build_fed_speakers_archive(fake_speeches, ref_date=datetime.date(2026, 12, 22))
+        self.assertEqual(arch["stance_scoring_status"], "deprecated_factual_only")
+        self.assertEqual(arch["summary"]["active_officials_count"], 1)
+        self.assertEqual(arch["summary"]["officials_count"], 1)
+        self.assertEqual(arch["summary"]["former_officials_count"], 1)
+        self.assertIsNone(arch["summary"]["weighted_stance_score"])
+        self.assertIsNone(arch["summary"]["avg_stance_score"])
+        self.assertIsNone(arch["summary"]["core_trio_score"])
+        for off in arch["officials"]:
+            self.assertIsNone(off["latest_score"])
+            self.assertIsNone(off["stance_score"])
+
+    def test_quarter_formatter_and_signed_zero_helper(self) -> None:
+        self.assertEqual(fm.format_quarter_label("2026-01-01"), "2026 Q1")
+        self.assertEqual(fm.format_quarter_label("2026-04-01"), "2026 Q2")
+        self.assertEqual(fm.format_quarter_label("2026-07-01"), "2026 Q3")
+        self.assertEqual(fm.format_quarter_label("2026-10-01"), "2026 Q4")
+        # Signed zero normalization never emits -0.00
+        z = fm.clean_zero(-0.0002, 2)
+        self.assertEqual(f"{z:+.2f}", "+0.00")
 
 
 if __name__ == "__main__":

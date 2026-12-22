@@ -14,72 +14,80 @@
   <div class="page-shell">
     <!-- Broadsheet Masthead -->
     <header class="masthead" role="banner">
-      <div class="container">
-        <div class="masthead-top">
-          <div class="masthead-brand">
-            <h1 class="masthead-title">
-              <a href="#pulse" class="masthead-link">US Macro Desk</a>
-            </h1>
-            <span class="masthead-subtitle">美国核心宏观与流动性监测终端</span>
+      <div class="masthead-upper">
+        <div class="container">
+          <div class="masthead-top">
+            <div class="masthead-brand">
+              <h1 class="masthead-title">
+                <a href="#pulse" class="masthead-link">US Macro Desk</a>
+              </h1>
+              <span class="masthead-subtitle">美国核心宏观与流动性监测终端</span>
+            </div>
+
+            <div class="masthead-meta">
+              <div class="meta-item" id="meta-asof">
+                <span class="meta-label">数据截至</span>
+                <span class="meta-value tabular" id="as-of-date">—</span>
+              </div>
+              <div class="meta-sep" aria-hidden="true"></div>
+              <button
+                type="button"
+                class="meta-coverage-btn"
+                id="btn-toggle-coverage"
+                aria-expanded="false"
+                aria-controls="coverage-drawer"
+                title="查看数据源健康状态与覆盖统计"
+              >
+                <span class="status-dot" id="coverage-dot"></span>
+                <span id="coverage-summary-text">数据源加载中</span>
+                <svg class="icon-chevron" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
+                  <path d="M2.5 4.5L6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </button>
+              <div class="meta-sep" aria-hidden="true"></div>
+              <div class="tz-switch" role="group" aria-label="主显时区">
+                <button type="button" class="tz-btn is-active" data-tz="BJT" aria-pressed="true">BJT 北京</button>
+                <button type="button" class="tz-btn" data-tz="ET" aria-pressed="false">ET 美东</button>
+              </div>
+            </div>
           </div>
 
-          <div class="masthead-meta">
-            <div class="meta-item" id="meta-asof">
-              <span class="meta-label">数据截至</span>
-              <span class="meta-value tabular" id="as-of-date">—</span>
-            </div>
-            <div class="meta-sep" aria-hidden="true"></div>
-            <button
-              type="button"
-              class="meta-coverage-btn"
-              id="btn-toggle-coverage"
-              aria-expanded="false"
-              aria-controls="coverage-drawer"
-              title="查看数据源健康状态与覆盖统计"
-            >
-              <span class="status-dot" id="coverage-dot"></span>
-              <span id="coverage-summary-text">数据源加载中</span>
-              <svg class="icon-chevron" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
-                <path d="M2.5 4.5L6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-              </svg>
-            </button>
-            <div class="meta-sep" aria-hidden="true"></div>
-            <div class="tz-switch" role="group" aria-label="主显时区">
-              <button type="button" class="tz-btn is-active" data-tz="BJT" aria-pressed="true">BJT 北京</button>
-              <button type="button" class="tz-btn" data-tz="ET" aria-pressed="false">ET 美东</button>
-            </div>
-          </div>
+          <!-- Inline Expandable Data Source & Coverage Panel (Non-modal) -->
+          <section class="coverage-drawer" id="coverage-drawer" hidden aria-label="数据源状态详情">
+            <div class="coverage-drawer-inner" id="coverage-drawer-content"></div>
+          </section>
         </div>
+      </div>
 
-        <!-- Inline Expandable Data Source & Coverage Panel (Non-modal) -->
-        <section class="coverage-drawer" id="coverage-drawer" hidden aria-label="数据源状态详情">
-          <div class="coverage-drawer-inner" id="coverage-drawer-content"></div>
-        </section>
-
-        <!-- Primary Navigation -->
-        <nav class="primary-nav" aria-label="主视图导航">
-          <div class="nav-tabs" role="tablist">
-            <a href="#pulse" class="nav-tab" role="tab" data-route="pulse" aria-selected="false">宏观主线</a>
-            <a href="#markets" class="nav-tab" role="tab" data-route="markets" aria-selected="false">联储·财政与流动性</a>
-            <a href="#desk" class="nav-tab" role="tab" data-route="desk" aria-selected="false">波动与筹码</a>
-            <a href="#inflation" class="nav-tab" role="tab" data-route="inflation" aria-selected="false">通胀传导</a>
-            <a href="#labor" class="nav-tab" role="tab" data-route="labor" aria-selected="false">就业与工资</a>
-            <a href="#growth" class="nav-tab" role="tab" data-route="growth" aria-selected="false">经济增长</a>
-            <a href="#calendar" class="nav-tab" role="tab" data-route="calendar" aria-selected="false">事件日历</a>
-            <a href="#speakers" class="nav-tab" role="tab" data-route="speakers" aria-selected="false">联储表态与法案</a>
-          </div>
-
-          <div class="nav-controls" aria-label="全局时间窗">
-            <span class="nav-controls-label">时间窗</span>
-            <div class="segmented-control" id="global-window-control" role="group" aria-label="图表时间窗切换">
-              <button type="button" class="seg-btn" data-window="3M" aria-pressed="false">3M</button>
-              <button type="button" class="seg-btn" data-window="1Y" aria-pressed="false">1Y</button>
-              <button type="button" class="seg-btn is-active" data-window="3Y" aria-pressed="true">3Y</button>
-              <button type="button" class="seg-btn" data-window="5Y" aria-pressed="false">5Y</button>
-              <button type="button" class="seg-btn" data-window="MAX" aria-pressed="false">MAX</button>
+      <!-- Primary Navigation (sticks cleanly on mobile while masthead-upper scrolls away) -->
+      <div class="masthead-nav-bar">
+        <div class="container">
+          <nav class="primary-nav" aria-label="主视图导航">
+            <div class="nav-tabs-wrap" id="nav-tabs-wrap">
+              <div class="nav-tabs" id="nav-tabs" role="tablist">
+                <a href="#pulse" class="nav-tab" role="tab" data-route="pulse" aria-selected="false">宏观主线</a>
+                <a href="#markets" class="nav-tab" role="tab" data-route="markets" aria-selected="false">联储·财政与流动性</a>
+                <a href="#desk" class="nav-tab" role="tab" data-route="desk" aria-selected="false">波动与筹码</a>
+                <a href="#inflation" class="nav-tab" role="tab" data-route="inflation" aria-selected="false">通胀传导</a>
+                <a href="#labor" class="nav-tab" role="tab" data-route="labor" aria-selected="false">就业与工资</a>
+                <a href="#growth" class="nav-tab" role="tab" data-route="growth" aria-selected="false">经济增长</a>
+                <a href="#calendar" class="nav-tab" role="tab" data-route="calendar" aria-selected="false">事件日历</a>
+                <a href="#speakers" class="nav-tab" role="tab" data-route="speakers" aria-selected="false">联储表态与法案</a>
+              </div>
             </div>
-          </div>
-        </nav>
+
+            <div class="nav-controls" id="nav-window-controls" aria-label="全局时间窗">
+              <span class="nav-controls-label">时间窗</span>
+              <div class="segmented-control" id="global-window-control" role="group" aria-label="图表时间窗切换">
+                <button type="button" class="seg-btn" data-window="3M" aria-pressed="false">3M</button>
+                <button type="button" class="seg-btn" data-window="1Y" aria-pressed="false">1Y</button>
+                <button type="button" class="seg-btn is-active" data-window="3Y" aria-pressed="true">3Y</button>
+                <button type="button" class="seg-btn" data-window="5Y" aria-pressed="false">5Y</button>
+                <button type="button" class="seg-btn" data-window="MAX" aria-pressed="false">MAX</button>
+              </div>
+            </div>
+          </nav>
+        </div>
       </div>
     </header>
 
@@ -118,7 +126,7 @@
         <div class="footer-grid">
           <div class="footer-col">
             <p class="footer-statement">
-              <strong>纯客观数据监测边界：</strong>本终端所有指标、分位、阈值对照、象限归类、期权波动率曲面、期货持仓与官员讲话文本统计均严格基于官方公开源（FRED / BLS / BEA / U.S. Treasury / Federal Reserve / NY Fed / EIA / CBOE / CFTC / Yahoo Finance）与透明规则计算，不含任何方向性交易建议、标的推荐或主观投资预测。
+              <strong>纯客观数据监测边界：</strong>本终端所有指标、分位、阈值对照、象限归类、期权波动率曲面、期货持仓与官员讲话档案均严格基于官方公开源（FRED / BLS / BEA / U.S. Treasury / Federal Reserve / NY Fed / Japan MOF / EIA / CBOE / CFTC / DTCC SDR / Yahoo Finance）与透明规则计算，不含任何方向性交易建议、标的推荐或主观投资预测。
             </p>
           </div>
           <div class="footer-col footer-col-right">

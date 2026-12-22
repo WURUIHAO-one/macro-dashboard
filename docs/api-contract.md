@@ -5,7 +5,7 @@ US Macro Desk 发布一组**纯静态、零鉴权、只读、单行紧凑（UTF-
 - **主站访问地址**：`https://macro.willer.top/`（原 `https://wuruihao-one.github.io/macro-dashboard/` 由 GitHub Pages 自动 301 重定向）
 - **AI 一键发现入口（llms.txt）**：`https://macro.willer.top/llms.txt`（面向外部 LLM / AI Agent 的精简只读接入说明）
 - **Base URL**：`https://macro.willer.top/data/`（入口清单：`https://macro.willer.top/data/manifest.json`）
-- **Schema Version**：`2.0`（v4.2 水下流动性与 SMH 透镜增强版）
+- **Schema Version**：`2.0`（v4.3 数据严谨性、高频拐点脉冲与 DXY / 美日利差升级版；共 77 条唯一序列）
 - **纯事实红线**：所有字段均为官方公开源客观读数与确定性派生指标；不含主观预测或投资建议。官方源缺失、未公布或暂不可达时一律输出 `null` 并标示 `"status": "unavailable"`，绝不插值或伪造。
 
 ---
@@ -42,7 +42,7 @@ US Macro Desk 发布一组**纯静态、零鉴权、只读、单行紧凑（UTF-
 
 ### 3.1 `SeriesV2` 通用字段与体积纪律
 - 每条序列包含 `id`, `name`, `en_name`, `pillar`, `unit`, `frequency`, `source`, `source_series`, `status`, `freshness`, `freshness_note`, `latest`, `thresholds`, `direction_semantics`, `history`（以及通胀/消费类的 `history_mom`、`history_3m_ann`）。
-- **5Y 序列化截断 + 20Y 标量分位**：为控制静态体积（全库 16 个 JSON 严格 `< 3.0 MiB`），`history` 数组仅保留近 5 年升序点位；长周期结构指标（`BAMLH0A0HYM2`, `BAMLC0A0CM`, `NFCI`, `DFII10`, `ACM_TP10`, `T10Y2Y`, `UNRATE`）的 20 年分位与 Z-score 以标量形式写入 `latest.percentile_20y` / `latest.zscore_20y`（样本 `<10` 年返回 `null`）。
+- **5Y 序列化截断 + 硬跨度门控分位**：为控制静态体积（全库 16 个 JSON 严格 `< 3.2 MiB`），`history` 数组仅保留近 5 年升序点位；`percentile_5y` 强制要求样本自然年跨度 `>= 4.4` 年（FRED 3Y 截断的 `BAMLH0A0HYM2` / `BAMLC0A0CM` 严格置 `null`），`percentile_3y` 要求 `>= 2.4` 年；长周期结构指标的 20 年分位与 Z-score 仅在样本 `>= 10` 年时写入 `latest.percentile_20y` / `latest.zscore_20y`。
 - **零负零与有限数**：全库严禁 `NaN`、`Infinity` 或 `-0.0`。
 
 ### 3.2 关键单位约定
@@ -54,6 +54,8 @@ US Macro Desk 发布一组**纯静态、零鉴权、只读、单行紧凑（UTF-
 - DTCC CFTC 5Y CDX `cdx_credit`：`CDX_IG_5Y` 为利差 `bp`，`CDX_HY_5Y` 为价格 `pts`（严禁混用单位）。
 - 水下资金与紧急流动性（v4.2）：`SOFR_P75` / `SOFR_P99` 为 `%`，`SOFR_99_MEDIAN_SPREAD` 为 `bps`；`SRF_USAGE` 与 `WLCFLPCL` 统一为 `B USD`（十亿美元，保留 3 位小数）。
 - SMH 半导体现货透镜（v4.2）：`SMH` 为 `USD`，`SMH_SPY_RATIO` 为 `ratio`，`SMH_RV_20D` 为 `%`（年化实现波动率）。
+- DXY 与美日 10Y 利差（v4.3）：`DXY`（ICE 美元指数，`DX-Y.NYB`）为 `pts`；`JP10Y`（日本财务省 MOF 官方 10Y JGB CSV）为 `%`；`US10Y_JP10Y_SPREAD`（同日严格对齐 `DGS10 - JP10Y`）为 `%`（`delta_unit: "bps"`）。
+- `fed-speakers.json`（v4.3）：已彻底废止词袋伪量化打分（`stance_scoring_status: "deprecated_factual_only"`，`weighted_stance_score`/`avg_stance_score`/`core_trio_score`/`stance_score` 均为 `null`），改为纯事实官方讲话档案与在任严格统计。
 
 ### 3.3 v4.2 新增字段精确路径与消费语义（宏观读数分析师对接规范）
 
@@ -89,7 +91,7 @@ US Macro Desk 发布一组**纯静态、零鉴权、只读、单行紧凑（UTF-
 | `live` | 正常新鲜 | 官方实时源直连，且最新日期处于对应频率 SLA 窗口内 |
 | `cached` | 缓存保护 | 触发 No-Downgrade 本地缓存保护（保留最近一次官方健康读数） |
 | `fallback` | 官方备用源降级 | 主源暂缺时切换至官方备用计算/序列（如 ZQ 期货不足 6 个月切美债远期，或 `DCPF3M` 切 `DCPN3M`） |
-| `stale` | 滞后/不可用 | 数据不可用，或最新观测日期超出频率 SLA 阈值：`daily > 7d`、`weekly > 18d`、`monthly > 65d`、`quarterly > 140d` |
+| `stale` | 滞后/不可用 | 数据不可用，或最新观测日期超出期末频率 SLA 阈值：`daily > 7d`（`ACM_TP10 > 35d`）、`weekly > 18d`、`monthly` 期末后 `> 62d`、`quarterly` 季末后 `> 130d`、`quarterly_nowcast` 季末后 `> 35d` |
 
 ---
 

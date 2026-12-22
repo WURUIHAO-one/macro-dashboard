@@ -34,7 +34,9 @@ const VIEW_LOADERS = {
 };
 
 const viewCache = new Map();
+const WINDOWED_ROUTES = new Set(['markets', 'desk', 'inflation', 'labor', 'growth']);
 let renderSeq = 0;
+let idlePrefetchScheduled = false;
 
 async function loadViewRenderer(route) {
   const key = VIEW_LOADERS[route] ? route : DEFAULT_ROUTE;
@@ -42,6 +44,29 @@ async function loadViewRenderer(route) {
   const fn = await VIEW_LOADERS[key]();
   viewCache.set(key, fn);
   return fn;
+}
+
+function prefetchRouteAssets(route) {
+  const key = VIEW_LOADERS[route] ? route : DEFAULT_ROUTE;
+  dataLoader.prefetchRoute(key);
+  if (!viewCache.has(key)) {
+    loadViewRenderer(key).catch(() => null);
+  }
+}
+
+function scheduleIdlePrefetch() {
+  if (idlePrefetchScheduled) return;
+  idlePrefetchScheduled = true;
+  const run = () => {
+    // Silently warm core trader views after initial #pulse render without changing JSON schema
+    prefetchRouteAssets('markets');
+    prefetchRouteAssets('desk');
+  };
+  if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(run, { timeout: 1200 });
+  } else {
+    setTimeout(run, 400);
+  }
 }
 
 // =========================================================================
@@ -201,6 +226,28 @@ function syncNavTabs() {
     el.classList.toggle('is-active', active);
     el.setAttribute('aria-selected', active ? 'true' : 'false');
   });
+  const showWindow = WINDOWED_ROUTES.has(state.route);
+  const navControls = document.getElementById('nav-window-controls');
+  if (navControls) {
+    navControls.hidden = !showWindow;
+  }
+  const winCtrl = document.getElementById('global-window-control');
+  if (winCtrl) {
+    winCtrl.hidden = !showWindow;
+  }
+  if (document.body) {
+    document.body.dataset.windowedRoute = showWindow ? '1' : '0';
+  }
+}
+
+function syncNavTabsScrollFade() {
+  const wrap = document.getElementById('nav-tabs-wrap');
+  const scroller = document.getElementById('nav-tabs');
+  if (!wrap || !scroller) return;
+  const hasOverflow = scroller.scrollWidth - scroller.clientWidth > 6;
+  const atEnd = !hasOverflow || (scroller.scrollLeft + scroller.clientWidth >= scroller.scrollWidth - 4);
+  wrap.classList.toggle('has-overflow', hasOverflow);
+  wrap.classList.toggle('is-scrolled-end', atEnd);
 }
 
 function syncGlobalControlsUI() {
@@ -255,6 +302,10 @@ async function renderCurrentRoute() {
     renderShellMeta();
     renderEventRiskStrip();
     renderFn(root);
+    syncNavTabsScrollFade();
+    if (route === 'pulse') {
+      scheduleIdlePrefetch();
+    }
 
     if (state.pendingAnchor) {
       const anchorId = state.pendingAnchor;
@@ -320,6 +371,21 @@ function bindGlobalControls() {
       covBtn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
     });
   }
+
+  // Hover & keyboard focus prefetch for instant route switching
+  document.querySelectorAll('.nav-tab[data-route]').forEach((tab) => {
+    const r = tab.dataset.route;
+    if (!r) return;
+    tab.addEventListener('pointerenter', () => prefetchRouteAssets(r), { passive: true });
+    tab.addEventListener('focus', () => prefetchRouteAssets(r), { passive: true });
+  });
+
+  // Mobile nav-tabs right-edge fade mask sync
+  const navTabs = document.getElementById('nav-tabs');
+  if (navTabs) {
+    navTabs.addEventListener('scroll', syncNavTabsScrollFade, { passive: true });
+  }
+  window.addEventListener('resize', syncNavTabsScrollFade, { passive: true });
 }
 
 async function init() {
