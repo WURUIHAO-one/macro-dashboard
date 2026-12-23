@@ -33,6 +33,20 @@ export function renderGrowthView(root) {
   const rrsfsMomStr = (isSeriesAvailable(rrsfs) && isNum(rrsfs.latest.mom))
     ? '环比 MoM ' + formatSignedDelta(rrsfs.latest.mom, '%', 2)
     : '';
+  const indproExtraParts = [];
+  if (isSeriesAvailable(indpro) && isNum(indpro.latest.yoy)) {
+    indproExtraParts.push('YoY ' + formatSignedDelta(indpro.latest.yoy, '%', 2));
+  }
+  if (isSeriesAvailable(indpro) && isNum(indpro.latest.ann_3m)) {
+    indproExtraParts.push('3M折年 ' + formatSignedDelta(indpro.latest.ann_3m, '%', 2));
+  }
+  const indproSubStr = indproExtraParts.join(' · ');
+  const indproTagOverride = isSeriesAvailable(indpro) && isNum(indpro.latest.percentile_5y)
+    ? {
+        text: `绝对产出水位分位 · 近 5 年 ${Math.round(toNum(indpro.latest.percentile_5y))}%`,
+        tone: toNum(indpro.latest.percentile_5y) >= 80 ? 'hot' : toNum(indpro.latest.percentile_5y) <= 20 ? 'cool' : 'anchor'
+      }
+    : null;
 
   const gdpNowSub = (gdpNow && gdpNow.latest && gdpNow.latest.period_label)
     ? gdpNow.latest.period_label
@@ -73,7 +87,7 @@ export function renderGrowthView(root) {
     '<span class="section-meta">工业产出 + 新屋营建许可 + 实际零售销售 · Federal Reserve / Census Bureau</span>' +
     '</div>' +
     '<div class="split-3col">' +
-    renderGrowthSignalSheet('工业产出指数（INDPRO）', 'chart-growth-indpro', indpro, '衡量美国制造业、采矿与公用事业实际产出，客观替代商业版权受限的 ISM 制造业调查指数。') +
+    renderGrowthSignalSheet('工业产出指数（INDPRO）', 'chart-growth-indpro', indpro, '衡量美国制造业、采矿与公用事业实际产出，客观替代商业版权受限的 ISM 制造业调查指数。', indproSubStr, indproTagOverride) +
     renderGrowthSignalSheet('新屋营建许可（PERMIT）', 'chart-growth-permit', permit, '地产是对利率最敏感的周期先行部门，营建许可领先新屋开工与居民耐用品消费。') +
     renderGrowthSignalSheet('实际零售销售同比（RRSFS）', 'chart-growth-rrsfs', rrsfs, '剔除通胀后的真实零售与餐饮消费同比/环比增速，真金白银检验占美国 GDP 近七成的居民消费韧性。', rrsfsMomStr) +
     '</div>' +
@@ -106,6 +120,8 @@ export function renderGrowthView(root) {
     height: 260,
     seriesName: '实际 GDP 季调折年率',
     unit: '%',
+    deltaUnit: 'pp',
+    xFormat: 'quarter',
     decimals: 1,
     thresholds: [{ value: 0, label: '0.0% 荣枯线', tone: 'hot' }]
   });
@@ -138,8 +154,8 @@ export function renderGrowthView(root) {
   });
 }
 
-function renderGrowthSignalSheet(title, chartId, s, guide, extraSub) {
-  const tag = buildObjectiveTag(s);
+function renderGrowthSignalSheet(title, chartId, s, guide, extraSub, tagOverride) {
+  const tag = tagOverride || buildObjectiveTag(s);
   const deltaStr = formatSeriesDelta(s);
   const subNote = [deltaStr, extraSub].filter(Boolean).join(' · ');
   return (

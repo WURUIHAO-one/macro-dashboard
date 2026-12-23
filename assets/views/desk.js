@@ -454,7 +454,13 @@ function getDeskVolRightTitle() {
 
 function renderDeskCotCardHTML(cot) {
   const isPct = state.deskCotUnit === 'pct_oi';
-  const crowd = cotCrowdingBadge(cot.lev_percentile_3y, cot.lev_net);
+  const levPct3y = (isPct && isNum(cot.lev_pct_oi_percentile_3y))
+    ? cot.lev_pct_oi_percentile_3y
+    : cot.lev_percentile_3y;
+  const amPct3y = (isPct && isNum(cot.asset_mgr_pct_oi_percentile_3y))
+    ? cot.asset_mgr_pct_oi_percentile_3y
+    : cot.asset_mgr_percentile_3y;
+  const crowd = cotCrowdingBadge(levPct3y, isPct ? cot.lev_net_pct_oi : cot.lev_net);
   const levMain = isPct
     ? (isNum(cot.lev_net_pct_oi) ? formatSignedDelta(cot.lev_net_pct_oi, '%', 2) : 'N/A')
     : formatCompactContracts(cot.lev_net, true);
@@ -486,7 +492,7 @@ function renderDeskCotCardHTML(cot) {
     (lev1w ? '<span class="cot-metric-delta tabular">' + escapeHtml(lev1w) + '</span>' : '') +
     '</div>' +
     '<div class="cot-metric-val tabular tone-' + levTone + '">' + escapeHtml(levMain) + (isPct ? ' <small>OI</small>' : ' <small>手</small>') + '</div>' +
-    C.renderPercentileBarHTML(null, cot.lev_percentile_3y, crowd.tone) +
+    C.renderPercentileBarHTML(null, levPct3y, crowd.tone) +
     '</div>' +
     '<div class="cot-metric-box">' +
     '<div class="cot-metric-head">' +
@@ -494,7 +500,7 @@ function renderDeskCotCardHTML(cot) {
     (am1w ? '<span class="cot-metric-delta tabular">' + escapeHtml(am1w) + '</span>' : '') +
     '</div>' +
     '<div class="cot-metric-val tabular tone-' + amTone + '">' + escapeHtml(amMain) + (isPct ? ' <small>OI</small>' : ' <small>手</small>') + '</div>' +
-    C.renderPercentileBarHTML(null, cot.asset_mgr_percentile_3y, 'anchor') +
+    C.renderPercentileBarHTML(null, amPct3y, 'anchor') +
     '</div>' +
     '</div>' +
     '<div class="chart-host" id="chart-cot-' + escapeHtml(cot.code) + '"></div>' +
@@ -510,7 +516,7 @@ function getDeskCreditTitle() {
 
 function getDeskCreditSub() {
   if (state.deskCreditTab === 'usdjpy') return 'USD/JPY 即期汇率叠加 US10Y − JP10Y 利差，联动 6J 日元期货监测套息平仓';
-  if (state.deskCreditTab === 'cdx') return 'DTCC 互换数据仓库（SDR）5Y 主力合约新成交加权均价';
+  if (state.deskCreditTab === 'cdx') return 'DTCC 互换数据仓库（SDR）5Y 主力合约新成交加权均价 · 右轴价格倒置：向上=信用恶化';
   return '投资级 vs 高收益级风险定价分层';
 }
 
@@ -883,7 +889,7 @@ function drawDeskCreditFxChart(desk) {
     if (hy && Array.isArray(hy.history) && hy.history.length >= 2) {
       series.push({
         key: 'CDX_HY_5Y',
-        name: 'CDX.NA.HY 5Y 价格 (右轴 pts)',
+        name: 'CDX.NA.HY 5Y 价格 (右轴倒置 pts)',
         data: hy.history,
         color: C.COLORS.vermilion,
         dash: '4 3',
@@ -899,6 +905,7 @@ function drawDeskCreditFxChart(desk) {
       leftDecimals: 1,
       rightUnit: 'pts',
       rightDecimals: 1,
+      invertRightAxis: true,
       series,
       emptyTitle: 'CFTC 5Y CDX 掉期数据暂不可用',
       emptySub: '待 DTCC CFTC SDR 官方每日成交报告同步。'

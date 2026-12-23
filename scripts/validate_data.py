@@ -774,7 +774,7 @@ class Validator:
                     self.err(f"desk-vol-positioning.json.cot_positioning[{idx}]: missing keys {sorted(missing)}")
                 if c.get("status") not in ALLOWED_STATUS:
                     self.err(f"desk-vol-positioning.json.cot_positioning[{idx}]: invalid status {c.get('status')!r}")
-                for pk in ("lev_percentile_3y", "asset_mgr_percentile_3y"):
+                for pk in ("lev_percentile_3y", "asset_mgr_percentile_3y", "lev_pct_oi_percentile_3y", "asset_mgr_pct_oi_percentile_3y"):
                     pv = c.get(pk)
                     if pv is not None:
                         if not isinstance(pv, (int, float)) or isinstance(pv, bool) or not (0.0 <= pv <= 100.0):

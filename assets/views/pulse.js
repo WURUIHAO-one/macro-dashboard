@@ -371,7 +371,7 @@ function buildThermometers(ov, mkt, tgaDaily) {
       pct3y: corePce && corePce.latest ? corePce.latest.percentile_3y : null,
       subs: [
         { label: 'GDPNow 实时估算', value: isSeriesAvailable(gdpNow) ? formatValue(gdpNow.latest.value, '%', 1) : 'N/A' },
-        { label: '萨姆规则指标', value: isSeriesAvailable(sahm) ? formatValue(sahm.latest.value, '%', 2) : 'N/A' }
+        { label: '萨姆规则指标', value: isSeriesAvailable(sahm) ? formatValue(sahm.latest.value, 'pp', 2) : 'N/A' }
       ],
       targetRoute: 'inflation'
     }
@@ -419,9 +419,9 @@ function renderThermometerCol(t) {
 
 function inferQuadrantName(x, y) {
   if (!isNum(x) || !isNum(y)) return '—';
-  if (x >= 0 && y >= 0) return '再通胀 Reflation';
-  if (x < 0 && y >= 0) return '滞胀 Stagflation';
-  if (x >= 0 && y < 0) return '金发姑娘 Goldilocks';
+  if (x >= 0 && y >= 20) return '再通胀 Reflation';
+  if (x < 0 && y >= 20) return '滞胀 Stagflation';
+  if (x >= 0 && y < 20) return '金发姑娘 Goldilocks';
   return '收缩 Contraction';
 }
 

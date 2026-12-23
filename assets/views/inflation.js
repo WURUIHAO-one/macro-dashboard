@@ -102,23 +102,27 @@ export function renderInflationView(root) {
     '<div class="sheet-header">' +
     '<div class="sheet-title-group">' +
     '<h4 class="sheet-title">短端 / 中期 / 远期通胀预期曲线对比</h4>' +
-    '<p class="sheet-subtitle">区分「短期油价/关税冲击」与「长期通胀锚脱锚」</p>' +
+    '<p class="sheet-subtitle">分组对照：克利夫兰模型组 (1Y/2Y · 物理测度) vs TIPS Breakeven 组 (5Y/5Y5Y · 市场盈亏平衡)</p>' +
     '</div>' +
     '</div>' +
-    readingGuideHTML('当 1Y/2Y 预期或 5Y Breakeven 冲高而 5Y5Y 远期预期稳守 2.0%–2.3% 附近，代表市场仅定价一次性短期供给冲击；若 5Y5Y 同步抬升突破 2.5%，则意味着长期通胀预期脱锚。') +
+    readingGuideHTML('1Y/2Y 属克利夫兰联储物理测度模型（已剥离流动性折价），5Y BE / 5Y5Y 属含 TIPS 流动性折价的市场盈亏平衡率，两组不可直接跨组相减；若 5Y5Y 远期锚稳守 2.0%–2.3% 而短端走高，说明市场仅定价一次性供给冲击。') +
     '<div class="kpi-ribbon">' +
     kpiRibbonItem('1Y 预期 (EXPINF1YR)', renderSeriesValue(exp1y), isSeriesAvailable(exp1y) ? formatSeriesDelta(exp1y) : '待 FRED 同步', inferSeriesTone(exp1y)) +
     kpiRibbonItem('2Y 预期 (EXPINF2YR)', renderSeriesValue(exp2y), isSeriesAvailable(exp2y) ? formatSeriesDelta(exp2y) : '待 FRED 同步', inferSeriesTone(exp2y)) +
     kpiRibbonItem('5Y Breakeven', renderSeriesValue(t5yie), formatSeriesDelta(t5yie), inferSeriesTone(t5yie)) +
     kpiRibbonItem('5Y5Y 远期锚', renderSeriesValue(t5y), formatSeriesDelta(t5y), inferSeriesTone(t5y)) +
     '</div>' +
+    '<div class="chart-legend" style="margin-bottom:6px">' +
+    '<span class="legend-toggle" style="cursor:default"><span class="legend-swatch" style="background:#B83B28"></span>克利夫兰模型组 (1Y/2Y · 物理测度)</span>' +
+    '<span class="legend-toggle" style="cursor:default"><span class="legend-swatch" style="background:#1B365D"></span>TIPS Breakeven 组 (5Y/5Y5Y · 市场盈亏平衡)</span>' +
+    '</div>' +
     '<div class="chart-host" id="chart-inf-exp-curve"></div>' +
     '</div>' +
     '<div class="data-sheet">' +
     '<div class="sheet-header">' +
     '<div class="sheet-title-group">' +
-    '<h4 class="sheet-title">2Y − 5Y5Y 通胀预期斜率（INFL_EXP_SLOPE）</h4>' +
-    '<p class="sheet-subtitle tabular">参考零轴 0.00pp · 对比当月月均 T5YIFR · 正值=短期冲击偏高 · 负值=远期锚偏高</p>' +
+    '<h4 class="sheet-title">2Y − 5Y5Y 同源期限斜率（INFL_EXP_SLOPE）</h4>' +
+    '<p class="sheet-subtitle tabular">同源克利夫兰 2Y − 5Y5Y 纯期限斜率（物理测度，已剔除 TIPS 流动性溢价差）· 正值=短期冲击偏高</p>' +
     '</div>' +
     '</div>' +
     '<div class="kpi-ribbon">' +
@@ -244,7 +248,7 @@ function renderEnergyInventoriesHTML(ei) {
       '</div>' +
       '<div class="kpi-ribbon">' +
       kpiRibbonItem('最新周度库存', isNum(item.latest_mbbl) ? escapeHtml(toNum(item.latest_mbbl).toFixed(2) + 'M bbl') : 'N/A', isNum(item.delta_1w_mbbl) ? '1W ' + formatSignedDelta(item.delta_1w_mbbl, 'M', 2) : '', 'anchor') +
-      kpiRibbonItem('5Y 同期均值', isNum(item.avg_5y_mbbl) ? escapeHtml(toNum(item.avg_5y_mbbl).toFixed(2) + 'M bbl') : 'N/A', '不含当年同周', 'neutral') +
+      kpiRibbonItem('5Y 同期均值', isNum(item.avg_5y_mbbl) ? escapeHtml(toNum(item.avg_5y_mbbl).toFixed(2) + 'M bbl') : 'N/A', `${years} 五年季节区间`, 'neutral') +
       kpiRibbonItem('偏离 5Y 均值', mbbl !== null ? escapeHtml(formatSignedDelta(mbbl, 'M', 2)) : 'N/A', pct !== null ? formatSignedDelta(pct, '%', 2) : '', tone) +
       '</div>' +
       '<div class="seasonal-legend">' +
@@ -417,6 +421,7 @@ function drawInflationCharts(medCpi, trimPce, energyInventories) {
       leftUnit: '%',
       leftDecimals: mode === 'mom' ? 2 : 1,
       thresholds,
+      thresholdDiffKey: 'PCE_CORE_YOY',
       hiddenKeys: state.inflationHidden,
       series,
       emptyTitle: '当前口径暂无历史序列',
@@ -448,10 +453,10 @@ function drawInflationCharts(medCpi, trimPce, energyInventories) {
     const t5yie = getSeries('inflation', 'T5YIE');
     const t5y = getSeries('inflation', 'T5YIFR');
     const expSeries = [
-      { key: 'EXPINF1YR', name: '1Y 预期 (Cleveland Fed)', data: exp1y ? exp1y.history : [], color: C.COLORS.vermilion, unit: '%', decimals: 2 },
-      { key: 'EXPINF2YR', name: '2Y 预期 (Cleveland Fed)', data: exp2y ? exp2y.history : [], color: C.COLORS.ochre, unit: '%', decimals: 2 },
-      { key: 'T5YIE', name: '5Y Breakeven', data: t5yie ? t5yie.history : [], color: C.COLORS.navy, width: 2.1, unit: '%', decimals: 2 },
-      { key: 'T5YIFR', name: '5Y5Y 远期锚', data: t5y ? t5y.history : [], color: C.COLORS.pine, dash: '4 3', width: 2.0, unit: '%', decimals: 2 }
+      { key: 'EXPINF1YR', name: '克利夫兰模型 1Y (物理测度)', data: exp1y ? exp1y.history : [], color: C.COLORS.vermilion, unit: '%', decimals: 2 },
+      { key: 'EXPINF2YR', name: '克利夫兰模型 2Y (物理测度)', data: exp2y ? exp2y.history : [], color: C.COLORS.ochre, unit: '%', decimals: 2 },
+      { key: 'T5YIE', name: 'TIPS 5Y Breakeven (市场)', data: t5yie ? t5yie.history : [], color: C.COLORS.navy, width: 2.1, unit: '%', decimals: 2 },
+      { key: 'T5YIFR', name: 'TIPS 5Y5Y 远期锚 (市场)', data: t5y ? t5y.history : [], color: C.COLORS.pine, dash: '4 3', width: 2.0, unit: '%', decimals: 2 }
     ].filter((s) => Array.isArray(s.data) && s.data.length >= 2);
 
     C.renderLineChart(expCurveHost, {
@@ -463,6 +468,7 @@ function drawInflationCharts(medCpi, trimPce, energyInventories) {
         { value: 2.0, label: '2.0% 联储锚', tone: 'anchor' },
         { value: 2.5, label: '2.5% 偏热警戒', tone: 'warn' }
       ],
+      thresholdDiffKey: 'T5YIFR',
       series: expSeries,
       emptyTitle: '通胀预期曲线暂不可用',
       emptySub: '待 Treasury 5Y/10Y 曲线或 FRED 通胀预期序列同步。'
@@ -863,7 +869,7 @@ function renderBreakdownTreeHTML(raw, tabKey) {
       isSelected ? 'is-charted' : ''
     ].filter(Boolean).join(' ');
 
-    const momCell = renderHeatCell(node.mom, '%', 0.3, 0.0);
+    const momCell = renderHeatCell(node.mom, '%', 0.25, 0.0, 2);
     const yoyCell = renderHeatCell(node.yoy, '%', 3.0, 2.0);
     const ann3Cell = renderHeatCell(node.ann3m, '%', 3.0, 2.0);
 

@@ -710,7 +710,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
       const isNarrow = width < 440;
       const leftUnit = config.leftUnit != null ? config.leftUnit : (leftSeries[0] ? leftSeries[0].unit : '');
       const leftDec = config.leftDecimals != null ? config.leftDecimals : (leftSeries[0] ? leftSeries[0].decimals : undefined);
-      const leftAxisUnit = (leftUnit === '$T' || leftUnit === '$B' || leftUnit === '%' || leftUnit === 'bp' || leftUnit === 'bps' || leftUnit === 'contracts_axis' || leftUnit === 'K')
+      const leftAxisUnit = (leftUnit === '$T' || leftUnit === '$B' || leftUnit === '%' || leftUnit === 'pp' || leftUnit === 'bp' || leftUnit === 'bps' || leftUnit === 'contracts_axis' || leftUnit === 'K')
         ? leftUnit
         : (leftUnit === 'USD/bbl' || leftUnit === '$/bbl' ? '$' : '');
       const maxLeftTickW = leftDomain.ticks.reduce(
@@ -727,7 +727,9 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
       const xScale = (ms) => padLeft + ((ms - xMin) / (xMax - xMin)) * plotW;
       const yScaleL = (v) => padTop + plotH - ((v - leftDomain.min) / (leftDomain.max - leftDomain.min)) * plotH;
       const yScaleR = rightDomain
-        ? (v) => padTop + plotH - ((v - rightDomain.min) / (rightDomain.max - rightDomain.min)) * plotH
+        ? (config.invertRightAxis
+            ? (v) => padTop + ((v - rightDomain.min) / (rightDomain.max - rightDomain.min)) * plotH
+            : (v) => padTop + plotH - ((v - rightDomain.min) / (rightDomain.max - rightDomain.min)) * plotH)
         : yScaleL;
 
       const svg = svgEl('svg', {
@@ -890,13 +892,29 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
         const lineD = coords.map((c, idx) => `${idx === 0 ? 'M' : 'L'} ${c.x.toFixed(2)} ${c.y.toFixed(2)}`).join(' ');
 
         if (s.area && pts.length >= 2) {
-          const baseY = padTop + plotH;
-          const areaD = lineD + ` L ${coords[coords.length - 1].x.toFixed(2)} ${baseY} L ${coords[0].x.toFixed(2)} ${baseY} Z`;
-          svg.appendChild(svgEl('path', {
+          const dom = (s.axis === 'right' && rightDomain) ? rightDomain : leftDomain;
+          const baseY = ys(Math.max(dom.min, Math.min(dom.max, 0)));
+          const areaD = lineD + ` L ${coords[coords.length - 1].x.toFixed(2)} ${baseY.toFixed(2)} L ${coords[0].x.toFixed(2)} ${baseY.toFixed(2)} Z`;
+          const areaAttrs = {
             d: areaD,
             fill: color,
             'fill-opacity': 0.08
-          }));
+          };
+          if (config.shadeBelowZero && s.axis !== 'right' && leftDomain.min < 0 && leftDomain.max > 0) {
+            const posClipId = 'clip-pos-' + Math.random().toString(36).slice(2, 8);
+            const defsPos = svgEl('defs');
+            const clipPos = svgEl('clipPath', { id: posClipId });
+            clipPos.appendChild(svgEl('rect', {
+              x: padLeft,
+              y: padTop,
+              width: plotW,
+              height: Math.max(0, yScaleL(0) - padTop)
+            }));
+            defsPos.appendChild(clipPos);
+            svg.appendChild(defsPos);
+            areaAttrs['clip-path'] = `url(#${posClipId})`;
+          }
+          svg.appendChild(svgEl('path', areaAttrs));
         }
 
         svg.appendChild(svgEl('path', {
@@ -967,20 +985,19 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
       });
       svg.appendChild(hoverLayer);
 
-      // Helper: find nearest point at or before targetMs (or closest)
+      // Helper: non-lookahead LOCF — largest index with pts[idx].ms <= targetMs; null if before start
       function findNearest(pts, targetMs) {
+        if (!pts || pts.length === 0 || targetMs < pts[0].ms) {
+          return { pt: null, prev: null };
+        }
         let lo = 0;
         let hi = pts.length - 1;
         while (lo < hi) {
-          const mid = (lo + hi) >> 1;
-          if (pts[mid].ms < targetMs) lo = mid + 1;
-          else hi = mid;
+          const mid = (lo + hi + 1) >> 1;
+          if (pts[mid].ms <= targetMs) lo = mid;
+          else hi = mid - 1;
         }
-        let idx = lo;
-        if (idx > 0 && Math.abs(pts[idx - 1].ms - targetMs) < Math.abs(pts[idx].ms - targetMs)) {
-          idx = idx - 1;
-        }
-        return { pt: pts[idx], prev: idx > 0 ? pts[idx - 1] : null };
+        return { pt: pts[lo], prev: lo > 0 ? pts[lo - 1] : null };
       }
 
       const overlay = svgEl('rect', {
@@ -1027,20 +1044,38 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
           const { pt, prev } = findNearest(s.points, snapped.ms);
           const ys = s.axis === 'right' ? yScaleR : yScaleL;
           const dot = dotNodes[i];
+          if (!pt) {
+            dot.style.display = 'none';
+            rowsHtml +=
+              '<div class="tt-row">' +
+              '<span class="tt-label"><span class="tt-dot" style="background:' + (s.color || COLORS.navy) + '"></span>' + escapeHtml(s.name) + '</span>' +
+              '<span class="tt-val tabular">—</span>' +
+              '</div>';
+            return;
+          }
+          dot.style.display = '';
           dot.setAttribute('cx', xScale(pt.ms));
           dot.setAttribute('cy', ys(pt.value));
 
           const delta = prev ? pt.value - prev.value : null;
           const dStr = delta !== null ? formatSignedDelta(delta, s.deltaUnit || (s.unit === '%' ? 'pp' : s.unit), s.decimals) : '';
+          const obsDateTag = (snapped && pt.date !== snapped.date)
+            ? '<span class="tt-delta">(' + escapeHtml(pt.date.slice(0, 7)) + ')</span>'
+            : '';
           rowsHtml +=
             '<div class="tt-row">' +
             '<span class="tt-label"><span class="tt-dot" style="background:' + (s.color || COLORS.navy) + '"></span>' + escapeHtml(s.name) + '</span>' +
             '<span class="tt-val tabular">' + escapeHtml(formatValue(pt.value, s.unit, s.decimals)) +
             (dStr ? '<span class="tt-delta">(' + escapeHtml(dStr) + ')</span>' : '') +
+            obsDateTag +
             '</span>' +
             '</div>';
 
-          if (i === 0 && thresholds.length > 0 && isNum(thresholds[0].value)) {
+          const allowThDiff =
+            thresholds.length > 0 &&
+            isNum(thresholds[0].value) &&
+            (activeSeries.length === 1 || (config.thresholdDiffKey && s.key === config.thresholdDiffKey));
+          if (allowThDiff) {
             const diffTh = pt.value - toNum(thresholds[0].value);
             const thUnit = s.unit === '%' ? 'pp' : s.unit;
             thresholdHtml =
@@ -1278,6 +1313,17 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
         : null;
 
       // X axis labels
+      function formatBarDateLabel(dateStr) {
+        if (config.xFormat === 'quarter') {
+          const s = String(dateStr || '').trim();
+          const qm = s.match(/^(\d{4})-?Q([1-4])$/i);
+          if (qm) return qm[1].slice(2) + 'Q' + qm[2];
+          const dm = s.match(/^(\d{4})-(\d{2})/);
+          if (dm) return dm[1].slice(2) + 'Q' + (Math.floor((Number(dm[2]) - 1) / 3) + 1);
+        }
+        return formatShortDate(dateStr, 2);
+      }
+
       const labelStep = Math.max(1, Math.ceil(pts.length / (width < 440 ? 4 : 6)));
       for (let i = 0; i < pts.length; i += labelStep) {
         const cx = padLeft + i * step + step / 2;
@@ -1288,7 +1334,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
           fill: COLORS.muted,
           'font-size': 10.5,
           class: 'tabular'
-        }, formatShortDate(pts[i].date, 2)));
+        }, formatBarDateLabel(pts[i].date)));
       }
 
       const hoverBand = svgEl('rect', {
@@ -1326,8 +1372,9 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
         hoverBand.setAttribute('x', padLeft + idx * step);
 
         const dStr = prev ? formatSignedDelta(p.value - prev.value, config.deltaUnit || config.unit, config.decimals) : '';
+        const dateDisp = config.xFormat === 'quarter' ? formatBarDateLabel(p.date) + ' (' + p.date + ')' : p.date;
         const html =
-          '<div class="tt-date tabular"><span>' + escapeHtml(p.date) + '</span>' +
+          '<div class="tt-date tabular"><span>' + escapeHtml(dateDisp) + '</span>' +
           (p.isHighlight ? '<span>实时估算</span>' : '') + '</div>' +
           '<div class="tt-row">' +
           '<span class="tt-label">' + escapeHtml(p.isHighlight ? (p.label || 'GDPNow') : (config.seriesName || '读数')) + '</span>' +
@@ -1382,7 +1429,16 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
       const share = isNum(d.bills_share_pct)
         ? toNum(d.bills_share_pct)
         : (total > 0 ? (bills / total) * 100 : null);
-      return { month: String(d.month), bills, coupons, tips, total, share };
+      return {
+        month: String(d.month),
+        bills,
+        coupons,
+        tips,
+        total,
+        share,
+        isMtd: Boolean(d.is_mtd),
+        asOfDate: d.as_of_date ? String(d.as_of_date) : ''
+      };
     });
 
     const maxTotal = Math.max(...normalized.map((d) => d.total), 10);
@@ -1472,9 +1528,24 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
             width: barW.toFixed(2),
             height: Math.max(1, yBot - yTop).toFixed(2),
             fill: seg.color,
-            opacity: 0.88
+            opacity: d.isMtd ? 0.42 : 0.88
           }));
           acc += seg.val;
+        }
+        if (d.isMtd && acc > 0) {
+          const yBotAll = yScaleL(0);
+          const yTopAll = yScaleL(acc);
+          svg.appendChild(svgEl('rect', {
+            x: x.toFixed(2),
+            y: yTopAll.toFixed(2),
+            width: barW.toFixed(2),
+            height: Math.max(1, yBotAll - yTopAll).toFixed(2),
+            fill: 'none',
+            stroke: COLORS.ink2,
+            'stroke-width': 1.25,
+            'stroke-dasharray': '3 2',
+            class: 'mtd-bar-outline'
+          }));
         }
         if (isNum(d.share)) {
           sharePts.push({ cx, y: yScaleR(d.share), share: d.share });
@@ -1503,18 +1574,34 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
         }
       }
 
-      // X axis month labels
+      // X axis month labels (ensure MTD bar is explicitly tagged)
       const labelStep = Math.max(1, Math.ceil(normalized.length / (isNarrow ? 4 : 7)));
+      const labelIndices = [];
       for (let i = 0; i < normalized.length; i += labelStep) {
+        labelIndices.push(i);
+      }
+      const lastIdx = normalized.length - 1;
+      if (normalized[lastIdx] && normalized[lastIdx].isMtd && !labelIndices.includes(lastIdx)) {
+        if (labelIndices.length > 0 && lastIdx - labelIndices[labelIndices.length - 1] < Math.max(1.5, labelStep * 0.7)) {
+          labelIndices[labelIndices.length - 1] = lastIdx;
+        } else {
+          labelIndices.push(lastIdx);
+        }
+      }
+      for (const i of labelIndices) {
+        const item = normalized[i];
         const cx = padLeft + i * step + step / 2;
+        const isLastMtd = i === lastIdx && item.isMtd;
+        const lbl = item.month.slice(2) + (item.isMtd ? ' (MTD)' : '');
         svg.appendChild(svgEl('text', {
-          x: cx,
+          x: isLastMtd ? Math.min(padLeft + plotW + 12, cx + barW / 2) : cx,
           y: height - 7,
-          'text-anchor': 'middle',
-          fill: COLORS.muted,
+          'text-anchor': isLastMtd ? 'end' : 'middle',
+          fill: item.isMtd ? COLORS.ink2 : COLORS.muted,
           'font-size': 10.5,
+          'font-weight': item.isMtd ? 600 : null,
           class: 'tabular'
-        }, normalized[i].month.slice(2)));
+        }, lbl));
       }
 
       const hoverBand = svgEl('rect', {
@@ -1550,8 +1637,12 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
         hoverBand.style.display = '';
         hoverBand.setAttribute('x', padLeft + idx * step);
 
+        const dateHead = d.isMtd
+          ? d.month.slice(2) + ' (MTD' + (d.asOfDate ? ' · 截至 ' + d.asOfDate.slice(5) : '') + ')'
+          : d.month;
+        const totalLabel = d.isMtd ? '月内已结算 ' : '总发行 ';
         const html =
-          '<div class="tt-date tabular"><span>' + escapeHtml(d.month) + '</span><span>总发行 ' + formatValue(d.total, '$B', 0) + '</span></div>' +
+          '<div class="tt-date tabular"><span>' + escapeHtml(dateHead) + '</span><span>' + totalLabel + formatValue(d.total, '$B', 0) + '</span></div>' +
           '<div class="tt-row"><span class="tt-label"><span class="tt-dot" style="background:' + COLORS.navy + '"></span>短债 Bills</span><span class="tt-val tabular">' + formatValue(d.bills, '$B', 0) + '</span></div>' +
           '<div class="tt-row"><span class="tt-label"><span class="tt-dot" style="background:' + COLORS.ochre + '"></span>中长债 Notes/Bonds</span><span class="tt-val tabular">' + formatValue(d.coupons, '$B', 0) + '</span></div>' +
           '<div class="tt-row"><span class="tt-label"><span class="tt-dot" style="background:' + COLORS.pine + '"></span>TIPS / FRN</span><span class="tt-val tabular">' + formatValue(d.tips, '$B', 0) + '</span></div>' +
@@ -1605,7 +1696,8 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
       return;
     }
 
-    // Symmetric domain around 0 so all 4 quadrants are balanced
+    // Symmetric domain around 0 with Y horizontal cutoff aligned to backend inf_score >= 20 (2.40% core inflation)
+    const yCut = isNum(config.yThreshold) ? toNum(config.yThreshold) : 20;
     let maxAbsX = 1.5;
     let maxAbsY = 1.5;
     for (const p of trail) {
@@ -1613,7 +1705,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
       if (Math.abs(p.y) > maxAbsY) maxAbsY = Math.abs(p.y);
     }
     const boundX = Math.ceil(maxAbsX * 1.35 * 2) / 2;
-    const boundY = Math.ceil(maxAbsY * 1.55 * 2) / 2;
+    const boundY = Math.max(Math.abs(yCut) + 30, Math.ceil(maxAbsY * 1.55 * 2) / 2);
 
     observeResponsive(container, (measuredW) => {
       const width = Math.max(290, measuredW || 520);
@@ -1628,7 +1720,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
       const xScale = (v) => padL + ((v + boundX) / (2 * boundX)) * plotW;
       const yScale = (v) => padT + plotH - ((v + boundY) / (2 * boundY)) * plotH;
       const cx0 = xScale(0);
-      const cy0 = yScale(0);
+      const cy0 = yScale(yCut);
 
       const svg = svgEl('svg', {
         class: 'chart-svg quadrant-svg',
@@ -1674,8 +1766,13 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
       }));
       svg.appendChild(svgEl('line', {
         x1: padL, x2: padL + plotW, y1: cy0, y2: cy0,
-        stroke: COLORS.ink2, 'stroke-width': 1, 'stroke-dasharray': '4 3', opacity: 0.65
+        stroke: COLORS.ink2, 'stroke-width': 1, 'stroke-dasharray': '4 3', opacity: 0.65,
+        'data-quadrant-ycut': String(yCut)
       }));
+      svg.appendChild(svgEl('text', {
+        x: padL + 6, y: cy0 - 4, 'text-anchor': 'start',
+        fill: COLORS.muted, 'font-size': 9.5, class: 'tabular'
+      }, `I = +${yCut} (2.4% 门槛)`));
       svg.appendChild(svgEl('line', {
         x1: cx0, x2: cx0, y1: padT, y2: padT + plotH,
         stroke: COLORS.ink2, 'stroke-width': 1, 'stroke-dasharray': '4 3', opacity: 0.65
@@ -2057,7 +2154,8 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
       }
 
       const dLine = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${xScale(p.ms).toFixed(2)} ${yScale(p.value).toFixed(2)}`).join(' ');
-      const dArea = dLine + ` L ${xScale(pts[pts.length - 1].ms).toFixed(2)} ${padT + plotH} L ${xScale(pts[0].ms).toFixed(2)} ${padT + plotH} Z`;
+      const baseY = yScale(Math.max(lo, Math.min(hi, 0)));
+      const dArea = dLine + ` L ${xScale(pts[pts.length - 1].ms).toFixed(2)} ${baseY.toFixed(2)} L ${xScale(pts[0].ms).toFixed(2)} ${baseY.toFixed(2)} Z`;
       svg.appendChild(svgEl('path', { d: dArea, fill: color, 'fill-opacity': 0.08 }));
       svg.appendChild(svgEl('path', { d: dLine, fill: 'none', stroke: color, 'stroke-width': 1.75 }));
 
@@ -2271,7 +2369,13 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
           .sort((a, b) => a.ms - b.ms)
       : [];
 
-    const pts = cleaned.slice(-months);
+    let pts = cleaned;
+    if (cleaned.length >= 2) {
+      const lastMs = cleaned[cleaned.length - 1].ms;
+      const cutoffMs = lastMs - Math.round((months / 18) * 535) * 86400000;
+      pts = cleaned.filter((pt) => pt.ms >= cutoffMs);
+      if (pts.length < 2) pts = cleaned.slice(-Math.min(cleaned.length, months));
+    }
     if (pts.length < 2) {
       return '<span class="bd-spark-empty">暂无历史</span>';
     }

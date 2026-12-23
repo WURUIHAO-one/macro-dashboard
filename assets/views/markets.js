@@ -153,10 +153,15 @@ export function renderMarketsView(root) {
       ? ` · 最新 JP10Y (${jp10yLatestDate.slice(5)}) ${formatValue(jp10y.latest.value, '%', 3)}`
       : '');
 
-  // Latest issuance bills share
+  // Latest issuance bills share & MTD subtitle
   const latestIss = issuanceMix.length > 0 ? issuanceMix[issuanceMix.length - 1] : null;
   const billsShareStr = latestIss && isNum(latestIss.bills_share_pct)
-    ? formatValue(latestIss.bills_share_pct, '%', 1)
+    ? formatValue(latestIss.bills_share_pct, '%', 1) + (latestIss.is_mtd ? ' (MTD)' : '')
+    : 'N/A';
+  const latestIssMonthText = latestIss
+    ? (latestIss.is_mtd
+        ? `${latestIss.month} (MTD${latestIss.as_of_date ? ' 截至 ' + String(latestIss.as_of_date).slice(5) : ''})`
+        : latestIss.month)
     : 'N/A';
 
   // SOFR-IORB badge & WRESBAL badge
@@ -431,7 +436,7 @@ export function renderMarketsView(root) {
     '<div class="sheet-header">' +
     '<div class="sheet-title-group">' +
     '<h4 class="sheet-title">月度发债久期结构与短债占比</h4>' +
-    '<p class="sheet-subtitle tabular">最新月份：' + escapeHtml((latestIss && latestIss.month) || 'N/A') + '</p>' +
+    '<p class="sheet-subtitle tabular">最新月份：' + escapeHtml(latestIssMonthText) + ' · 按结算日统计总发行额（含短债到期滚续）</p>' +
     '</div>' +
     '<span class="status-stamp is-anchor tabular">短债占比 ' + escapeHtml(billsShareStr) + '</span>' +
     '</div>' +

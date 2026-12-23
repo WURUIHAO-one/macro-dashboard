@@ -19,6 +19,7 @@ JSON datasets intact. Zero fabricated or interpolated readings.
 
 from __future__ import annotations
 
+import calendar
 import concurrent.futures
 import csv
 import datetime
@@ -500,6 +501,12 @@ def build_series_v2(
         }
         if period_label:
             latest_obj["period_label"] = period_label
+        if frequency == "monthly" and prev is not None:
+            gap_days = (
+                datetime.date.fromisoformat(cur["date"]) - datetime.date.fromisoformat(prev["date"])
+            ).days
+            if gap_days > 45:
+                latest_obj["delta_span_months"] = int(round(gap_days / 30.0))
 
     auto_fresh, auto_note = compute_freshness_meta(
         latest_obj["date"],
@@ -1223,26 +1230,29 @@ def compute_seasonal_inventory(
     latest_date, latest_val = clean[-1]
     prev_val = clean[-2][1] if len(clean) >= 2 else None
     latest_dt = datetime.date.fromisoformat(latest_date)
-    cur_year = latest_dt.year
-    baseline_years = list(range(cur_year - 5, cur_year))
+    cur_iso_year = latest_dt.isocalendar().year
+    baseline_years = list(range(cur_iso_year - 5, cur_iso_year))
     baseline_set = set(baseline_years)
 
-    def _week_of_year(iso_d: str) -> int:
-        wk = datetime.date.fromisoformat(iso_d).isocalendar().week
-        return 52 if wk > 52 else wk
+    def _iso_year_week(iso_d: str) -> tuple[int, int]:
+        iso = datetime.date.fromisoformat(iso_d).isocalendar()
+        wk = 52 if iso.week > 52 else iso.week
+        return iso.year, wk
 
-    by_week: dict[int, list[float]] = {w: [] for w in range(1, 53)}
+    by_week_year: dict[int, dict[int, list[float]]] = {w: {} for w in range(1, 53)}
     for d, v in clean:
-        yr = int(d[:4])
-        if yr in baseline_set:
-            by_week[_week_of_year(d)].append(v)
+        iyr, iwk = _iso_year_week(d)
+        if iyr in baseline_set:
+            by_week_year[iwk].setdefault(iyr, []).append(v)
 
     week_stats: dict[int, tuple[float | None, float | None, float | None]] = {}
     for w in range(1, 53):
-        arr = by_week[w]
+        yr_map = by_week_year[w]
+        arr = [statistics.mean(vals) for vals in yr_map.values() if vals]
         if not arr:
             # Neighbor week fallback if week 52 had sparse prints
-            arr = by_week.get(max(1, w - 1), []) or by_week.get(min(52, w + 1), [])
+            fb_map = by_week_year.get(max(1, w - 1), {}) or by_week_year.get(min(52, w + 1), {})
+            arr = [statistics.mean(vals) for vals in fb_map.values() if vals]
         if arr:
             week_stats[w] = (
                 clean_zero(min(arr), 2),
@@ -1254,7 +1264,7 @@ def compute_seasonal_inventory(
 
     recent_52w: list[dict[str, Any]] = []
     for d, v in clean[-52:]:
-        w = _week_of_year(d)
+        _, w = _iso_year_week(d)
         lo_5, avg_5, hi_5 = week_stats[w]
         recent_52w.append(
             {
@@ -1267,7 +1277,7 @@ def compute_seasonal_inventory(
             }
         )
 
-    cur_w = _week_of_year(latest_date)
+    _, cur_w = _iso_year_week(latest_date)
     lo_cur, avg_cur, hi_cur = week_stats[cur_w]
     vs_mbbl = clean_zero(latest_val - avg_cur, 2) if avg_cur is not None else None
     vs_pct = clean_zero((latest_val / avg_cur - 1.0) * 100.0, 2) if (avg_cur and avg_cur > 0) else None
@@ -2284,16 +2294,20 @@ def fetch_cftc_cot_tff(start_date: str) -> list[dict[str, Any]]:
                 "lev_net_pct_oi": None,
                 "lev_delta_1w": None,
                 "lev_percentile_3y": None,
+                "lev_pct_oi_percentile_3y": None,
                 "asset_mgr_net": None,
                 "asset_mgr_net_pct_oi": None,
                 "asset_mgr_delta_1w": None,
                 "asset_mgr_percentile_3y": None,
+                "asset_mgr_pct_oi_percentile_3y": None,
                 "history": [],
             }
         cur = history[-1]
         prev = history[-2] if len(history) >= 2 else None
         lev_pct = _cot_percentile_3y([(p["date"], float(p["lev_net"])) for p in history])
         am_pct = _cot_percentile_3y([(p["date"], float(p["asset_mgr_net"])) for p in history])
+        lev_pct_oi_pct = _cot_percentile_3y([(p["date"], float(p["lev_net_pct_oi"])) for p in history])
+        am_pct_oi_pct = _cot_percentile_3y([(p["date"], float(p["asset_mgr_net_pct_oi"])) for p in history])
         return {
             "code": spec["code"],
             "name": spec["name"],
@@ -2309,10 +2323,12 @@ def fetch_cftc_cot_tff(start_date: str) -> list[dict[str, Any]]:
             "lev_net_pct_oi": cur["lev_net_pct_oi"],
             "lev_delta_1w": (cur["lev_net"] - prev["lev_net"]) if prev else None,
             "lev_percentile_3y": lev_pct,
+            "lev_pct_oi_percentile_3y": lev_pct_oi_pct,
             "asset_mgr_net": cur["asset_mgr_net"],
             "asset_mgr_net_pct_oi": cur["asset_mgr_net_pct_oi"],
             "asset_mgr_delta_1w": (cur["asset_mgr_net"] - prev["asset_mgr_net"]) if prev else None,
             "asset_mgr_percentile_3y": am_pct,
+            "asset_mgr_pct_oi_percentile_3y": am_pct_oi_pct,
             "history": history,
         }
 
@@ -2339,10 +2355,12 @@ def fetch_cftc_cot_tff(start_date: str) -> list[dict[str, Any]]:
                     "lev_net_pct_oi": None,
                     "lev_delta_1w": None,
                     "lev_percentile_3y": None,
+                    "lev_pct_oi_percentile_3y": None,
                     "asset_mgr_net": None,
                     "asset_mgr_net_pct_oi": None,
                     "asset_mgr_delta_1w": None,
                     "asset_mgr_percentile_3y": None,
+                    "asset_mgr_pct_oi_percentile_3y": None,
                     "history": [],
                 }
     return [results_by_code[spec["code"]] for spec in COT_CONTRACTS]
@@ -3481,16 +3499,20 @@ def fetch_treasury_auctions(months_back: int = 12) -> tuple[list[dict[str, Any]]
         c = monthly[ym]["coupons"]
         tf = monthly[ym]["tips_frn"]
         tot = b + c + tf
-        issuance_mix.append(
-            {
-                "month": ym,
-                "bills_b_usd": round(b, 1),
-                "coupons_b_usd": round(c, 1),
-                "tips_frn_b_usd": round(tf, 1),
-                "total_b_usd": round(tot, 1),
-                "bills_share_pct": round(b / tot * 100.0, 1) if tot > 0 else 0.0,
-            }
-        )
+        y_int, m_int = int(ym[:4]), int(ym[5:7])
+        month_end = datetime.date(y_int, m_int, calendar.monthrange(y_int, m_int)[1])
+        mix_row: dict[str, Any] = {
+            "month": ym,
+            "bills_b_usd": round(b, 1),
+            "coupons_b_usd": round(c, 1),
+            "tips_frn_b_usd": round(tf, 1),
+            "total_b_usd": round(tot, 1),
+            "bills_share_pct": round(b / tot * 100.0, 1) if tot > 0 else 0.0,
+        }
+        if TODAY_UTC < month_end:
+            mix_row["is_mtd"] = True
+            mix_row["as_of_date"] = TODAY_UTC.isoformat()
+        issuance_mix.append(mix_row)
 
     # Filter recent_key_auctions: 2Y / 5Y / 10Y / 30Y Note / Bond / TIPS with completed results
     def is_key_auction(rec: dict[str, Any]) -> bool:
@@ -4708,19 +4730,52 @@ def compute_t5yie_from_treasury(
     return compute_spread(dgs5_pts, dfii5_pts, HISTORY_CUTOFF_5Y)
 
 
-def compute_infl_exp_slope(
-    exp2y_h: list[dict[str, Any]], t5yifr_h: list[dict[str, Any]]
+def compute_cleveland_5y5y(
+    exp5y_pts: list[tuple[str, float]] | list[dict[str, Any]],
+    exp10y_pts: list[tuple[str, float]] | list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Compute monthly INFL_EXP_SLOPE_2Y_5Y5Y = EXPINF2YR - T5YIFR (pp), aligning each month to nearest T5YIFR."""
-    if not exp2y_h or not t5yifr_h:
+    """Derive Cleveland Fed same-measure (P-measure) 5Y5Y forward expected inflation (%)
+    geometrically from EXPINF5YR and EXPINF10YR:
+        ((1 + e10/100)^10 / (1 + e5/100)^5)^(1/5) - 1
+    """
+    def _to_map(items: list[tuple[str, float]] | list[dict[str, Any]]) -> dict[str, float]:
+        out: dict[str, float] = {}
+        for it in items or []:
+            if isinstance(it, dict):
+                d, v = it.get("date"), it.get("value")
+            else:
+                d, v = it[0], it[1]
+            if isinstance(d, str) and isinstance(v, (int, float)) and math.isfinite(v):
+                out[d] = float(v)
+        return out
+
+    m5 = _to_map(exp5y_pts)
+    m10 = _to_map(exp10y_pts)
+    pts: list[tuple[str, float]] = []
+    for d in sorted(set(m5) & set(m10)):
+        e5 = m5[d] / 100.0
+        e10 = m10[d] / 100.0
+        if 1.0 + e5 <= 0.0 or 1.0 + e10 <= 0.0:
+            continue
+        fwd = (((1.0 + e10) ** 10 / (1.0 + e5) ** 5) ** (1.0 / 5.0) - 1.0) * 100.0
+        if math.isfinite(fwd):
+            pts.append((d, round(fwd, 4)))
+    return dedupe_sort_points(pts, HISTORY_CUTOFF_5Y)
+
+
+def compute_infl_exp_slope(
+    exp2y_h: list[dict[str, Any]], ref_5y5y_h: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Compute monthly INFL_EXP_SLOPE_2Y_5Y5Y = EXPINF2YR - 5Y5Y_anchor (pp), aligning each month by monthly mean."""
+    if not exp2y_h or not ref_5y5y_h:
         return []
-    t_dates = [p["date"] for p in t5yifr_h]
-    t_vals = [p["value"] for p in t5yifr_h]
+    t_dates = [p["date"] for p in ref_5y5y_h]
+    t_vals = [p["value"] for p in ref_5y5y_h]
     pts: list[tuple[str, float]] = []
     for p in exp2y_h:
         d = p["date"]
         ym = d[:7]
-        # Prefer average of T5YIFR observations within the same YYYY-MM, else latest on or before month-end
+        # Prefer average of anchor observations within the same YYYY-MM, else latest on or before month-end
         same_m = [v for td, v in zip(t_dates, t_vals) if td[:7] == ym]
         if same_m:
             ref_v = statistics.mean(same_m)
@@ -5621,10 +5676,26 @@ def compute_regime_model(
     rrsfs_3m_cur = rrsfs_lat.get("ann_3m")
     if rrsfs_yoy_cur is not None and rrsfs_3m_cur is not None:
         gr_mom_parts.append(rrsfs_3m_cur - rrsfs_yoy_cur)
-    indpro_h_cur = (growth_series.get("INDPRO") or {}).get("history") or []
-    if len(indpro_h_cur) >= 4 and indpro_h_cur[-4]["value"] > 0:
-        ind_3m_ann = ((indpro_h_cur[-1]["value"] / indpro_h_cur[-4]["value"]) ** 4 - 1.0) * 100.0
-        gr_mom_parts.append(ind_3m_ann)
+    indpro_obj = growth_series.get("INDPRO") or {}
+    indpro_lat = indpro_obj.get("latest") or {}
+    ind_3m_val = indpro_lat.get("ann_3m")
+    ind_yoy_val = indpro_lat.get("yoy")
+    if ind_3m_val is None or ind_yoy_val is None:
+        indpro_h_cur = indpro_obj.get("history") or []
+        ind_ym_map: dict[tuple[int, int], float] = {}
+        for pt in indpro_h_cur:
+            d_str = pt.get("date")
+            v_num = pt.get("value")
+            if isinstance(d_str, str) and len(d_str) >= 7 and isinstance(v_num, (int, float)) and v_num > 0:
+                ind_ym_map[(int(d_str[:4]), int(d_str[5:7]))] = float(v_num)
+        if ind_ym_map:
+            ind_rates = monthly_index_to_rates(ind_ym_map, None, "1900-01-01")
+            if ind_3m_val is None and ind_rates["history_3m_ann"]:
+                ind_3m_val = ind_rates["history_3m_ann"][-1]["value"]
+            if ind_yoy_val is None and ind_rates["history_yoy"]:
+                ind_yoy_val = ind_rates["history_yoy"][-1]["value"]
+    if ind_3m_val is not None and ind_yoy_val is not None:
+        gr_mom_parts.append(ind_3m_val - ind_yoy_val)
     gdpnow_cur = ((growth_series.get("GDPNOW") or {}).get("latest") or {}).get("value")
     gdp_saar_cur = ((growth_series.get("GDP_REAL_QOQ_SAAR") or {}).get("latest") or {}).get("value")
     if gdpnow_cur is not None and gdp_saar_cur is not None:
@@ -6316,6 +6387,8 @@ def main() -> int:
         "T5YIFR",
         "EXPINF1YR",
         "EXPINF2YR",
+        "EXPINF5YR",
+        "EXPINF10YR",
         "SOFR",
         "EFFR",
         "IORB",
@@ -6348,7 +6421,7 @@ def main() -> int:
         "INDPRO",
         "PERMIT",
         "RRSFS",
-        "MEDCPIM158SFRBCLE",
+        "MEDCPIM159SFRBCLE",
         "PCETRIM12M159SFRBDAL",
         "PCEPI",
         "PCEPILFE",
@@ -6774,6 +6847,10 @@ def main() -> int:
             return dedupe_sort_points(fallback_pts, HISTORY_CUTOFF_5Y), fallback_source, fallback_code  # type: ignore[arg-type]
         # No-Downgrade protection: when FRED_API_KEY is absent locally, preserve existing non-empty official cache
         cached = prev_v2_series.get(series_key or fred_id) or prev_v2_series.get(fred_id)
+        if cached and cached.get("history"):
+            # Guard against reusing obsolete MEDCPIM158SFRBCLE (1M SAAR) cache when switched to MEDCPIM159SFRBCLE (12M YoY)
+            if fred_id == "MEDCPIM159SFRBCLE" and cached.get("source_series") == "MEDCPIM158SFRBCLE":
+                cached = None
         if cached and cached.get("history"):
             cache_id = str(cached.get("id") or series_key or fred_id)
             if cache_id not in preserved_local_cache:
@@ -8006,7 +8083,7 @@ def main() -> int:
     pce_core_cons = legacy_pce.get("headline", {}).get("core", {}).get("yoyExpected") if pce_latest_ym == pce_leg_per else None
 
     med_cpi_h, med_cpi_src, med_cpi_code = pick_source(
-        "MEDCPIM158SFRBCLE", med_cpi_pts, "Fed", "CLEVELAND_FED_MEDIAN_CPI"
+        "MEDCPIM159SFRBCLE", med_cpi_pts, "Fed", "CLEVELAND_FED_MEDIAN_CPI", series_key="MEDIAN_CPI"
     )
     trim_pce_h, trim_pce_src, trim_pce_code = pick_source(
         "PCETRIM12M159SFRBDAL", trim_pce_raw.get("yoy", []), "Fed", "DALLAS_FED_TRIMMED_PCE"
@@ -8171,16 +8248,35 @@ def main() -> int:
         digits=2,
     )
 
-    # Short-term vs Long-term Inflation Expectations Slope (v4.0)
+    # Short-term vs Long-term Inflation Expectations Slope (v4.4: same-measure P-measure Cleveland 2Y - 5Y5Y)
     expinf1_h, expinf1_src, expinf1_code = pick_source("EXPINF1YR", [], "FRED", "EXPINF1YR")
     expinf2_h, expinf2_src, expinf2_code = pick_source("EXPINF2YR", [], "FRED", "EXPINF2YR")
     t5yie_fb = compute_t5yie_from_treasury(tr_curves.get("DGS5", []), tr_curves.get("DFII5", []))
     t5yie_h, t5yie_src, t5yie_code = pick_source("T5YIE", t5yie_fb, "Treasury", "BC_5YEAR-TC_5YEAR")
-    infl_slope_h = compute_infl_exp_slope(expinf2_h, t5yifr_h)
-    infl_slope_src = "FRED" if expinf2_src == "FRED" else expinf2_src
+
+    # Fetch EXPINF5YR & EXPINF10YR strictly as in-memory intermediate inputs (never exposed in inflation.json.series)
+    expinf5_pts = fred_data.get("EXPINF5YR") or []
+    expinf10_pts = fred_data.get("EXPINF10YR") or []
+    if not expinf5_pts:
+        try:
+            expinf5_pts = fetch_fred_csv_series("EXPINF5YR", HISTORY_CUTOFF_5Y, timeout=8)
+        except Exception:
+            expinf5_pts = []
+    if not expinf10_pts:
+        try:
+            expinf10_pts = fetch_fred_csv_series("EXPINF10YR", HISTORY_CUTOFF_5Y, timeout=8)
+        except Exception:
+            expinf10_pts = []
+    expinf_5y5y_h = compute_cleveland_5y5y(expinf5_pts, expinf10_pts)
+    infl_slope_h = compute_infl_exp_slope(expinf2_h, expinf_5y5y_h) if expinf_5y5y_h else []
+    infl_slope_src = "FRED" if (expinf2_src == "FRED" or expinf_5y5y_h) else expinf2_src
     if not infl_slope_h:
         cached_slope = prev_v2_series.get("INFL_EXP_SLOPE_2Y_5Y5Y")
-        if cached_slope and cached_slope.get("history"):
+        if (
+            cached_slope
+            and cached_slope.get("history")
+            and cached_slope.get("source_series") == "EXPINF2YR-EXPINF5Y5Y"
+        ):
             if "INFL_EXP_SLOPE_2Y_5Y5Y" not in preserved_local_cache:
                 preserved_local_cache.append("INFL_EXP_SLOPE_2Y_5Y5Y")
             infl_slope_h = cached_slope["history"]
@@ -8257,9 +8353,9 @@ def main() -> int:
         delta_unit="pp",
         frequency="monthly",
         source=infl_slope_src,
-        source_series="EXPINF2YR-T5YIFR",
+        source_series="EXPINF2YR-EXPINF5Y5Y",
         direction_semantics="neutral",
-        description="克利夫兰 2Y 预期通胀减去 5Y5Y 远期通胀预期（pp）：正值代表市场定价短期油价/关税冲击高于长期锚，负值代表长期锚偏高" + ("" if infl_slope_h else "（需要配置 FRED_API_KEY）"),
+        description="同源克利夫兰联储模型 2Y 预期通胀减去推导的 5Y5Y 远期预期通胀（pp，物理测度，已剔除 TIPS 流动性溢价差）：正值代表短期油价/关税冲击高于长期锚，负值代表长期锚偏高" + ("" if infl_slope_h else "（需要配置 FRED_API_KEY）"),
         thresholds=[{"value": 0.0, "label": "0.00pp 期限平水线", "tone": "neutral"}],
         history=infl_slope_h,
         digits=2,
@@ -8826,7 +8922,7 @@ def main() -> int:
     # 4. Build Growth Series (4 exact keys) + GDP Components
     # -----------------------------------------------------------------------
     gdp_q_pts: list[tuple[str, float]] = []
-    q_to_m = {"Q1": "03", "Q2": "06", "Q3": "09", "Q4": "12"}
+    q_to_m = {"Q1": "01", "Q2": "04", "Q3": "07", "Q4": "10"}
     for per, val in bea_raw.get("A191RL", {}).items():
         m = re.match(r"^(\d{4})(Q[1-4])$", per)
         if m:
@@ -8835,6 +8931,16 @@ def main() -> int:
 
     gdpnow_h, gdpnow_src, gdpnow_code = pick_source("GDPNOW", [], "FRED", "GDPNOW")
     indpro_h, indpro_src, indpro_code = pick_source("INDPRO", [], "FRED", "INDPRO")
+    indpro_ym_src = fred_monthly_to_ym("INDPRO") or {
+        (int(p["date"][:4]), int(p["date"][5:7])): float(p["value"])
+        for p in indpro_h
+        if p.get("date") and isinstance(p.get("value"), (int, float))
+    }
+    indpro_rates = monthly_index_to_rates(indpro_ym_src, None, HISTORY_CUTOFF_5Y) if indpro_ym_src else {
+        "history_yoy": [], "history_3m_ann": []
+    }
+    indpro_yoy_val = indpro_rates["history_yoy"][-1]["value"] if indpro_rates["history_yoy"] else None
+    indpro_3m_val = indpro_rates["history_3m_ann"][-1]["value"] if indpro_rates["history_3m_ann"] else None
     permit_h, permit_src, permit_code = pick_source("PERMIT", [], "FRED", "PERMIT")
 
     # RRSFS: Advance Real Retail and Food Services Sales (FRED monthly -> YoY % & MoM %)
@@ -8922,6 +9028,8 @@ def main() -> int:
             description="美联储G.17工业产出总指数（制造业/采矿/公用事业）" + ("" if indpro_h else "（需要配置 FRED_API_KEY）"),
             thresholds=[],
             history=indpro_h,
+            yoy=indpro_yoy_val,
+            ann_3m=indpro_3m_val,
         ),
         "PERMIT": build_series_v2(
             series_id="PERMIT",
@@ -9080,7 +9188,18 @@ def main() -> int:
         if item and item.get("status") in {"ok", "partial"} and item.get("history"):
             cot_positioning.append(item)
         elif code in prev_cot_by_code:
-            cot_positioning.append(prev_cot_by_code[code])
+            cached_cot = dict(prev_cot_by_code[code])
+            c_hist = cached_cot.get("history") or []
+            if c_hist:
+                if cached_cot.get("lev_pct_oi_percentile_3y") is None:
+                    cached_cot["lev_pct_oi_percentile_3y"] = _cot_percentile_3y(
+                        [(p["date"], float(p["lev_net_pct_oi"])) for p in c_hist if p.get("lev_net_pct_oi") is not None]
+                    )
+                if cached_cot.get("asset_mgr_pct_oi_percentile_3y") is None:
+                    cached_cot["asset_mgr_pct_oi_percentile_3y"] = _cot_percentile_3y(
+                        [(p["date"], float(p["asset_mgr_net_pct_oi"])) for p in c_hist if p.get("asset_mgr_net_pct_oi") is not None]
+                    )
+            cot_positioning.append(cached_cot)
         elif item:
             cot_positioning.append(item)
         else:
@@ -9100,10 +9219,12 @@ def main() -> int:
                     "lev_net_pct_oi": None,
                     "lev_delta_1w": None,
                     "lev_percentile_3y": None,
+                    "lev_pct_oi_percentile_3y": None,
                     "asset_mgr_net": None,
                     "asset_mgr_net_pct_oi": None,
                     "asset_mgr_delta_1w": None,
                     "asset_mgr_percentile_3y": None,
+                    "asset_mgr_pct_oi_percentile_3y": None,
                     "history": [],
                 }
             )

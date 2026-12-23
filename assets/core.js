@@ -461,7 +461,8 @@ export function inferDecimals(s) {
   if (s.id === 'SOFR_IORB_SPREAD' || s.id === 'SOFR_99_MEDIAN_SPREAD' || s.id === 'CP_TBILL_SPREAD') return 1;
   if (s.id === 'DGS2_EFFR_SPREAD') return 0;
   if (s.id === 'RESERVES_BANK_ASSETS_RATIO' || s.id === 'RESERVES_GDP_RATIO') return 1;
-  if (s.id === 'CPI_YOY' || s.id === 'CPI_CORE_YOY' || s.id === 'PCE_YOY' || s.id === 'PCE_CORE_YOY' || s.id === 'PPI_YOY' || s.id === 'UNRATE') return 1;
+  if (s.id === 'CPI_YOY' || s.id === 'CPI_CORE_YOY') return 2;
+  if (s.id === 'PCE_YOY' || s.id === 'PCE_CORE_YOY' || s.id === 'PPI_YOY' || s.id === 'UNRATE') return 1;
   return 2;
 }
 
@@ -471,7 +472,12 @@ export function formatSeriesDelta(s) {
   const dec = (dUnit === 'bps' || dUnit === 'bp')
     ? (s.id === 'SOFR_IORB_SPREAD' || s.id === 'SOFR_99_MEDIAN_SPREAD' ? 1 : 0)
     : (s.id === 'SRF_USAGE' || s.id === 'WLCFLPCL' ? 3 : (dUnit === 'M USD' || dUnit === 'B USD' ? undefined : inferDecimals(s)));
-  return formatSignedDelta(s.latest.delta, dUnit, dec);
+  let out = formatSignedDelta(s.latest.delta, dUnit, dec);
+  if (isNum(s.latest.delta_span_months) && toNum(s.latest.delta_span_months) > 1 && s.latest.previous_date) {
+    const prevMm = String(s.latest.previous_date).slice(5, 7);
+    if (prevMm) out += ` (较${prevMm}月)`;
+  }
+  return out;
 }
 
 export function inferSeriesTone(s) {
@@ -628,12 +634,13 @@ export function kpiRibbonItem(label, valHtml, subText, tone) {
   );
 }
 
-export function renderHeatCell(val, unit, hotTh, coolTh) {
+export function renderHeatCell(val, unit, hotTh, coolTh, decimals = 1) {
   if (!isNum(val)) return '<span class="heat-cell is-na">N/A</span>';
-  const n = normalizeZero(val, 1);
+  const dec = Number.isInteger(decimals) && decimals >= 0 ? decimals : 1;
+  const n = normalizeZero(val, dec);
   const cls = n >= hotTh ? 'is-hot' : n <= coolTh ? 'is-cool' : 'is-neutral';
   const sign = n > 0 ? '+' : '';
-  return '<span class="heat-cell ' + cls + '">' + sign + n.toFixed(1) + (unit || '') + '</span>';
+  return '<span class="heat-cell ' + cls + '">' + sign + n.toFixed(dec) + (unit || '') + '</span>';
 }
 
 export function renderUpcomingAuctionsTableHTML(upcoming) {

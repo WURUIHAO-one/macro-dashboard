@@ -34,8 +34,8 @@ export function renderLaborView(root) {
   const sahmBadge = sahmVal === null
     ? '<span class="status-stamp">待同步萨姆规则序列</span>'
     : sahmVal >= 0.5
-      ? '<span class="status-stamp is-hot">触及 0.50% 历史衰退预警线</span>'
-      : `<span class="status-stamp is-cool">低于 0.50% 预警线 (${formatSignedDelta(sahmVal - 0.5, 'pp', 2)})</span>`;
+      ? `<span class="status-stamp is-hot tabular">${escapeHtml(formatSignedDelta(sahmVal, 'pp', 2))} · 触及 0.50pp 历史衰退预警线</span>`
+      : `<span class="status-stamp is-cool tabular">${escapeHtml(formatSignedDelta(sahmVal, 'pp', 2))} · 低于 0.50pp 预警线 (${formatSignedDelta(sahmVal - 0.5, 'pp', 2)})</span>`;
 
   root.innerHTML =
     '<div class="view-header">' +
@@ -171,11 +171,11 @@ export function renderLaborView(root) {
   C.renderLineChart(document.getElementById('chart-labor-sahm'), {
     windowKey: state.timeWindow,
     height: 235,
-    leftUnit: '%',
+    leftUnit: 'pp',
     leftDecimals: 2,
     includeZero: true,
-    thresholds: [{ value: 0.50, label: '0.50% 萨姆衰退预警红线', tone: 'hot' }],
-    series: [{ key: 'SAHMREALTIME', name: '萨姆规则指标', data: sahm ? sahm.history : [], color: C.COLORS.vermilion, area: true, unit: '%', decimals: 2 }]
+    thresholds: [{ value: 0.50, label: '0.50pp 萨姆衰退预警红线', tone: 'hot' }],
+    series: [{ key: 'SAHMREALTIME', name: '萨姆规则指标', data: sahm ? sahm.history : [], color: C.COLORS.vermilion, area: true, unit: 'pp', decimals: 2 }]
   });
 
   // Draw ECI chart when details opened (and once initially)

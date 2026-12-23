@@ -284,7 +284,7 @@ class TestRegimeAndDivergenceRadar(unittest.TestCase):
         gdp: float,
         rrsfs_yoy: float,
     ) -> tuple[dict, dict, dict]:
-        dates = [f"2026-{m:02d}-01" for m in range(1, 13)]
+        dates = ["2025-11-01", "2025-12-01"] + [f"2026-{m:02d}-01" for m in range(1, 13)]
         inf_pce = fm.build_series_v2(
             series_id="PCE_CORE_YOY",
             name="Core PCE",
@@ -356,6 +356,8 @@ class TestRegimeAndDivergenceRadar(unittest.TestCase):
         self.assertAlmostEqual(reg["inflation_momentum_delta"], -0.40, places=2)
         self.assertEqual(reg["inflation_momentum_label"], "边际回落")
         self.assertEqual(reg["growth_momentum_label"], "边际加速")
+        # Verify INDPRO second-derivative (ind_3m_ann - ind_yoy) rather than raw ind_3m_ann (~+3.54% would push delta > +1.7pp)
+        self.assertAlmostEqual(reg["growth_momentum_delta"], 0.55, places=1)
 
         # Stagflation: contraction growth (Sahm 0.65, UNRATE 5.5, GDP -0.5) + hot sticky inflation (3.4%, 3M 3.9%)
         inf_s2, lab_s2, gr_s2 = self._build_regime_inputs(
@@ -1236,6 +1238,177 @@ class TestStagePagesCacheBusting(unittest.TestCase):
                 fh.write("\n// cache-bust-test\n")
             hash_c = sp.stage_site(src_copy, out_c)["assets_hash"]
             self.assertNotEqual(hash_c, hash_a)
+
+
+class TestV44FinancialArithmeticClosure(unittest.TestCase):
+    def test_median_cpi_uses_12m_yoy_fred_series_159(self) -> None:
+        src_path = os.path.join(ROOT_DIR, "scripts", "fetch_macro.py")
+        with open(src_path, "r", encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertIn('"MEDCPIM159SFRBCLE"', src)
+        # Ensure MEDCPIM158SFRBCLE is no longer fetched as primary FRED ID
+        self.assertNotIn('pick_source(\n        "MEDCPIM158SFRBCLE"', src)
+        self.assertNotIn('        "MEDCPIM158SFRBCLE",\n', src)
+
+    def test_cleveland_geometric_5y5y_and_pure_p_measure_slope(self) -> None:
+        exp5 = [("2026-11-01", 2.75), ("2026-12-01", 2.7883)]
+        exp10 = [("2026-11-01", 2.68), ("2026-12-01", 2.7044)]
+        fwd = fm.compute_cleveland_5y5y(exp5, exp10)
+        self.assertEqual(len(fwd), 2)
+        # Exact geometric 5Y5Y: ((1.027044^10 / 1.027883^5)^(1/5) - 1) * 100 = 2.6205%
+        self.assertAlmostEqual(fwd[-1]["value"], 2.6205, places=3)
+
+        exp2 = [{"date": "2026-11-01", "value": 2.95}, {"date": "2026-12-01", "value": 3.02}]
+        slope = fm.compute_infl_exp_slope(exp2, fwd)
+        self.assertEqual(len(slope), 2)
+        # 3.02 - 2.6205 = +0.40pp (pure P-measure slope, without +0.50pp TIPS liquidity spread)
+        self.assertAlmostEqual(slope[-1]["value"], 0.40, places=2)
+
+    def test_eia_seasonal_excludes_2021_01_01_iso_2020_w53_from_2021_2025_w52(self) -> None:
+        # Build synthetic weekly EIA series starting on Friday 2021-01-01 (ISO 2020-W53) with huge COVID outlier 485.46
+        pts: list[tuple[str, float]] = [("2021-01-01", 485.46)]
+        d = datetime.date(2021, 1, 8)
+        while d <= datetime.date(2026, 12, 18):
+            pts.append((d.isoformat(), 425.0))
+            d += datetime.timedelta(days=7)
+        inv = fm.compute_seasonal_inventory(
+            pts,
+            code="WCESTUS1",
+            name="Crude",
+            en_name="Crude",
+            source_url="https://www.eia.gov/dnav/pet/hist_xls/WCESTUS1w.xls",
+            ref_date=datetime.date(2026, 12, 22),
+        )
+        self.assertEqual(inv["status"], "ok")
+        self.assertEqual(inv["baseline_years"], [2021, 2022, 2023, 2024, 2025])
+        w52_rows = [r for r in inv["recent_52w"] if r["week"] == 52]
+        self.assertTrue(len(w52_rows) >= 1)
+        # 2021-01-01 (ISO 2020-W53) MUST NOT leak into 2021-2025 W52 max/avg!
+        for r in w52_rows:
+            self.assertAlmostEqual(r["max_5y"], 425.0, places=2)
+            self.assertAlmostEqual(r["avg_5y"], 425.0, places=2)
+
+    def test_indpro_second_derivative_momentum_in_regime_model(self) -> None:
+        dates = [
+            "2025-11-01", "2025-12-01",
+            "2026-01-01", "2026-02-01", "2026-03-01", "2026-04-01",
+            "2026-05-01", "2026-06-01", "2026-07-01", "2026-08-01",
+            "2026-09-01", "2026-10-01", "2026-11-01",
+        ]
+        # Build INDPRO with YoY = +1.84% (100.44 -> 102.29) and 3M SAAR = +0.20% (102.24 -> 102.29)
+        vals = [100.44, 100.6, 100.8, 101.0, 101.2, 101.4, 101.6, 101.8, 102.0, 102.24, 102.30, 102.42, 102.29]
+        ind_hist = [{"date": d, "value": v} for d, v in zip(dates, vals)]
+        ind_ym = {(int(d[:4]), int(d[5:7])): v for d, v in zip(dates, vals)}
+        ind_rates = fm.monthly_index_to_rates(ind_ym, None, "1900-01-01")
+        ind_series = fm.build_series_v2(
+            series_id="INDPRO",
+            name="INDPRO",
+            en_name="INDPRO",
+            pillar="growth",
+            tier="tier2",
+            priority="primary",
+            unit="index",
+            delta_unit="pts",
+            frequency="monthly",
+            source="FRED",
+            source_series="INDPRO",
+            direction_semantics="higher_is_stronger",
+            description="test",
+            thresholds=[],
+            history=ind_hist,
+            yoy=ind_rates["history_yoy"][-1]["value"],
+            ann_3m=ind_rates["history_3m_ann"][-1]["value"],
+        )
+        # Guardrail #1: unit stays 'index' and value stays raw 102.29, with yoy/ann_3m populated on latest
+        self.assertEqual(ind_series["unit"], "index")
+        self.assertAlmostEqual(ind_series["latest"]["value"], 102.29, places=2)
+        self.assertAlmostEqual(ind_series["latest"]["yoy"], 1.84, places=2)
+        self.assertAlmostEqual(ind_series["latest"]["ann_3m"], 0.20, places=2)
+
+        inf_empty = {"history": [], "latest": {}}
+        reg = fm.compute_regime_model(
+            {"PCE_CORE_YOY": inf_empty, "CPI_CORE_YOY": inf_empty, "TRIMMED_PCE": inf_empty, "MEDIAN_CPI": inf_empty},
+            {"SAHMREALTIME": inf_empty, "UNRATE": inf_empty, "CCSA": inf_empty},
+            {
+                "INDPRO": ind_series,
+                "RRSFS": {"history": [], "latest": {"yoy": 1.0, "ann_3m": -0.65}},       # -1.65pp
+                "GDPNOW": {"history": [], "latest": {"value": 1.47}},
+                "GDP_REAL_QOQ_SAAR": {"history": [], "latest": {"value": 4.30}},         # -2.83pp
+            },
+            "2026-12-22",
+        )
+        # (-1.65 + (0.20 - 1.84) + (-2.83)) / 3 = -2.04pp
+        self.assertAlmostEqual(reg["growth_momentum_delta"], -2.04, places=2)
+
+    def test_cot_pct_oi_percentile_3y_diverges_from_contracts_when_oi_grows(self) -> None:
+        # Simulate 120 weeks where OI doubles from 3M to 6M while lev_net doubles proportionally (-300k -> -600k):
+        # Contracts percentile is extreme low (~0.8%), whereas % OI stays constant (-10% -> ~50-100% depending on tie)
+        d0 = datetime.date(2024, 1, 2)
+        contracts_pts: list[tuple[str, float]] = []
+        pct_oi_pts: list[tuple[str, float]] = []
+        for i in range(120):
+            dt = (d0 + datetime.timedelta(days=7 * i)).isoformat()
+            oi = 3_000_000 + i * 25_000
+            # Net contracts get progressively more negative, but % OI actually improves from -15% toward -10%
+            pct_oi = -15.0 + (i / 119.0) * 5.0
+            net = oi * (pct_oi / 100.0)
+            contracts_pts.append((dt, net))
+            pct_oi_pts.append((dt, round(pct_oi, 2)))
+        p_contracts = fm._cot_percentile_3y(contracts_pts)
+        p_pct_oi = fm._cot_percentile_3y(pct_oi_pts)
+        self.assertIsNotNone(p_contracts)
+        self.assertIsNotNone(p_pct_oi)
+        self.assertLess(p_contracts, 15.0)
+        self.assertGreater(p_pct_oi, 95.0)
+
+    def test_monthly_skipped_month_sets_delta_span_months(self) -> None:
+        # Simulate BLS 2025-10 shutdown gap: 2026-09-01 -> 2026-11-01 (61 days > 45 days -> delta_span_months = 2)
+        s_gap = fm.build_series_v2(
+            series_id="CPI_YOY",
+            name="CPI",
+            en_name="CPI",
+            pillar="inflation",
+            tier="tier1",
+            priority="primary",
+            unit="%",
+            delta_unit="pp",
+            frequency="monthly",
+            source="BLS",
+            source_series="CUUR0000SA0",
+            direction_semantics="higher_is_hotter",
+            description="test",
+            thresholds=[],
+            history=[
+                {"date": "2026-08-01", "value": 3.50},
+                {"date": "2026-09-01", "value": 3.74},
+                {"date": "2026-11-01", "value": 3.68},
+            ],
+        )
+        self.assertEqual(s_gap["latest"].get("delta_span_months"), 2)
+        self.assertAlmostEqual(s_gap["latest"]["delta"], -0.06, places=2)
+
+        # Normal consecutive monthly series (31 days <= 45 days) MUST NOT set delta_span_months
+        s_norm = fm.build_series_v2(
+            series_id="CPI_YOY",
+            name="CPI",
+            en_name="CPI",
+            pillar="inflation",
+            tier="tier1",
+            priority="primary",
+            unit="%",
+            delta_unit="pp",
+            frequency="monthly",
+            source="BLS",
+            source_series="CUUR0000SA0",
+            direction_semantics="higher_is_hotter",
+            description="test",
+            thresholds=[],
+            history=[
+                {"date": "2026-10-01", "value": 3.70},
+                {"date": "2026-11-01", "value": 3.68},
+            ],
+        )
+        self.assertNotIn("delta_span_months", s_norm["latest"])
 
 
 if __name__ == "__main__":
