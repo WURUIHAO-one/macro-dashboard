@@ -8,6 +8,8 @@ import {
   readingGuideHTML,
   renderUpcomingAuctionsTableHTML,
   normalizeScheduleEvents,
+  compareCalendarEvents,
+  renderTierBadgeHTML,
   getEventTimestampMs,
   formatCountdown,
   routeForIndicator
@@ -61,24 +63,80 @@ export function renderCalendarView(root) {
   const allEvents = normalizeScheduleEvents();
   const calDegrade = getCalendarConsensusDegradation();
 
-  const filtered = allEvents.filter((ev) => {
+  const tierFiltered = allEvents.filter((ev) => {
     if (state.calTier === '1' && ev.tier !== 1) return false;
     if (state.calTier === '2' && ev.tier !== 2) return false;
-    if (state.calStatus === 'upcoming' && ev.status !== 'upcoming') return false;
-    if (state.calStatus === 'released' && ev.status !== 'released') return false;
     return true;
-  }).sort((a, b) => {
-    const ma = getEventTimestampMs(a);
-    const mb = getEventTimestampMs(b);
-    if (Number.isFinite(ma) && Number.isFinite(mb)) return ma - mb;
-    return String(a.release_et || a.period).localeCompare(String(b.release_et || b.period));
   });
+
+  // Upcoming events: ascending chronological order (soonest catalyst first)
+  const upcomingEvents = tierFiltered
+    .filter((ev) => ev.status === 'upcoming')
+    .sort((a, b) => compareCalendarEvents(a, b, 'asc'));
+
+  // Released events: reverse chronological order (newest released first; tie-breaker tier1 > tier2 > tier3)
+  const releasedEvents = tierFiltered
+    .filter((ev) => ev.status === 'released')
+    .sort((a, b) => compareCalendarEvents(a, b, 'desc'));
+
+  const totalShown = state.calStatus === 'upcoming'
+    ? upcomingEvents.length
+    : (state.calStatus === 'released' ? releasedEvents.length : upcomingEvents.length + releasedEvents.length);
+
+  const renderLedgerTable = (rows, groupId) => (
+    '<div class="table-scroll"><table class="ledger-table cal-ledger-table" data-cal-group="' + escapeHtml(groupId) + '">' +
+    '<thead><tr>' +
+    '<th>级别</th>' +
+    '<th>发布时间 (' + (state.tz === 'ET' ? 'ET 主显' : 'BJT 主显') + ')</th>' +
+    '<th>指标与数据期</th>' +
+    '<th>前值</th>' +
+    '<th>一致预期 / 模型锚</th>' +
+    '<th class="is-num">公布值 · 预期差 / 倒计时</th>' +
+    '</tr></thead>' +
+    '<tbody>' +
+    rows.map((ev) => renderCalendarRow(ev)).join('') +
+    '</tbody></table></div>'
+  );
+
+  let tablesHTML = '';
+  if (totalShown === 0) {
+    tablesHTML = '<div class="chart-empty"><div class="chart-empty-title">当前筛选条件下暂无事件</div><div class="chart-empty-sub">请放宽级别或状态筛选条件。</div></div>';
+  } else if (state.calStatus === 'upcoming') {
+    tablesHTML = renderLedgerTable(upcomingEvents, 'upcoming');
+  } else if (state.calStatus === 'released') {
+    tablesHTML = renderLedgerTable(releasedEvents, 'released');
+  } else {
+    const parts = [];
+    if (upcomingEvents.length > 0) {
+      parts.push(
+        '<div class="cal-group-block" id="cal-group-upcoming">' +
+        '<div class="cal-group-head">' +
+        '<h3 class="cal-group-title">即将发布</h3>' +
+        '<span class="cal-group-meta tabular">' + upcomingEvents.length + ' 项 · 按发布时间正序（最近催化置顶）</span>' +
+        '</div>' +
+        renderLedgerTable(upcomingEvents, 'upcoming') +
+        '</div>'
+      );
+    }
+    if (releasedEvents.length > 0) {
+      parts.push(
+        '<div class="cal-group-block" id="cal-group-released">' +
+        '<div class="cal-group-head">' +
+        '<h3 class="cal-group-title">已发布历史</h3>' +
+        '<span class="cal-group-meta tabular">' + releasedEvents.length + ' 项 · 按发布时间倒序（最新落地置顶）</span>' +
+        '</div>' +
+        renderLedgerTable(releasedEvents, 'released') +
+        '</div>'
+      );
+    }
+    tablesHTML = parts.join('');
+  }
 
   root.innerHTML =
     '<div class="view-header">' +
     '<div>' +
     '<h2 class="view-title">宏观催化事件日历</h2>' +
-    '<p class="view-lead">按波动等级筛选 Tier 1 核弹级（FOMC · CPI · NFP · PCE）与常规发布排期，集成官方前值、华尔街一致预期、克利夫兰联储 Nowcast 模型锚与落地预期差。</p>' +
+    '<p class="view-lead">按波动等级筛选 Tier 1 核弹级（FOMC · CPI · NFP · PCE）与 Tier 2 重要指标（GDP · PPI · 周度初请失业金 · ECI），集成官方前值、华尔街一致预期、克利夫兰联储 Nowcast 模型锚与落地预期差。</p>' +
     '</div>' +
     '</div>' +
 
@@ -94,7 +152,7 @@ export function renderCalendarView(root) {
     '<div class="segmented-control" id="cal-tier-ctrl">' +
     '<button type="button" class="seg-btn' + (state.calTier === 'all' ? ' is-active' : '') + '" data-tier="all">全部级别</button>' +
     '<button type="button" class="seg-btn' + (state.calTier === '1' ? ' is-active' : '') + '" data-tier="1">Tier 1 核弹级</button>' +
-    '<button type="button" class="seg-btn' + (state.calTier === '2' ? ' is-active' : '') + '" data-tier="2">Tier 2 常规级</button>' +
+    '<button type="button" class="seg-btn' + (state.calTier === '2' ? ' is-active' : '') + '" data-tier="2">Tier 2 重要</button>' +
     '</div>' +
     '<div class="segmented-control" id="cal-status-ctrl">' +
     '<button type="button" class="seg-btn' + (state.calStatus === 'all' ? ' is-active' : '') + '" data-st="all">全部状态</button>' +
@@ -102,23 +160,10 @@ export function renderCalendarView(root) {
     '<button type="button" class="seg-btn' + (state.calStatus === 'released' ? ' is-active' : '') + '" data-st="released">已发布</button>' +
     '</div>' +
     '</div>' +
-    '<span class="filter-count tabular">共显示 <strong>' + filtered.length + '</strong> 条排期 · 主显时区：' + (state.tz === 'ET' ? '美东 ET' : '北京 BJT') + '</span>' +
+    '<span class="filter-count tabular">共显示 <strong>' + totalShown + '</strong> 条排期 · 主显时区：' + (state.tz === 'ET' ? '美东 ET' : '北京 BJT') + '</span>' +
     '</div>' +
 
-    (filtered.length === 0
-      ? '<div class="chart-empty"><div class="chart-empty-title">当前筛选条件下暂无事件</div><div class="chart-empty-sub">请放宽级别或状态筛选条件。</div></div>'
-      : '<div class="table-scroll"><table class="ledger-table cal-ledger-table">' +
-        '<thead><tr>' +
-        '<th>级别</th>' +
-        '<th>发布时间 (' + (state.tz === 'ET' ? 'ET 主显' : 'BJT 主显') + ')</th>' +
-        '<th>指标与数据期</th>' +
-        '<th>前值</th>' +
-        '<th>一致预期 / 模型锚</th>' +
-        '<th class="is-num">公布值 · 预期差 / 倒计时</th>' +
-        '</tr></thead>' +
-        '<tbody>' +
-        filtered.map((ev) => renderCalendarRow(ev)).join('') +
-        '</tbody></table></div>') +
+    tablesHTML +
 
     // Linked Upcoming Treasury Auctions & Settlement Drain Calendar (v2.1)
     renderCalendarTreasurySectionHTML();
@@ -186,7 +231,10 @@ function renderCalendarRow(ev) {
 
   let actualCell;
   if (isUpcoming) {
-    actualCell = '<span class="status-stamp is-' + (ev.tier === 1 ? 'hot' : 'anchor') + ' tabular">' + escapeHtml(formatCountdown(ms)) + '</span>';
+    const isPendingSync = Number.isFinite(ms) && ms <= Date.now();
+    const stampTone = isPendingSync ? 'warn' : (ev.tier === 1 ? 'hot' : 'anchor');
+    const titleAttr = isPendingSync ? ' title="官方已到发布窗口，等待官方数据源入库同步"' : '';
+    actualCell = '<span class="status-stamp is-' + stampTone + ' tabular"' + titleAttr + '>' + escapeHtml(formatCountdown(ms)) + '</span>';
   } else {
     const surpTone = ev.surprise_tone === 'hot' ? 'hot' : (ev.surprise_tone === 'cool' ? 'cool' : 'inline');
     actualCell =
@@ -197,8 +245,11 @@ function renderCalendarRow(ev) {
   }
 
   return (
-    '<tr class="' + (isUpcoming ? 'cal-row-upcoming ' : '') + (ev.tier === 1 ? 'cal-row-tier1' : '') + '">' +
-    '<td class="cal-col-tier"><span class="tier-tag' + (ev.tier === 2 ? ' is-tier2' : '') + '">Tier ' + ev.tier + '</span></td>' +
+    '<tr class="' + (isUpcoming ? 'cal-row-upcoming ' : 'cal-row-released ') + (ev.tier === 1 ? 'cal-row-tier1' : '') + '"' +
+    ' data-event-id="' + escapeHtml(ev.id || '') + '"' +
+    ' data-status="' + escapeHtml(ev.status || '') + '"' +
+    ' data-tier="' + escapeHtml(String(ev.tier || 2)) + '">' +
+    '<td class="cal-col-tier">' + renderTierBadgeHTML(ev.tier) + '</td>' +
     '<td class="tabular cal-col-time"><strong>' + escapeHtml(primaryT) + '</strong>' + (secondaryT ? '<span class="cal-sub-time">' + escapeHtml(secondaryT) + '</span>' : '') + '</td>' +
     '<td class="cal-col-ind"><a class="cal-ind-link" href="#' + targetRoute + '">' + escapeHtml(ev.title || ev.indicator) + '</a>' +
     '<span class="cal-sub-time">' +

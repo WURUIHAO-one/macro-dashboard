@@ -41,6 +41,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from typing import Any
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -2927,6 +2928,7 @@ def fetch_forexfactory_calendar() -> tuple[dict[tuple[str, str], dict[str, Any]]
         (re.compile(r"^ppi\s+y/y$", re.I), "PPI", "headline_yoy"),
         (re.compile(r"^(?:advance|prelim|final)\s+gdp\s+q/q$", re.I), "GDP", "qoq_saar"),
         (re.compile(r"^employment\s+cost\s+index\s+q/q$", re.I), "ECI", "qoq"),
+        (re.compile(r"^unemployment\s+claims$", re.I), "ICSA", "claims"),
     ]
 
     grouped: dict[tuple[str, str], dict[str, Any]] = {}
@@ -2963,8 +2965,11 @@ def fetch_forexfactory_calendar() -> tuple[dict[tuple[str, str], dict[str, Any]]
                 ind, subkey = matched_key
                 bucket = grouped.setdefault(
                     (ind, date_str),
-                    {"forecasts": {}, "previous": {}, "raw_titles": []},
+                    {"forecasts": {}, "previous": {}, "raw_titles": [], "raw_date": ""},
                 )
+                raw_date = str(item.get("date") or "").strip()
+                if raw_date and not bucket.get("raw_date"):
+                    bucket["raw_date"] = raw_date
                 fcst = str(item.get("forecast") or "").strip()
                 prev = str(item.get("previous") or "").strip()
                 if fcst:
@@ -3089,6 +3094,502 @@ def fetch_bea_nipa(min_year: int) -> dict[str, dict[str, float]]:
         if "nipadataq.txt" in names:
             parse_lines(zf.read(names["nipadataq.txt"]), targets_q)
     return result
+
+
+def fetch_bea_api_nipa(api_key: str, min_year: int) -> dict[str, dict[str, float]]:
+    """Fetch official BEA NIPA JSON API (T20804 monthly PCE & T10101 quarterly Real GDP) when BEA_API_KEY is set."""
+    if not api_key:
+        return {}
+    years = ",".join(str(y) for y in range(min_year, TODAY_UTC.year + 1))
+    result: dict[str, dict[str, float]] = {}
+    queries = [
+        ("T20804", "M", {"DPCERG", "DPCCRG", "IA001260", "DGDSRG", "DSERRG", "DFXARG", "DNRGRG", "DHSGRG", "DPCXRG"}),
+        ("T10101", "Q", {"A191RL"}),
+    ]
+    for table_name, freq, wanted in queries:
+        params = urllib.parse.urlencode(
+            {
+                "UserID": api_key,
+                "method": "GetData",
+                "DataSetName": "NIPA",
+                "TableName": table_name,
+                "Frequency": freq,
+                "Year": years,
+                "ResultFormat": "JSON",
+            }
+        )
+        raw = http_get(f"https://apps.bea.gov/api/data/?{params}", timeout=25, retries=1)
+        doc = json.loads(raw.decode("utf-8"))
+        rows = (((doc.get("BEAAPI") or {}).get("Results") or {}).get("Data")) or []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            code = str(row.get("SeriesCode") or "").strip()
+            if code not in wanted:
+                continue
+            period = str(row.get("TimePeriod") or "").strip()
+            val = safe_float(row.get("DataValue"))
+            if period and val is not None:
+                result.setdefault(code, {})[period] = val
+    return result
+
+
+_BEA_MONTH_MAP = {
+    "january": 1, "february": 2, "march": 3, "april": 4, "may": 5, "june": 6,
+    "july": 7, "august": 8, "september": 9, "october": 10, "november": 11, "december": 12,
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "jun": 6, "jul": 7, "aug": 8,
+    "sep": 9, "sept": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+
+
+def _strip_html_text(raw_html: str) -> str:
+    txt = re.sub(r"<script[^>]*>.*?</script>", " ", raw_html, flags=re.S | re.I)
+    txt = re.sub(r"<style[^>]*>.*?</style>", " ", txt, flags=re.S | re.I)
+    txt = re.sub(r"<[^>]+>", " ", txt)
+    txt = html.unescape(txt)
+    txt = txt.replace("\u2013", "-").replace("\u2014", "-").replace("\u2212", "-")
+    return re.sub(r"\s+", " ", txt).strip()
+
+
+def _parse_direction_pct(direction: str | None, num_s: str | None) -> float | None:
+    if direction and re.search(r"unchanged|flat|no\s+change", direction, re.I):
+        return 0.0
+    v = safe_float(num_s)
+    if v is None:
+        return None
+    if direction and re.search(r"decreas|declin|fell|drop|contract", direction, re.I):
+        return clean_zero(-abs(v))
+    return clean_zero(v)
+
+
+def parse_bea_pce_release_html(
+    raw_html: str,
+    period: str,
+    pub_utc: str | None = None,
+    url: str | None = None,
+) -> dict[str, Any] | None:
+    """Parse official BEA Personal Income and Outlays press release HTML for headline/core PCE MoM & YoY."""
+    text = _strip_html_text(raw_html)
+    if not text:
+        return None
+
+    def _extract_pair(section_pat: str) -> tuple[float | None, float | None]:
+        m_sec = re.search(section_pat, text, re.I)
+        if not m_sec:
+            return None, None
+        window = text[m_sec.start() : m_sec.start() + 520]
+        m_hl = re.search(
+            r"PCE\s+price\s+index(?:\s+for\s+[A-Za-z]+)?\s+(?:(was\s+unchanged)|(?:(increased|decreased|rose|fell|declined)\s+(?:by\s+)?([+-]?\d+(?:\.\d+)?)\s*percent))",
+            window,
+            re.I,
+        )
+        m_core = re.search(
+            r"Excluding\s+food\s+and\s+energy,\s+the\s+PCE\s+price\s+index\s+(?:(was\s+unchanged)|(?:(increased|decreased|rose|fell|declined)\s+(?:by\s+)?([+-]?\d+(?:\.\d+)?)\s*percent))",
+            window,
+            re.I,
+        )
+        hl_v = _parse_direction_pct(m_hl.group(1) or m_hl.group(2), m_hl.group(3)) if m_hl else None
+        core_v = _parse_direction_pct(m_core.group(1) or m_core.group(2), m_core.group(3)) if m_core else None
+        return hl_v, core_v
+
+    h_mom, c_mom = _extract_pair(r"From\s+the\s+preceding\s+month")
+    h_yoy, c_yoy = _extract_pair(r"From\s+the\s+same\s+month\s+one\s+year\s+ago")
+
+    if all(v is None for v in (h_mom, c_mom, h_yoy, c_yoy)):
+        return None
+    return {
+        "period": period,
+        "headline_mom": h_mom,
+        "core_mom": c_mom,
+        "headline_yoy": h_yoy,
+        "core_yoy": c_yoy,
+        "pub_utc": pub_utc,
+        "url": url,
+        "source": "BEA",
+    }
+
+
+def parse_bea_gdp_release_html(
+    raw_html: str,
+    period: str,
+    estimate_stage: str,
+    pub_utc: str | None = None,
+    url: str | None = None,
+) -> dict[str, Any] | None:
+    """Parse official BEA GDP press release HTML for Real GDP QoQ SAAR, prior estimate, and prior quarter."""
+    text = _strip_html_text(raw_html)
+    if not text:
+        return None
+
+    m_cur = re.search(
+        r"Real\s+gross\s+domestic\s+product\s*\(GDP\)\s+(?:(was\s+unchanged)|(?:(increased|decreased|declined|contracted)\s+at\s+an\s+annual\s+rate\s+of\s+([+-]?\d+(?:\.\d+)?)\s*percent))",
+        text,
+        re.I,
+    )
+    if not m_cur:
+        return None
+    saar = _parse_direction_pct(m_cur.group(1) or m_cur.group(2), m_cur.group(3))
+    if saar is None:
+        return None
+
+    prev_q_saar: float | None = None
+    m_pq = re.search(
+        r"In\s+the\s+(?:first|second|third|fourth)\s+quarter,\s+real\s+GDP\s+(?:(was\s+unchanged)|(?:(increased|decreased|declined|contracted)\s+([+-]?\d+(?:\.\d+)?)\s*percent))",
+        text,
+        re.I,
+    )
+    if m_pq:
+        prev_q_saar = _parse_direction_pct(m_pq.group(1) or m_pq.group(2), m_pq.group(3))
+
+    prior_est_saar: float | None = None
+    if estimate_stage in {"second", "third"}:
+        prior_word = "second" if estimate_stage == "third" else "advance"
+        if re.search(rf"same\s+rate\s+as\s+in\s+the\s+{prior_word}\s+estimate", text, re.I):
+            prior_est_saar = saar
+        else:
+            m_pe = re.search(
+                rf"In\s+the\s+{prior_word}\s+estimate,\s+(?:the\s+(?:increase|decrease)\s+in\s+real\s+GDP\s+was|real\s+GDP\s+(?:increased|decreased))\s+([+-]?\d+(?:\.\d+)?)\s*percent",
+                text,
+                re.I,
+            )
+            if m_pe:
+                prior_est_saar = _parse_direction_pct(m_pe.group(0), m_pe.group(1))
+
+    return {
+        "period": period,
+        "estimate_stage": estimate_stage,
+        "qoq_saar": saar,
+        "prior_estimate_saar": prior_est_saar,
+        "prev_quarter_saar": prev_q_saar,
+        "pub_utc": pub_utc,
+        "url": url,
+        "source": "BEA",
+    }
+
+
+def parse_bea_rss_xml(raw_xml: bytes) -> list[dict[str, Any]]:
+    """Parse official BEA RSS XML (https://apps.bea.gov/rss/rss.xml) for PCE and GDP release items."""
+    root = ET.fromstring(raw_xml)
+    out: list[dict[str, Any]] = []
+    q_ord_map = {"1st": 1, "first": 1, "2nd": 2, "second": 2, "3rd": 3, "third": 3, "4th": 4, "fourth": 4}
+    for item in root.findall(".//item"):
+        title = (item.findtext("title") or "").strip()
+        link = (item.findtext("link") or "").strip()
+        pub_raw = (item.findtext("pubDate") or "").strip()
+        desc = (item.findtext("description") or "").strip()
+        pub_utc: str | None = None
+        if pub_raw:
+            try:
+                dt = email.utils.parsedate_to_datetime(pub_raw)
+                if dt.tzinfo is not None:
+                    pub_utc = dt.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                else:
+                    pub_utc = dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+            except Exception:
+                pub_utc = None
+
+        m_pce = re.search(r"Personal\s+Income\s+and\s+Outlays,\s+([A-Za-z]+)\s+(\d{4})", title, re.I)
+        if m_pce:
+            mo = _BEA_MONTH_MAP.get(m_pce.group(1).lower())
+            yr = int(m_pce.group(2))
+            if mo:
+                out.append(
+                    {
+                        "kind": "PCE",
+                        "period": f"{yr:04d}-{mo:02d}",
+                        "estimate_stage": "monthly",
+                        "title": title,
+                        "link": link,
+                        "pub_utc": pub_utc,
+                        "description": desc,
+                    }
+                )
+            continue
+
+        m_gdp = re.search(
+            r"(?:Gross\s+Domestic\s+Product|GDP)\b.*?\((Advance|Second|Third)\s+Estimate\).*?(1st|2nd|3rd|4th|First|Second|Third|Fourth)\s+Quarter\s+(\d{4})",
+            title,
+            re.I,
+        )
+        if m_gdp:
+            stage = m_gdp.group(1).lower()
+            q_num = q_ord_map.get(m_gdp.group(2).lower())
+            yr = int(m_gdp.group(3))
+            if q_num:
+                out.append(
+                    {
+                        "kind": "GDP",
+                        "period": f"{yr:04d} Q{q_num}",
+                        "estimate_stage": stage,
+                        "title": title,
+                        "link": link,
+                        "pub_utc": pub_utc,
+                        "description": desc,
+                    }
+                )
+    return out
+
+
+def fetch_bea_official_releases() -> dict[str, Any]:
+    """Fetch keyless official BEA RSS + press release HTML for zero-delay PCE & GDP release confirmation."""
+    res: dict[str, Any] = {"pce": {}, "gdp": {}, "rss_ok": False}
+    raw_rss = http_get("https://apps.bea.gov/rss/rss.xml", timeout=20, retries=1)
+    items = parse_bea_rss_xml(raw_rss)
+    res["rss_ok"] = True
+    pce_seen = 0
+    gdp_seen = 0
+    for it in items:
+        kind = it["kind"]
+        link = it.get("link") or ""
+        if kind == "PCE" and pce_seen < 2 and it["period"] not in res["pce"]:
+            pce_seen += 1
+            parsed = None
+            if link.startswith("https://"):
+                try:
+                    raw_html = http_get(link, timeout=20, retries=1).decode("utf-8", errors="ignore")
+                    parsed = parse_bea_pce_release_html(raw_html, it["period"], it.get("pub_utc"), link)
+                except Exception:
+                    parsed = None
+            if parsed is None and it.get("description"):
+                parsed = parse_bea_pce_release_html(it["description"], it["period"], it.get("pub_utc"), link)
+            if parsed:
+                res["pce"][it["period"]] = parsed
+        elif kind == "GDP" and gdp_seen < 3:
+            key = (it["period"], it["estimate_stage"])
+            if key in res["gdp"]:
+                continue
+            gdp_seen += 1
+            parsed = None
+            if link.startswith("https://"):
+                try:
+                    raw_html = http_get(link, timeout=20, retries=1).decode("utf-8", errors="ignore")
+                    parsed = parse_bea_gdp_release_html(raw_html, it["period"], it["estimate_stage"], it.get("pub_utc"), link)
+                except Exception:
+                    parsed = None
+            if parsed is None and it.get("description"):
+                parsed = parse_bea_gdp_release_html(it["description"], it["period"], it["estimate_stage"], it.get("pub_utc"), link)
+            if parsed:
+                res["gdp"][key] = parsed
+    return res
+
+
+def parse_dol_claims_text(text: str, default_year: int | None = None) -> dict[str, Any] | None:
+    """Parse official DOL Weekly Unemployment Insurance Claims text (data.pdf or RSS) into structured K figures."""
+    clean = re.sub(r"\s+", " ", text or "").strip()
+    if not clean:
+        return None
+
+    rel_date: datetime.date | None = None
+    m_rel = re.search(
+        r"(?:Monday|Tuesday|Wednesday|Thursday|Friday),\s+([A-Za-z]+)\s+(\d{1,2}),\s+(\d{4})",
+        clean,
+        re.I,
+    )
+    if m_rel:
+        mo = _BEA_MONTH_MAP.get(m_rel.group(1).lower())
+        if mo:
+            try:
+                rel_date = datetime.date(int(m_rel.group(3)), mo, int(m_rel.group(2)))
+            except ValueError:
+                rel_date = None
+
+    ref_year = rel_date.year if rel_date else (default_year or TODAY_UTC.year)
+
+    def _infer_week_date(month_name: str, day_str: str) -> str | None:
+        mo = _BEA_MONTH_MAP.get(month_name.lower())
+        if not mo:
+            return None
+        dy = int(day_str)
+        yr = ref_year
+        if rel_date and mo == 12 and rel_date.month == 1:
+            yr = rel_date.year - 1
+        try:
+            return datetime.date(yr, mo, dy).isoformat()
+        except ValueError:
+            return None
+
+    m_ic = re.search(
+        r"week\s+ending\s+([A-Za-z]+)\s+(\d{1,2}),\s+the\s+advance\s+figure\s+for\s+seasonally\s+adjusted\s+initial\s+claims\s+was\s+([\d,]+)",
+        clean,
+        re.I,
+    )
+    if not m_ic:
+        return None
+    ic_week = _infer_week_date(m_ic.group(1), m_ic.group(2))
+    ic_raw = safe_float(m_ic.group(3))
+    if not ic_week or ic_raw is None:
+        return None
+    ic_k = clean_zero(ic_raw / 1000.0, 1)
+
+    prev_ic_k: float | None = None
+    m_prev_unrev = re.search(r"previous\s+week(?:'s|’s)\s+unrevised\s+level\s+of\s+([\d,]+)", clean, re.I)
+    m_prev_rev = re.search(
+        r"previous\s+week(?:'s|’s)\s+level\s+was\s+revised\s+(?:up|down)\s+by\s+[\d,]+\s+from\s+[\d,]+\s+to\s+([\d,]+)",
+        clean,
+        re.I,
+    )
+    if m_prev_rev:
+        pv = safe_float(m_prev_rev.group(1))
+        if pv is not None:
+            prev_ic_k = clean_zero(pv / 1000.0, 1)
+    elif m_prev_unrev:
+        pv = safe_float(m_prev_unrev.group(1))
+        if pv is not None:
+            prev_ic_k = clean_zero(pv / 1000.0, 1)
+
+    cc_week: str | None = None
+    cc_k: float | None = None
+    m_cc = re.search(
+        r"seasonally\s+adjusted\s+insured\s+unemployment\s+during\s+the\s+week\s+ending\s+([A-Za-z]+)\s+(\d{1,2})\s+was\s+([\d,]+)",
+        clean,
+        re.I,
+    )
+    if m_cc:
+        cc_week = _infer_week_date(m_cc.group(1), m_cc.group(2))
+        cc_raw = safe_float(m_cc.group(3))
+        if cc_week and cc_raw is not None:
+            cc_k = clean_zero(cc_raw / 1000.0, 0)
+
+    return {
+        "release_date": rel_date.isoformat() if rel_date else None,
+        "initial_week_ending": ic_week,
+        "initial_claims_k": ic_k,
+        "previous_initial_claims_k": prev_ic_k,
+        "continued_week_ending": cc_week,
+        "continued_claims_k": cc_k,
+        "source": "DOL",
+    }
+
+
+def parse_dol_claims_pdf(raw_pdf: bytes, default_year: int | None = None) -> dict[str, Any] | None:
+    """Extract official weekly claims from DOL data.pdf using stdlib zlib only."""
+    for st in re.findall(rb"stream\r?\n(.*?)\r?\nendstream", raw_pdf, re.S)[:8]:
+        try:
+            dec = zlib.decompress(st).decode("latin1", errors="ignore")
+        except Exception:
+            continue
+        joined = "".join(re.findall(r"\(([^()]*)\)", dec))
+        if "seasonally adjusted initial claims" in joined.lower():
+            parsed = parse_dol_claims_text(joined, default_year=default_year)
+            if parsed:
+                return parsed
+    return None
+
+
+def fetch_dol_weekly_claims() -> dict[str, Any] | None:
+    """Fetch zero-delay official DOL Weekly Initial & Continued Claims (data.pdf primary, RSS fallback)."""
+    try:
+        raw_pdf = http_get("https://www.dol.gov/ui/data.pdf", timeout=20, retries=1)
+        parsed = parse_dol_claims_pdf(raw_pdf)
+        if parsed:
+            return parsed
+    except Exception:
+        pass
+    try:
+        raw_rss = http_get("https://www.dol.gov/rss/releases.xml", timeout=20, retries=1)
+        root = ET.fromstring(raw_rss)
+        for item in root.findall(".//item"):
+            title = (item.findtext("title") or "").strip()
+            if "unemployment insurance weekly claims" in title.lower():
+                pub_raw = (item.findtext("pubDate") or "").strip()
+                def_yr = TODAY_UTC.year
+                if pub_raw:
+                    try:
+                        def_yr = email.utils.parsedate_to_datetime(pub_raw).year
+                    except Exception:
+                        pass
+                desc = _strip_html_text(item.findtext("description") or "")
+                parsed = parse_dol_claims_text(desc, default_year=def_yr)
+                if parsed:
+                    return parsed
+    except Exception:
+        pass
+    return None
+
+
+def select_freshest_monthly_ym(
+    bea_ym: dict[tuple[int, int], float],
+    fred_ym: dict[tuple[int, int], float],
+    bea_code: str,
+    fred_code: str,
+) -> tuple[dict[tuple[int, int], float], str, str]:
+    """Choose the fresher official monthly source; BEA NIPA wins ties for zero-lag & revision consistency."""
+    bea_max = max(bea_ym.keys()) if bea_ym else None
+    fred_max = max(fred_ym.keys()) if fred_ym else None
+    if bea_max is not None and (fred_max is None or bea_max >= fred_max):
+        return bea_ym, "BEA", bea_code
+    if fred_max is not None:
+        return fred_ym, "FRED", fred_code
+    return {}, "BEA", bea_code
+
+
+def select_freshest_quarterly_pts(
+    bea_q_pts: list[tuple[str, float]],
+    fred_q_pts: list[tuple[str, float]],
+    bea_gdp_releases: dict[tuple[str, str], dict[str, Any]] | None = None,
+    cutoff: str = HISTORY_CUTOFF_5Y,
+) -> tuple[list[dict[str, Any]], str, str]:
+    """Choose fresher quarterly GDP source (BEA NIPA wins ties) and apply any newer official BEA press release."""
+    bea_hist = dedupe_sort_points(bea_q_pts, cutoff) if bea_q_pts else []
+    fred_hist = dedupe_sort_points(fred_q_pts, cutoff) if fred_q_pts else []
+    bea_max = bea_hist[-1]["date"] if bea_hist else ""
+    fred_max = fred_hist[-1]["date"] if fred_hist else ""
+    if bea_hist and bea_max >= fred_max:
+        chosen, src, code = list(bea_hist), "BEA", "A191RL"
+    elif fred_hist:
+        chosen, src, code = list(fred_hist), "FRED", "A191RL1Q225SBEA"
+    else:
+        chosen, src, code = [], "BEA", "A191RL"
+
+    if bea_gdp_releases:
+        q_to_m = {"1": "01", "2": "04", "3": "07", "4": "10"}
+        stage_rank = {"advance": 1, "second": 2, "third": 3}
+        best_by_q: dict[str, tuple[int, float]] = {}
+        for (per, stage), info in bea_gdp_releases.items():
+            m_q = re.match(r"^(\d{4})\s+Q([1-4])$", str(per or "").strip())
+            saar = safe_float((info or {}).get("qoq_saar"))
+            if not m_q or saar is None:
+                continue
+            q_iso = f"{m_q.group(1)}-{q_to_m[m_q.group(2)]}-01"
+            rk = stage_rank.get(str(stage).lower(), 0)
+            if q_iso not in best_by_q or rk >= best_by_q[q_iso][0]:
+                best_by_q[q_iso] = (rk, clean_zero(saar, 1))
+        if best_by_q:
+            by_date = {p["date"]: float(p["value"]) for p in chosen}
+            changed = False
+            for q_iso, (_, saar_v) in best_by_q.items():
+                if q_iso not in by_date or abs(by_date[q_iso] - saar_v) >= 0.05:
+                    by_date[q_iso] = saar_v
+                    changed = True
+            if changed:
+                chosen = dedupe_sort_points(list(by_date.items()), cutoff)
+                src, code = "BEA", "A191RL"
+    return chosen, src, code
+
+
+def merge_weekly_dol_point(
+    hist_list: list[dict[str, Any]],
+    week_ending_iso: str | None,
+    val_k: float | None,
+    *,
+    raw_threshold: float = 10_000.0,
+    digits: int = 1,
+) -> list[dict[str, Any]]:
+    """Normalize weekly claims history to K and merge a newer official DOL reading if fresher than FRED."""
+    norm: list[dict[str, Any]] = []
+    if hist_list:
+        scale = 1000.0 if (hist_list[-1].get("value") is not None and float(hist_list[-1]["value"]) > raw_threshold) else 1.0
+        for p in hist_list:
+            d = str(p.get("date") or "")
+            v = safe_float(p.get("value"))
+            if d and v is not None:
+                norm.append({"date": d, "value": clean_zero(v / scale, digits)})
+    if week_ending_iso and val_k is not None:
+        by_d = {p["date"]: p["value"] for p in norm}
+        if not norm or week_ending_iso >= norm[-1]["date"]:
+            by_d[week_ending_iso] = clean_zero(val_k, digits)
+            norm = [{"date": d, "value": by_d[d]} for d in sorted(by_d.keys())]
+    return norm
 
 
 def fetch_fed_h41_latest() -> dict[str, list[tuple[str, float]]]:
@@ -4957,6 +5458,273 @@ def _prev_quarter(quarter_str: str | None) -> str | None:
     return f"{yr - 1:04d} Q4" if q == 1 else f"{yr:04d} Q{q - 1}"
 
 
+def _us_et_offset_hours(d: datetime.date) -> tuple[int, str]:
+    """Return US Eastern UTC offset (hours) and zone label ('EDT' or 'EST') for a date."""
+    # Second Sunday in March
+    mar1_wd = datetime.date(d.year, 3, 1).weekday()  # Mon=0 .. Sun=6
+    first_sun_mar = 1 + (6 - mar1_wd) % 7
+    dst_start = datetime.date(d.year, 3, first_sun_mar + 7)
+    # First Sunday in November
+    nov1_wd = datetime.date(d.year, 11, 1).weekday()
+    dst_end = datetime.date(d.year, 11, 1 + (6 - nov1_wd) % 7)
+    if dst_start <= d < dst_end:
+        return 4, "EDT"
+    return 5, "EST"
+
+
+def _is_dol_thursday_shift_holiday(d: datetime.date) -> bool:
+    """True when a Thursday falls on a US federal holiday or Christmas Eve (DOL shifts release to Wednesday)."""
+    if (d.month, d.day) in {(1, 1), (6, 19), (7, 4), (11, 11), (12, 24), (12, 25)}:
+        return True
+    # Thanksgiving: 4th Thursday in November
+    if d.month == 11 and d.weekday() == 3 and 22 <= d.day <= 28:
+        return True
+    return False
+
+
+def _format_et_release_times(rel_date: datetime.date, hh: int = 8, mm: int = 30) -> tuple[str, str, str]:
+    """Return (release_utc, release_et, release_bjt) for a US Eastern release date & wall time."""
+    offset_h, tz_lbl = _us_et_offset_hours(rel_date)
+    et_dt = datetime.datetime(rel_date.year, rel_date.month, rel_date.day, hh, mm)
+    utc_dt = et_dt + datetime.timedelta(hours=offset_h)
+    bjt_dt = utc_dt + datetime.timedelta(hours=8)
+    return (
+        utc_dt.strftime("%Y-%m-%dT%H:%M:00Z"),
+        f"{rel_date.isoformat()} {hh:02d}:{mm:02d} {tz_lbl}",
+        f"{bjt_dt.strftime('%Y-%m-%d %H:%M')} BJT",
+    )
+
+
+def _dec_round(val: float, quant: str) -> Decimal:
+    """Exact Decimal ROUND_HALF_UP with negative-zero normalization."""
+    d = Decimal(str(float(val))).quantize(Decimal(quant), rounding=ROUND_HALF_UP)
+    return Decimal("0") if d == 0 else d
+
+
+def compute_calendar_surprise(
+    ind: str,
+    actual_nums: dict[str, float | None],
+    cons_detail: dict[str, str] | None,
+) -> tuple[str | None, str | None]:
+    """Compute objective release surprise and tone using Decimal(ROUND_HALF_UP) + normalizeZero."""
+    if not actual_nums or not cons_detail:
+        return None, None
+    if ind in {"PCE", "CPI", "PPI"}:
+        checks = [
+            ("core_mom", "核心 MoM", "pp"),
+            ("headline_mom", "总体 MoM", "pp"),
+            ("core_yoy", "核心 YoY", "pp"),
+            ("headline_yoy", "总体 YoY", "pp"),
+        ]
+        for key, lbl, unit in checks:
+            if key in cons_detail and actual_nums.get(key) is not None:
+                c_val = _parse_ff_number(cons_detail[key])
+                if c_val is None:
+                    continue
+                diff_raw = Decimal(str(float(actual_nums[key]))) - Decimal(str(float(c_val)))  # type: ignore[arg-type]
+                diff_1 = diff_raw.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+                if diff_1 == 0:
+                    continue
+                if diff_1 > 0:
+                    return f"{lbl} +{diff_1:.1f}{unit} / 高于预期", "hot"
+                return f"{lbl} {diff_1:.1f}{unit} / 低于预期", "cool"
+        for key, _, _ in checks:
+            if key in cons_detail and actual_nums.get(key) is not None and _parse_ff_number(cons_detail[key]) is not None:
+                return "符合预期", "inline"
+        return None, None
+
+    if ind == "NFP":
+        if "payrolls" in cons_detail and actual_nums.get("payrolls") is not None:
+            c_val = _parse_ff_number(cons_detail["payrolls"])
+            if c_val is not None:
+                diff = int(_dec_round(float(actual_nums["payrolls"]) - c_val, "1"))  # type: ignore[arg-type]
+                if abs(diff) < 5:
+                    return "符合预期", "inline"
+                if diff > 0:
+                    return f"+{diff}K / 高于预期", "hot"
+                return f"{diff}K / 低于预期", "cool"
+    elif ind == "ICSA":
+        if "claims" in cons_detail and actual_nums.get("claims") is not None:
+            c_val = _parse_ff_number(cons_detail["claims"])
+            if c_val is not None:
+                diff = int(_dec_round(float(actual_nums["claims"]) - c_val, "1"))  # type: ignore[arg-type]
+                if diff == 0:
+                    return "符合预期", "inline"
+                # Higher jobless claims -> labor cooling ('cool'); lower claims -> tighter/hotter ('hot')
+                if diff > 0:
+                    return f"+{diff}K / 高于预期（就业降温）", "cool"
+                return f"{diff}K / 低于预期（就业偏紧）", "hot"
+    elif ind == "GDP":
+        if "qoq_saar" in cons_detail and actual_nums.get("qoq_saar") is not None:
+            c_val = _parse_ff_number(cons_detail["qoq_saar"])
+            if c_val is not None:
+                diff_1 = _dec_round(float(actual_nums["qoq_saar"]) - c_val, "0.1")  # type: ignore[arg-type]
+                if diff_1 == 0:
+                    return "符合预期", "inline"
+                if diff_1 > 0:
+                    return f"+{diff_1:.1f}pp / 高于预期", "hot"
+                return f"{diff_1:.1f}pp / 低于预期", "cool"
+    elif ind == "ECI":
+        if "qoq" in cons_detail and actual_nums.get("qoq") is not None:
+            c_val = _parse_ff_number(cons_detail["qoq"])
+            if c_val is not None:
+                diff_1 = _dec_round(float(actual_nums["qoq"]) - c_val, "0.1")  # type: ignore[arg-type]
+                if diff_1 == 0:
+                    return "符合预期", "inline"
+                if diff_1 > 0:
+                    return f"+{diff_1:.1f}pp / 高于预期", "hot"
+                return f"{diff_1:.1f}pp / 低于预期", "cool"
+    return None, None
+
+
+def build_weekly_icsa_events(
+    ref_date: datetime.date,
+    now_utc_iso: str,
+    icsa_series: dict[str, Any] | None,
+    ff_calendar: dict[tuple[str, str], dict[str, Any]],
+    prev_events_by_id: dict[str, dict[str, Any]],
+    dol_claims: dict[str, Any] | None = None,
+    weeks_back: int = 5,
+    weeks_ahead: int = 7,
+) -> list[dict[str, Any]]:
+    """Generate rolling weekly DOL Initial Jobless Claims (ICSA) calendar events with holiday shift & FF alignment."""
+    # Map week-ending Saturday ISO date -> value in K
+    icsa_by_date: dict[str, float] = {}
+    if isinstance(icsa_series, dict):
+        for pt in icsa_series.get("history") or []:
+            d = str(pt.get("date") or "")[:10]
+            v = safe_float(pt.get("value"))
+            if d and v is not None:
+                icsa_by_date[d] = v
+    if isinstance(dol_claims, dict):
+        d_ic = dol_claims.get("initial_week_ending")
+        v_ic = safe_float(dol_claims.get("initial_claims_k"))
+        if d_ic and v_ic is not None:
+            icsa_by_date[str(d_ic)] = v_ic
+
+    # Index ForexFactory ICSA entries by ET date
+    ff_icsa_by_date: dict[datetime.date, dict[str, Any]] = {}
+    for (ind_k, dt_s), payload in (ff_calendar or {}).items():
+        if ind_k == "ICSA":
+            try:
+                ff_icsa_by_date[datetime.date.fromisoformat(dt_s)] = payload
+            except ValueError:
+                pass
+
+    # Find anchor Thursday for the current week (Mon=0 .. Thu=3 .. Sun=6)
+    days_since_thu = (ref_date.weekday() - 3) % 7
+    anchor_thu = ref_date - datetime.timedelta(days=days_since_thu)
+    if (ref_date - anchor_thu).days >= 4:
+        anchor_thu += datetime.timedelta(days=7)
+
+    events: list[dict[str, Any]] = []
+    for offset_w in range(-weeks_back, weeks_ahead + 1):
+        nominal_thu = anchor_thu + datetime.timedelta(days=7 * offset_w)
+        sat_date = nominal_thu - datetime.timedelta(days=5)
+        prev_sat = sat_date - datetime.timedelta(days=7)
+        sat_iso = sat_date.isoformat()
+        prev_sat_iso = prev_sat.isoformat()
+
+        # Default holiday shift rule (Thursday federal holiday or Christmas Eve -> Wednesday)
+        rel_date = nominal_thu - datetime.timedelta(days=1) if _is_dol_thursday_shift_holiday(nominal_thu) else nominal_thu
+        rel_hh, rel_mm = 8, 30
+
+        # Align/override with ForexFactory exact release date/time when matched within +-2 days of nominal Thursday
+        ff_entry: dict[str, Any] | None = None
+        for delta_d in (0, -1, 1, -2, 2):
+            cand_d = nominal_thu + datetime.timedelta(days=delta_d)
+            if cand_d in ff_icsa_by_date:
+                rel_date = cand_d
+                ff_entry = ff_icsa_by_date[cand_d]
+                raw_dt = str(ff_entry.get("raw_date") or "")
+                m_t = re.search(r"T(\d{2}):(\d{2})", raw_dt)
+                if m_t:
+                    rel_hh, rel_mm = int(m_t.group(1)), int(m_t.group(2))
+                break
+
+        ev_id = f"CAL-{rel_date.isoformat()}-ICSA"
+        prev_ev = prev_events_by_id.get(ev_id, {})
+        utc_s, et_s, bjt_s = _format_et_release_times(rel_date, rel_hh, rel_mm)
+
+        actual_k = icsa_by_date.get(sat_iso)
+        prev_k = icsa_by_date.get(prev_sat_iso)
+        if prev_k is None and isinstance(dol_claims, dict) and dol_claims.get("initial_week_ending") == sat_iso:
+            prev_k = safe_float(dol_claims.get("previous_initial_claims_k"))
+
+        def _fmt_claims_k(val_k: float) -> str:
+            d0 = int(_dec_round(val_k, "1"))
+            return f"初请 {d0}K"
+
+        prev_str: str | None = _fmt_claims_k(prev_k) if prev_k is not None else None
+        prev_src: str | None = "DOL" if prev_str else None
+
+        # ForexFactory consensus + No-Downgrade archival retention
+        cons_str: str | None = None
+        cons_detail: dict[str, str] | None = None
+        cons_src: str | None = None
+        cons_upd: str | None = None
+        if ff_entry and (ff_entry.get("forecasts") or {}).get("claims"):
+            raw_fc = str(ff_entry["forecasts"]["claims"]).strip()
+            cons_detail = {"claims": raw_fc}
+            cons_str = f"初请 {raw_fc}"
+            cons_src = "ForexFactory"
+            cons_upd = now_utc_iso
+            if not prev_str and (ff_entry.get("previous") or {}).get("claims"):
+                prev_str = f"初请 {str(ff_entry['previous']['claims']).strip()}"
+                prev_src = "ForexFactory"
+        elif prev_ev.get("consensus") and prev_ev.get("consensus_source") == "ForexFactory":
+            cons_str = prev_ev.get("consensus")
+            cons_detail = prev_ev.get("consensus_detail") if isinstance(prev_ev.get("consensus_detail"), dict) else None
+            cons_src = prev_ev.get("consensus_source")
+            cons_upd = prev_ev.get("consensus_updated_at")
+
+        # Status & actual: NEVER fabricate or mark released without real official actual!
+        if actual_k is not None and utc_s <= now_utc_iso:
+            ev_status = "released"
+            actual_val: str | None = _fmt_claims_k(actual_k)
+            actual_nums: dict[str, float | None] = {"claims": actual_k}
+        else:
+            ev_status = "scheduled"
+            actual_val = None
+            actual_nums = {}
+
+        surprise_str: str | None = None
+        surprise_tone: str | None = None
+        if ev_status == "released" and cons_detail and actual_nums:
+            surprise_str, surprise_tone = compute_calendar_surprise("ICSA", actual_nums, cons_detail)
+        elif ev_status == "released" and prev_ev.get("surprise"):
+            surprise_str = prev_ev.get("surprise")
+            surprise_tone = prev_ev.get("surprise_tone")
+
+        events.append(
+            {
+                "id": ev_id,
+                "title": f"美国周度初请失业金人数 (ICSA) ({sat_iso} 当周)",
+                "indicator": "ICSA",
+                "tier": "tier2",
+                "release_utc": utc_s,
+                "release_et": et_s,
+                "release_bjt": bjt_s,
+                "period": f"{sat_iso} 当周",
+                "source": "DOL",
+                "previous": prev_str,
+                "previous_source": prev_src,
+                "consensus": cons_str,
+                "consensus_source": cons_src,
+                "consensus_updated_at": cons_upd,
+                "consensus_detail": cons_detail,
+                "nowcast": None,
+                "nowcast_source": None,
+                "nowcast_updated_at": None,
+                "actual": actual_val,
+                "surprise": surprise_str,
+                "surprise_tone": surprise_tone,
+                "status": ev_status,
+            }
+        )
+    return events
+
+
 def upgrade_schedule(
     legacy_sched: dict[str, Any],
     *,
@@ -4971,16 +5739,29 @@ def upgrade_schedule(
     ff_calendar: dict[tuple[str, str], dict[str, Any]],
     nowcast_doc: dict[str, Any],
     ff_stats: dict[str, Any] | None = None,
+    bea_releases: dict[str, Any] | None = None,
+    dol_claims: dict[str, Any] | None = None,
+    pce_exact_by_ym: dict[str, dict[str, float | None]] | None = None,
+    now_utc_iso: str | None = None,
+    ref_date: datetime.date | None = None,
 ) -> dict[str, Any]:
     """Preserve legacy schedule.json fields and build enriched Schema v2 events.
 
     Enrichment layers:
       1. Rigorous period normalization (monthly lagged indicators never reuse release month)
-      2. Official previous-value backfill from live BLS/BEA/Fed datasets
-      3. ForexFactory USD consensus + No-Downgrade archival retention + objective surprise
-      4. Cleveland Fed Inflation Nowcasting model anchor for upcoming CPI/PCE releases
+      2. Official zero-delay BEA/DOL/BLS/Fed actual & previous backfill (never wipes nowcast while pending)
+      3. ForexFactory USD consensus + No-Downgrade archival retention + Decimal(ROUND_HALF_UP) surprise
+      4. Cleveland Fed Inflation Nowcasting model anchor for upcoming/pending CPI & PCE releases
+      5. Rolling weekly DOL Initial Jobless Claims (ICSA) calendar with holiday shifts & FF alignment
     """
     sched = dict(legacy_sched)
+    now_iso = now_utc_iso or GENERATED_AT
+    cur_ref_date = ref_date or TODAY_UTC
+    bea_rel = bea_releases or {}
+    bea_pce_map: dict[str, dict[str, Any]] = bea_rel.get("pce") or {}
+    bea_gdp_map: dict[tuple[str, str], dict[str, Any]] = bea_rel.get("gdp") or {}
+    pce_exact = pce_exact_by_ym or {}
+
     prev_events_by_id: dict[str, dict[str, Any]] = {
         str(ev.get("id")): ev
         for ev in (legacy_sched.get("events") or [])
@@ -5037,24 +5818,39 @@ def upgrade_schedule(
             h_mom = _series_val_at_ym(inflation_series.get("PCE_YOY"), ym, "history_mom")
             c_yoy = _series_val_at_ym(inflation_series.get("PCE_CORE_YOY"), ym, "history")
             c_mom = _series_val_at_ym(inflation_series.get("PCE_CORE_YOY"), ym, "history_mom")
+            # Unrounded exact BEA index rates (if present) prevent double-rounding on 1dp surprise comparison
+            ex = pce_exact.get(ym) or {}
+            # Zero-delay BEA press-release fallback if both BEA FlatFiles & FRED lacked this period
+            bea_fb = bea_pce_map.get(ym)
+            used_1dp_fb = False
+            if c_mom is None and c_yoy is None and h_mom is None and h_yoy is None and bea_fb:
+                c_mom = safe_float(bea_fb.get("core_mom"))
+                c_yoy = safe_float(bea_fb.get("core_yoy"))
+                h_mom = safe_float(bea_fb.get("headline_mom"))
+                h_yoy = safe_float(bea_fb.get("headline_yoy"))
+                used_1dp_fb = True
+            digs = 1 if used_1dp_fb else 2
             src = "BEA"
             parts: list[str] = []
             if c_mom is not None or c_yoy is not None:
                 sub = []
                 if c_mom is not None:
-                    sub.append(f"MoM {_fmt_signed_pct(c_mom, 2)}")
+                    sub.append(f"MoM {_fmt_signed_pct(c_mom, digs)}")
                 if c_yoy is not None:
-                    sub.append(f"YoY {_fmt_pct(c_yoy, 2)}")
+                    sub.append(f"YoY {_fmt_pct(c_yoy, digs)}")
                 parts.append("核心 " + " / ".join(sub))
             if h_mom is not None or h_yoy is not None:
                 sub = []
                 if h_mom is not None:
-                    sub.append(f"MoM {_fmt_signed_pct(h_mom, 2)}")
+                    sub.append(f"MoM {_fmt_signed_pct(h_mom, digs)}")
                 if h_yoy is not None:
-                    sub.append(f"YoY {_fmt_pct(h_yoy, 2)}")
+                    sub.append(f"YoY {_fmt_pct(h_yoy, digs)}")
                 parts.append("总体 " + " / ".join(sub))
             return (" · ".join(parts) if parts else None), {
-                "core_mom": c_mom, "core_yoy": c_yoy, "headline_mom": h_mom, "headline_yoy": h_yoy
+                "core_mom": ex.get("core_mom") if ex.get("core_mom") is not None else c_mom,
+                "core_yoy": ex.get("core_yoy") if ex.get("core_yoy") is not None else c_yoy,
+                "headline_mom": ex.get("headline_mom") if ex.get("headline_mom") is not None else h_mom,
+                "headline_yoy": ex.get("headline_yoy") if ex.get("headline_yoy") is not None else h_yoy,
             }, src
 
         if ind == "CPI":
@@ -5142,12 +5938,24 @@ def upgrade_schedule(
             parts.append(f"YoY {_fmt_pct(yoy, 2)}")
         return (" · ".join(parts) if parts else None), {"qoq": qoq, "yoy": yoy}, "BLS"
 
-    def format_official_gdp(q_str: str) -> tuple[str | None, dict[str, float | None], str]:
+    def format_official_gdp(q_str: str, stage: str | None = None) -> tuple[str | None, dict[str, float | None], str]:
+        if stage and (q_str, stage) in bea_gdp_map:
+            saar_rel = safe_float(bea_gdp_map[(q_str, stage)].get("qoq_saar"))
+            if saar_rel is not None:
+                stage_lbl = {"third": "终值 ", "second": "二修 ", "advance": "初值 "}.get(stage, "")
+                sign = "+" if saar_rel > 0 else ""
+                return f"实际 GDP SAAR {stage_lbl}{sign}{saar_rel:.1f}%", {"qoq_saar": saar_rel}, "BEA"
         saar = _series_val_at_quarter(growth_series.get("GDP_REAL_QOQ_SAAR"), q_str, "history")
         if saar is None:
             return None, {}, "BEA"
+        stage_lbl = {"third": "终值 ", "second": "二修 ", "advance": "初值 "}.get(stage or "", "")
         sign = "+" if saar > 0 else ""
-        return f"实际 GDP SAAR {sign}{saar:.1f}%", {"qoq_saar": saar}, "BEA"
+        return f"实际 GDP SAAR {stage_lbl}{sign}{saar:.1f}%", {"qoq_saar": saar}, "BEA"
+
+    def format_official_fomc(ym: str) -> tuple[str | None, dict[str, float | None], str]:
+        if fomc_latest_month and fomc_latest_month == ym and fomc_range_text:
+            return f"目标利率 {fomc_range_text}", {}, "Federal Reserve"
+        return None, {}, "Federal Reserve"
 
     def format_ff_consensus(ind: str, fcsts: dict[str, str]) -> str | None:
         if not fcsts:
@@ -5192,67 +6000,7 @@ def upgrade_schedule(
         actual_nums: dict[str, float | None],
         cons_detail: dict[str, str] | None,
     ) -> tuple[str | None, str | None]:
-        if not actual_nums or not cons_detail:
-            return None, None
-        if ind in {"PCE", "CPI", "PPI"}:
-            # Prefer core_mom, then headline_mom, then core_yoy, then headline_yoy
-            checks = [
-                ("core_mom", "核心 MoM", "pp"),
-                ("headline_mom", "总体 MoM", "pp"),
-                ("core_yoy", "核心 YoY", "pp"),
-                ("headline_yoy", "总体 YoY", "pp"),
-            ]
-            # If both headline and core exist and core differs while headline matches, highlight core
-            for key, lbl, unit in checks:
-                if key in cons_detail and actual_nums.get(key) is not None:
-                    c_val = _parse_ff_number(cons_detail[key])
-                    if c_val is None:
-                        continue
-                    diff = round(actual_nums[key] - c_val, 2)  # type: ignore[operator]
-                    diff_1 = round(diff, 1)
-                    if abs(diff) < 0.05 or diff_1 == 0.0:
-                        continue
-                    sign = "+" if diff_1 > 0 else ""
-                    if diff_1 > 0:
-                        return f"{lbl} {sign}{diff_1:.1f}{unit} / 高于预期", "hot"
-                    return f"{lbl} {diff_1:.1f}{unit} / 低于预期", "cool"
-            # Checked at least one pair and all were inline
-            for key, _, _ in checks:
-                if key in cons_detail and actual_nums.get(key) is not None and _parse_ff_number(cons_detail[key]) is not None:
-                    return "符合预期", "inline"
-            return None, None
-
-        if ind == "NFP":
-            if "payrolls" in cons_detail and actual_nums.get("payrolls") is not None:
-                c_val = _parse_ff_number(cons_detail["payrolls"])
-                if c_val is not None:
-                    diff = round(actual_nums["payrolls"] - c_val)  # type: ignore[operator]
-                    if abs(diff) < 5:
-                        return "符合预期", "inline"
-                    if diff > 0:
-                        return f"+{diff}K / 高于预期", "hot"
-                    return f"{diff}K / 低于预期", "cool"
-        elif ind == "GDP":
-            if "qoq_saar" in cons_detail and actual_nums.get("qoq_saar") is not None:
-                c_val = _parse_ff_number(cons_detail["qoq_saar"])
-                if c_val is not None:
-                    diff = round(actual_nums["qoq_saar"] - c_val, 1)  # type: ignore[operator]
-                    if abs(diff) < 0.05:
-                        return "符合预期", "inline"
-                    if diff > 0:
-                        return f"+{diff:.1f}pp / 高于预期", "hot"
-                    return f"{diff:.1f}pp / 低于预期", "cool"
-        elif ind == "ECI":
-            if "qoq" in cons_detail and actual_nums.get("qoq") is not None:
-                c_val = _parse_ff_number(cons_detail["qoq"])
-                if c_val is not None:
-                    diff = round(actual_nums["qoq"] - c_val, 1)  # type: ignore[operator]
-                    if abs(diff) < 0.05:
-                        return "符合预期", "inline"
-                    if diff > 0:
-                        return f"+{diff:.1f}pp / 高于预期", "hot"
-                    return f"{diff:.1f}pp / 低于预期", "cool"
-        return None, None
+        return compute_calendar_surprise(ind, actual_nums, cons_detail)
 
     def format_nowcast_for_event(ind: str, period: str) -> str | None:
         row = nowcast_by_period.get(period)
@@ -5309,9 +6057,23 @@ def upgrade_schedule(
     for row in sched.get("rows", []):
         if row.get("indicator") == "FOMC":
             utc_chk = parse_et_to_utc(row.get("scheduledEt") or "")
-            if utc_chk and utc_chk >= GENERATED_AT:
+            if utc_chk and utc_chk >= now_iso:
                 next_fomc_id = row.get("id")
                 break
+
+    def _is_verified_archived_actual(val: Any) -> bool:
+        s = str(val or "").strip()
+        return bool(s) and ("待数据同步" not in s) and ("待公布" not in s)
+
+    def _hours_since_utc(utc_str: str | None) -> float:
+        if not utc_str:
+            return -9999.0
+        try:
+            dt_ev = datetime.datetime.strptime(utc_str, "%Y-%m-%dT%H:%M:%SZ")
+            dt_now = datetime.datetime.strptime(now_iso, "%Y-%m-%dT%H:%M:%SZ")
+            return (dt_now - dt_ev).total_seconds() / 3600.0
+        except Exception:
+            return -9999.0
 
     events: list[dict[str, Any]] = []
     for row in sched.get("rows", []):
@@ -5327,6 +6089,9 @@ def upgrade_schedule(
         summary = row.get("dataSummary") or ""
         period = extract_period(summary, row.get("month", ""), ind)
         prev_ev = prev_events_by_id.get(ev_id, {})
+        gdp_stage = (
+            "third" if "第三次" in summary else ("second" if "第二次" in summary else "advance")
+        ) if ind == "GDP" else None
 
         # Resolve official actual reading for this period if already published in official datasets
         official_actual_str: str | None = None
@@ -5337,8 +6102,24 @@ def upgrade_schedule(
             official_actual_str, official_actual_nums, _ = format_official_nfp(period)
         elif ind == "ECI":
             official_actual_str, official_actual_nums, _ = format_official_eci(period)
-        elif ind == "GDP" and ("初值" in summary or "第三次" not in summary):
-            official_actual_str, official_actual_nums, _ = format_official_gdp(period)
+        elif ind == "FOMC":
+            official_actual_str, official_actual_nums, _ = format_official_fomc(period)
+        elif ind == "GDP":
+            if gdp_stage == "advance":
+                official_actual_str, official_actual_nums, _ = format_official_gdp(period, "advance")
+            else:
+                # For 2nd / 3rd GDP estimates, require confirmed BEA release for that estimate stage,
+                # OR preserved verified historical actual, OR >=18h elapsed after release_utc
+                if (period, gdp_stage) in bea_gdp_map:
+                    official_actual_str, official_actual_nums, _ = format_official_gdp(period, gdp_stage)
+                elif utc_s and utc_s <= now_iso:
+                    if _is_verified_archived_actual(prev_ev.get("actual")):
+                        official_actual_str = str(prev_ev.get("actual"))
+                        m_prev_num = re.search(r"([+-]?\d+(?:\.\d+)?)%", official_actual_str)
+                        if m_prev_num:
+                            official_actual_nums = {"qoq_saar": safe_float(m_prev_num.group(1))}
+                    elif _hours_since_utc(utc_s) >= 18.0:
+                        official_actual_str, official_actual_nums, _ = format_official_gdp(period, gdp_stage)
 
         if not utc_s or code == "—":
             ev_status = "no_release"
@@ -5352,14 +6133,15 @@ def upgrade_schedule(
             else:
                 actual_val = summary
         else:
-            # Auto-promote any scheduled event whose release time has passed or official data is already live
-            is_gdp_third = ind == "GDP" and "第三次" in summary
-            if (not is_gdp_third) and official_actual_str and (utc_s <= GENERATED_AT or ev_id == "CAL-2026-12-PPI"):
+            # Auto-promote ONLY when real official actuals are confirmed AND release window has arrived.
+            # Pending-window UX safeguard: if now >= release_utc but official actuals have NOT arrived yet,
+            # keep status='scheduled', actual=None, and preserve nowcast visible until real official data arrives!
+            if official_actual_str and (utc_s <= now_iso or ev_id == "CAL-2026-12-PPI"):
                 ev_status = "released"
                 actual_val = official_actual_str
-            elif utc_s < GENERATED_AT:
+            elif utc_s <= now_iso and summary and ("待公布" not in summary) and ("待数据同步" not in summary):
                 ev_status = "released"
-                actual_val = official_actual_str or (summary if "待公布" not in summary else "官方已到发布窗，待数据同步")
+                actual_val = summary
             else:
                 ev_status = "scheduled"
                 actual_val = None
@@ -5387,19 +6169,35 @@ def upgrade_schedule(
                     if prev_str:
                         prev_src = src_lbl
             elif ind == "GDP":
-                if "第三次" in summary:
-                    # 3rd estimate compares against 2nd estimate of the same quarter
-                    same_q_str, _, src_lbl = format_official_gdp(period)
+                if gdp_stage in {"second", "third"}:
+                    prior_tag = "二修" if gdp_stage == "third" else "初值"
                     pq = _prev_quarter(period)
-                    pq_val = _series_val_at_quarter(growth_series.get("GDP_REAL_QOQ_SAAR"), pq, "history") if pq else None
-                    if same_q_str:
+                    rel_info = bea_gdp_map.get((period, gdp_stage)) or {}
+                    prior_est_num = safe_float(rel_info.get("prior_estimate_saar"))
+                    pq_val = safe_float(rel_info.get("prev_quarter_saar"))
+                    if pq_val is None and pq:
+                        pq_val = _series_val_at_quarter(growth_series.get("GDP_REAL_QOQ_SAAR"), pq, "history")
+                    if prior_est_num is not None:
+                        sign = "+" if prior_est_num > 0 else ""
+                        prev_str = f"{prior_tag} {sign}{prior_est_num:.1f}%"
+                        if pq_val is not None and pq:
+                            psign = "+" if pq_val > 0 else ""
+                            prev_str += f"（前季 {psign}{pq_val:.1f}%）"
+                        prev_src = "BEA"
+                    elif ev_status == "released" and prev_ev.get("previous") and prior_tag in str(prev_ev.get("previous")):
+                        # Preserve archived prior-estimate reading so updated NIPA quarter never overwrites previous!
+                        prev_str = str(prev_ev.get("previous"))
+                        prev_src = prev_ev.get("previous_source") or "BEA"
+                    elif ev_status != "released":
                         same_num = _series_val_at_quarter(growth_series.get("GDP_REAL_QOQ_SAAR"), period, "history")
                         if same_num is not None:
-                            prev_str = f"二修 +{same_num:.1f}%" if same_num > 0 else f"二修 {same_num:.1f}%"
+                            sign = "+" if same_num > 0 else ""
+                            prev_str = f"{prior_tag} {sign}{same_num:.1f}%"
                             if pq_val is not None and pq:
-                                prev_str += f"（前季 +{pq_val:.1f}%）" if pq_val > 0 else f"（前季 {pq_val:.1f}%）"
-                            prev_src = src_lbl
-                elif "初值" in summary:
+                                psign = "+" if pq_val > 0 else ""
+                                prev_str += f"（前季 {psign}{pq_val:.1f}%）"
+                            prev_src = "BEA"
+                elif gdp_stage == "advance":
                     p_q = _prev_quarter(period)
                     if p_q:
                         prev_str, _, src_lbl = format_official_gdp(p_q)
@@ -5425,7 +6223,7 @@ def upgrade_schedule(
             cons_str = format_ff_consensus(ind, cons_detail)
             if cons_str:
                 cons_src = "ForexFactory"
-                cons_upd = GENERATED_AT
+                cons_upd = now_iso
             # Secondary fallback for previous from ForexFactory only if official library lacked it
             if not prev_str and ff_entry.get("previous"):
                 ff_prev_fmt = format_ff_consensus(ind, ff_entry["previous"])
@@ -5479,7 +6277,7 @@ def upgrade_schedule(
             surprise_str = prev_ev.get("surprise")
             surprise_tone = prev_ev.get("surprise_tone")
 
-        # Layer 3: Cleveland Fed Inflation Nowcasting model anchor (upcoming CPI / PCE)
+        # Layer 3: Cleveland Fed Inflation Nowcasting model anchor (upcoming OR pending-sync CPI / PCE)
         nowcast_str: str | None = None
         nowcast_src: str | None = None
         nowcast_upd: str | None = None
@@ -5488,6 +6286,11 @@ def upgrade_schedule(
             if nowcast_str:
                 nowcast_src = "Cleveland Fed"
                 nowcast_upd = nowcast_updated
+            elif prev_ev.get("nowcast"):
+                # Preserve existing Nowcast reference if release window has passed while awaiting official actuals
+                nowcast_str = prev_ev.get("nowcast")
+                nowcast_src = prev_ev.get("nowcast_source") or "Cleveland Fed"
+                nowcast_upd = prev_ev.get("nowcast_updated_at")
 
         ev_obj: dict[str, Any] = {
             "id": ev_id,
@@ -5515,6 +6318,19 @@ def upgrade_schedule(
         }
         events.append(ev_obj)
 
+    # Layer 4: Rolling Weekly DOL Initial Jobless Claims (ICSA) calendar events
+    icsa_events = build_weekly_icsa_events(
+        cur_ref_date,
+        now_iso,
+        labor_series.get("ICSA"),
+        ff_calendar,
+        prev_events_by_id,
+        dol_claims=dol_claims,
+        weeks_back=5,
+        weeks_ahead=7,
+    )
+    events.extend(icsa_events)
+
     ff_s = ff_stats or {}
     tw_status = str(ff_s.get("thisweek_status") or ("ok" if "thisweek" in (ff_s.get("feeds_ok") or []) else "unavailable"))
     nw_status = str(ff_s.get("nextweek_status") or ("ok" if "nextweek" in (ff_s.get("feeds_ok") or []) else "unavailable"))
@@ -5535,9 +6351,9 @@ def upgrade_schedule(
 
     sched["meta"] = {
         "schema_version": "2.0",
-        "generated_at": GENERATED_AT,
-        "as_of_date": TODAY_UTC.isoformat(),
-        "sources": ["BLS", "BEA", "Federal Reserve", "ForexFactory", "Cleveland Fed", "Existing"],
+        "generated_at": now_iso,
+        "as_of_date": cur_ref_date.isoformat(),
+        "sources": ["BLS", "BEA", "DOL", "Federal Reserve", "ForexFactory", "Cleveland Fed", "Existing"],
         "boundary": BOUNDARY_NOTE,
         "consensus_feed_status": {
             "provider": "ForexFactory",
@@ -6328,6 +7144,7 @@ def build_api_contract(data_dir: str, manifest_bytes: int = 0) -> dict[str, Any]
 def main() -> int:
     fred_key = os.environ.get("FRED_API_KEY", "").strip()
     bls_key = os.environ.get("BLS_API_KEY", "").strip() or None
+    bea_key = os.environ.get("BEA_API_KEY", "").strip() or None
     has_fred = bool(fred_key)
 
     source_status: dict[str, dict[str, str]] = {}
@@ -6590,6 +7407,9 @@ def main() -> int:
         f_ff_cal = pool.submit(fetch_forexfactory_calendar)
         f_trim_pce = pool.submit(fetch_dallas_trimmed_pce, HISTORY_CUTOFF_5Y)
         f_bea = pool.submit(fetch_bea_nipa, TODAY_UTC.year - 7)
+        f_bea_api = pool.submit(fetch_bea_api_nipa, bea_key, TODAY_UTC.year - 7) if bea_key else None
+        f_bea_rel = pool.submit(fetch_bea_official_releases)
+        f_dol_claims = pool.submit(fetch_dol_weekly_claims)
         f_h41 = pool.submit(fetch_fed_h41_full, HISTORY_CUTOFF_5Y)
         f_rss = pool.submit(fetch_fed_rss_releases, 12)
         f_speakers = pool.submit(fetch_fed_speakers, 18)
@@ -6773,6 +7593,28 @@ def main() -> int:
 
         trim_pce_raw = safe_res(f_trim_pce, {"yoy": [], "ann_6m": [], "ann_1m": []}, "DallasFed_TrimmedPCE")
         bea_raw = safe_res(f_bea, {}, "BEA_NIPA")
+        if f_bea_api is not None:
+            bea_api_raw = safe_res(f_bea_api, {}, "BEA_API_NIPA")
+            for k_code, per_map in (bea_api_raw or {}).items():
+                bea_raw.setdefault(k_code, {}).update(per_map)
+        bea_releases = safe_res(f_bea_rel, {"pce": {}, "gdp": {}, "rss_ok": False}, "BEA_Official_Releases")
+        if bea_releases.get("rss_ok"):
+            source_status["BEA_Official_Releases"] = {
+                "status": "ok",
+                "note": (
+                    f"BEA RSS & press releases fetched (PCE={sorted(bea_releases.get('pce', {}).keys())}, "
+                    f"GDP={len(bea_releases.get('gdp', {}))} release(s))."
+                ),
+            }
+        dol_claims = safe_res(f_dol_claims, None, "DOL_Weekly_Claims")
+        if isinstance(dol_claims, dict) and dol_claims.get("initial_week_ending"):
+            source_status["DOL_Weekly_Claims"] = {
+                "status": "ok",
+                "note": (
+                    f"DOL official weekly claims fetched (week={dol_claims['initial_week_ending']}, "
+                    f"ICSA={dol_claims['initial_claims_k']:.1f}K)."
+                ),
+            }
         h41_raw = safe_res(f_h41, {"WALCL": [], "WTREGEN": [], "WRESBAL": [], "WLCFLPCL": []}, "Fed_H41")
         fed_releases, fed_rss_status = safe_res(f_rss, ([], "unavailable"), "Fed_RSS")
         fed_speakers_doc = safe_res(
@@ -8066,15 +8908,27 @@ def main() -> int:
             out[(int(d[:4]), int(d[5:7]))] = v
         return out
 
-    pce_ym = fred_monthly_to_ym("PCEPI") if fred_data.get("PCEPI") else bea_monthly_to_ym("DPCERG")
-    pce_core_ym = fred_monthly_to_ym("PCEPILFE") if fred_data.get("PCEPILFE") else bea_monthly_to_ym("DPCCRG")
-    pce_src = "FRED" if fred_data.get("PCEPI") else "BEA"
-    pce_code = "PCEPI" if fred_data.get("PCEPI") else "DPCERG"
-    pce_core_code = "PCEPILFE" if fred_data.get("PCEPILFE") else "DPCCRG"
+    pce_ym, pce_src, pce_code = select_freshest_monthly_ym(
+        bea_monthly_to_ym("DPCERG"), fred_monthly_to_ym("PCEPI"), "DPCERG", "PCEPI"
+    )
+    pce_core_ym, pce_core_src, pce_core_code = select_freshest_monthly_ym(
+        bea_monthly_to_ym("DPCCRG"), fred_monthly_to_ym("PCEPILFE"), "DPCCRG", "PCEPILFE"
+    )
 
     pce_rates = monthly_index_to_rates(pce_ym, None, HISTORY_CUTOFF_5Y)
     pce_core_rates = monthly_index_to_rates(pce_core_ym, None, HISTORY_CUTOFF_5Y)
     supercore_rates = monthly_index_to_rates(bea_monthly_to_ym("IA001260"), None, HISTORY_CUTOFF_5Y)
+
+    # Preserve unrounded official BEA rates per YYYY-MM for exact Decimal(ROUND_HALF_UP) surprise calculation
+    pce_exact_by_ym: dict[str, dict[str, float | None]] = {}
+    for pt in pce_rates.get("history_yoy") or []:
+        pce_exact_by_ym.setdefault(pt["date"][:7], {})["headline_yoy"] = pt["value"]
+    for pt in pce_rates.get("history_mom") or []:
+        pce_exact_by_ym.setdefault(pt["date"][:7], {})["headline_mom"] = pt["value"]
+    for pt in pce_core_rates.get("history_yoy") or []:
+        pce_exact_by_ym.setdefault(pt["date"][:7], {})["core_yoy"] = pt["value"]
+    for pt in pce_core_rates.get("history_mom") or []:
+        pce_exact_by_ym.setdefault(pt["date"][:7], {})["core_mom"] = pt["value"]
 
     # Preserve authoritative consensus only when period matches legacy JSON
     pce_leg_per = legacy_pce.get("period")
@@ -8169,7 +9023,7 @@ def main() -> int:
             unit="%",
             delta_unit="pp",
             frequency="monthly",
-            source=pce_src,
+            source=pce_core_src,
             source_series=pce_core_code,
             direction_semantics="higher_is_hotter",
             description="美联储货币政策首要通胀锚：BEA核心PCE价格指数同比及3M/6M折年动量。",
@@ -8547,9 +9401,14 @@ def main() -> int:
             }
         )
 
+    pce_rel_date_live = (
+        str((bea_releases.get("pce") or {}).get(pce_latest_ym, {}).get("pub_utc") or "")[:10]
+        if pce_latest_ym
+        else ""
+    )
     pce_breakdown = {
         "period": pce_latest_ym or legacy_pce.get("period"),
-        "released_at": legacy_pce.get("releasedAt"),
+        "released_at": pce_rel_date_live or legacy_pce.get("releasedAt"),
         "source": "BEA",
         "supercore": {
             "id": "pce_supercore",
@@ -8695,9 +9554,23 @@ def main() -> int:
     sahm_fb = compute_sahm_rule(unrate_ym, HISTORY_CUTOFF_5Y)
     sahm_h, sahm_src, sahm_code = pick_source("SAHMREALTIME", sahm_fb, "BLS", "SAHM_FROM_LNS14000000")
 
-    # ICSA & CCSA: FRED primary
-    icsa_h, icsa_src, icsa_code = pick_source("ICSA", [], "FRED", "ICSA")
-    ccsa_h, ccsa_src, ccsa_code = pick_source("CCSA", [], "FRED", "CCSA")
+    # ICSA & CCSA: FRED 5Y base + official DOL zero-delay weekly release merge
+    icsa_h_raw, icsa_src, icsa_code = pick_source("ICSA", [], "FRED", "ICSA")
+    ccsa_h_raw, ccsa_src, ccsa_code = pick_source("CCSA", [], "FRED", "CCSA")
+    icsa_h = merge_weekly_dol_point(
+        icsa_h_raw,
+        (dol_claims or {}).get("initial_week_ending"),
+        (dol_claims or {}).get("initial_claims_k"),
+        raw_threshold=10_000.0,
+        digits=1,
+    )
+    ccsa_h = merge_weekly_dol_point(
+        ccsa_h_raw,
+        (dol_claims or {}).get("continued_week_ending"),
+        (dol_claims or {}).get("continued_claims_k"),
+        raw_threshold=50_000.0,
+        digits=0,
+    )
 
     # ECI YoY (quarterly) from BLS CIU1010000000000I (NSA) & CIS1010000000000I (SA)
     q_month_map = {"Q01": "03", "Q02": "06", "Q03": "09", "Q04": "12"}
@@ -8927,7 +9800,14 @@ def main() -> int:
         m = re.match(r"^(\d{4})(Q[1-4])$", per)
         if m:
             gdp_q_pts.append((f"{m.group(1)}-{q_to_m[m.group(2)]}-01", val))
-    gdp_hist, gdp_src, gdp_code = pick_source("A191RL1Q225SBEA", gdp_q_pts, "BEA", "A191RL")
+    gdp_hist, gdp_src, gdp_code = select_freshest_quarterly_pts(
+        gdp_q_pts,
+        fred_data.get("A191RL1Q225SBEA") or [],
+        bea_gdp_releases=bea_releases.get("gdp") or {},
+        cutoff=HISTORY_CUTOFF_5Y,
+    )
+    if not gdp_hist:
+        gdp_hist, gdp_src, gdp_code = pick_source("A191RL1Q225SBEA", gdp_q_pts, "BEA", "A191RL")
 
     gdpnow_h, gdpnow_src, gdpnow_code = pick_source("GDPNOW", [], "FRED", "GDPNOW")
     indpro_h, indpro_src, indpro_code = pick_source("INDPRO", [], "FRED", "INDPRO")
@@ -9075,10 +9955,18 @@ def main() -> int:
         ),
     }
 
+    gdp_latest_q = format_quarter_label(growth_series["GDP_REAL_QOQ_SAAR"]["latest"]["date"])
+    gdp_live_rel_date = ""
+    if gdp_latest_q:
+        for stg in ("third", "second", "advance"):
+            rel_d = str(((bea_releases.get("gdp") or {}).get((gdp_latest_q, stg)) or {}).get("pub_utc") or "")[:10]
+            if rel_d:
+                gdp_live_rel_date = rel_d
+                break
     gdp_components = {
         "priority": "secondary",
-        "period": legacy_gdp.get("period"),
-        "released_at": legacy_gdp.get("releasedAt"),
+        "period": gdp_latest_q or legacy_gdp.get("period"),
+        "released_at": gdp_live_rel_date or legacy_gdp.get("releasedAt"),
         "source": legacy_gdp.get("source", "BEA"),
         "headline_saar": growth_series["GDP_REAL_QOQ_SAAR"]["latest"]["value"],
         "advance": legacy_gdp.get("headline", {}).get("advance"),
@@ -9548,6 +10436,9 @@ def main() -> int:
         ff_calendar=ff_calendar,
         nowcast_doc=cleveland_nowcast,
         ff_stats=ff_stats,
+        bea_releases=bea_releases,
+        dol_claims=dol_claims,
+        pce_exact_by_ym=pce_exact_by_ym,
     )
 
     # Build Market Implied Policy Path (CME ZQ*.CBT primary w/ Clean Month rule + Treasury forward fallback)

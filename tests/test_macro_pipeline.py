@@ -1411,5 +1411,316 @@ class TestV44FinancialArithmeticClosure(unittest.TestCase):
         self.assertNotIn("delta_span_months", s_norm["latest"])
 
 
+class TestV441BeaDolZeroLagCalendarAndBanner(unittest.TestCase):
+    def test_bea_rss_and_press_release_html_parsers(self) -> None:
+        sample_rss = b"""<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel>
+          <item>
+            <title>Personal Income and Outlays, November 2026</title>
+            <link>https://www.bea.gov/news/2026/personal-income-and-outlays-november-2026</link>
+            <pubDate>Wed, 23 Dec 2026 08:30:00 EST</pubDate>
+            <description>Personal income increased.</description>
+          </item>
+          <item>
+            <title>GDP, (Third Estimate), Industries, Corporate Profits, 3rd Quarter 2026</title>
+            <link>https://www.bea.gov/news/2026/gdp-third-estimate-3rd</link>
+            <pubDate>Wed, 23 Dec 2026 08:30:00 EST</pubDate>
+            <description>Real GDP increased.</description>
+          </item>
+        </channel></rss>"""
+        items = fm.parse_bea_rss_xml(sample_rss)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["kind"], "PCE")
+        self.assertEqual(items[0]["period"], "2026-11")
+        self.assertEqual(items[0]["pub_utc"], "2026-12-23T13:30:00Z")
+        self.assertEqual(items[1]["kind"], "GDP")
+        self.assertEqual(items[1]["period"], "2026 Q3")
+        self.assertEqual(items[1]["estimate_stage"], "third")
+
+        pce_html = (
+            "<p>From the preceding month, the PCE price index for November increased 0.1 percent. "
+            "Excluding food and energy, the PCE price index increased 0.2 percent.</p>"
+            "<p>From the same month one year ago, the PCE price index for November increased 3.8 percent. "
+            "Excluding food and energy, the PCE price index increased 3.4 percent from one year ago.</p>"
+        )
+        pce_parsed = fm.parse_bea_pce_release_html(pce_html, "2026-11", "2026-12-23T13:30:00Z")
+        self.assertIsNotNone(pce_parsed)
+        self.assertAlmostEqual(pce_parsed["headline_mom"], 0.1, places=2)
+        self.assertAlmostEqual(pce_parsed["core_mom"], 0.2, places=2)
+        self.assertAlmostEqual(pce_parsed["headline_yoy"], 3.8, places=2)
+        self.assertAlmostEqual(pce_parsed["core_yoy"], 3.4, places=2)
+
+        gdp_html = (
+            "<p>Real gross domestic product (GDP) increased at an annual rate of 4.3 percent in the third quarter "
+            "of 2026 (July, August, and September), according to the third estimate released today by BEA. "
+            "In the second quarter, real GDP increased 2.2 percent. Real GDP increased at the same rate as "
+            "in the second estimate.</p>"
+        )
+        gdp_parsed = fm.parse_bea_gdp_release_html(gdp_html, "2026 Q3", "third", "2026-12-23T13:30:00Z")
+        self.assertIsNotNone(gdp_parsed)
+        self.assertAlmostEqual(gdp_parsed["qoq_saar"], 4.3, places=2)
+        self.assertAlmostEqual(gdp_parsed["prior_estimate_saar"], 4.3, places=2)
+        self.assertAlmostEqual(gdp_parsed["prev_quarter_saar"], 2.2, places=2)
+
+    def test_freshest_bea_over_lagging_fred_and_dol_claims_merge(self) -> None:
+        # BEA has 2026-11 while FRED lags on 2026-10 -> MUST pick BEA
+        bea_ym = {(2026, 10): 131.387, (2026, 11): 131.710}
+        fred_ym = {(2026, 10): 131.312}
+        chosen, src, code = fm.select_freshest_monthly_ym(bea_ym, fred_ym, "DPCCRG", "PCEPILFE")
+        self.assertEqual(src, "BEA")
+        self.assertEqual(code, "DPCCRG")
+        self.assertIn((2026, 11), chosen)
+
+        # Tie on latest month -> BEA wins for revision alignment
+        fred_tie = {(2026, 10): 131.387, (2026, 11): 131.710}
+        _, src_tie, _ = fm.select_freshest_monthly_ym(bea_ym, fred_tie, "DPCCRG", "PCEPILFE")
+        self.assertEqual(src_tie, "BEA")
+
+        # DOL official weekly claims parser & zero-delay merge over lagging FRED ICSA
+        dol_text = (
+            "EMBARGOED UNTIL 8:30 A.M. Eastern Wednesday, December 23, 2026 "
+            "In the week ending December 19, the advance figure for seasonally adjusted initial claims "
+            "was 181,000, unchanged from the previous week's unrevised level of 181,000. "
+            "The advance number for seasonally adjusted insured unemployment during the week ending "
+            "December 12 was 1,652,000, a decrease of 19,000 from the previous week's revised level."
+        )
+        parsed_dol = fm.parse_dol_claims_text(dol_text)
+        self.assertIsNotNone(parsed_dol)
+        self.assertEqual(parsed_dol["release_date"], "2026-12-23")
+        self.assertEqual(parsed_dol["initial_week_ending"], "2026-12-19")
+        self.assertAlmostEqual(parsed_dol["initial_claims_k"], 181.0, places=1)
+        self.assertEqual(parsed_dol["continued_week_ending"], "2026-12-12")
+        self.assertAlmostEqual(parsed_dol["continued_claims_k"], 1652.0, places=0)
+
+        fred_icsa_lagging = [{"date": "2026-12-05", "value": 195000.0}, {"date": "2026-12-12", "value": 181000.0}]
+        merged_icsa = fm.merge_weekly_dol_point(
+            fred_icsa_lagging, parsed_dol["initial_week_ending"], parsed_dol["initial_claims_k"]
+        )
+        self.assertEqual(merged_icsa[-1], {"date": "2026-12-19", "value": 181.0})
+        self.assertEqual(merged_icsa[-2], {"date": "2026-12-12", "value": 181.0})
+
+    def test_schedule_sync_pce_gdp_pending_nowcast_safeguard_and_decimal_surprise(self) -> None:
+        # 1) Decimal ROUND_HALF_UP surprise rules (no banker's rounding, no -0.0, no double-rounding)
+        # Exact 0.2458% (official BEA 0.2%) vs 0.2% consensus -> inline!
+        s_in, t_in = fm.compute_calendar_surprise("PCE", {"core_mom": 0.2458386}, {"core_mom": "0.2%"})
+        self.assertEqual((s_in, t_in), ("符合预期", "inline"))
+        # Exact 0.2500% (official BEA 0.3%) vs 0.2% consensus -> +0.1pp hot via ROUND_HALF_UP!
+        s_hot, t_hot = fm.compute_calendar_surprise("PCE", {"core_mom": 0.25}, {"core_mom": "0.2%"})
+        self.assertEqual((s_hot, t_hot), ("核心 MoM +0.1pp / 高于预期", "hot"))
+        # ICSA lower than expected -> tighter/hotter labor ('hot'); higher -> cooling ('cool')
+        self.assertEqual(
+            fm.compute_calendar_surprise("ICSA", {"claims": 181.0}, {"claims": "190K"}),
+            ("-9K / 低于预期（就业偏紧）", "hot"),
+        )
+        self.assertEqual(
+            fm.compute_calendar_surprise("ICSA", {"claims": 205.0}, {"claims": "190K"}),
+            ("+15K / 高于预期（就业降温）", "cool"),
+        )
+
+        # 2) Pending-window UX safeguard: now >= release_utc but NO official actuals yet ->
+        #    MUST stay scheduled, actual=None, and MUST NOT wipe nowcast!
+        base_sched = {
+            "rows": [
+                {
+                    "id": "CAL-2026-12-GDP",
+                    "month": "2026-12",
+                    "indicator": "GDP",
+                    "agency": "BEA",
+                    "scheduledEt": "2026-12-23 08:30 EST",
+                    "scheduledBj": "2026-12-23 21:30",
+                    "statusCode": "1",
+                    "dataSummary": "待公布（2026 Q3 第三次估值）",
+                },
+                {
+                    "id": "CAL-2026-12-PCE",
+                    "month": "2026-12",
+                    "indicator": "PCE",
+                    "agency": "BEA",
+                    "scheduledEt": "2026-12-23 08:30 EST",
+                    "scheduledBj": "2026-12-23 21:30",
+                    "statusCode": "1",
+                    "dataSummary": "待公布（2026-11 数据）",
+                },
+            ],
+            "events": [
+                {
+                    "id": "CAL-2026-12-PCE",
+                    "nowcast": "核心 MoM +0.28% / YoY 3.35%",
+                    "nowcast_source": "Cleveland Fed",
+                    "nowcast_updated_at": "2026-12-22",
+                }
+            ],
+        }
+        lagging_inf = {
+            "PCE_YOY": {"history": [{"date": "2026-10-01", "value": 3.84}], "history_mom": [{"date": "2026-10-01", "value": 0.32}]},
+            "PCE_CORE_YOY": {"history": [{"date": "2026-10-01", "value": 3.26}], "history_mom": [{"date": "2026-10-01", "value": 0.29}]},
+        }
+        lagging_growth = {
+            "GDP_REAL_QOQ_SAAR": {"history": [{"date": "2026-04-01", "value": 2.2}, {"date": "2026-07-01", "value": 4.3}]}
+        }
+        ff_cal = {
+            ("PCE", "2026-12-23"): {"forecasts": {"core_mom": "0.2%"}, "previous": {"core_mom": "0.3%"}, "raw_date": "2026-12-23T08:30:00-05:00"},
+            ("GDP", "2026-12-23"): {"forecasts": {"qoq_saar": "4.3%"}, "previous": {"qoq_saar": "4.3%"}, "raw_date": "2026-12-23T08:30:00-05:00"},
+            ("ICSA", "2026-12-23"): {"forecasts": {"claims": "190K"}, "previous": {"claims": "181K"}, "raw_date": "2026-12-23T08:30:00-05:00"},
+        }
+        nowcast_doc = {
+            "updated_date": "2026-12-22",
+            "monthly": [{"period": "2026-11", "core_pce_mom": 0.28, "core_pce_yoy": 3.35, "pce_mom": 0.14, "pce_yoy": 3.79}],
+        }
+        pending_res = fm.upgrade_schedule(
+            base_sched,
+            inflation_series=lagging_inf,
+            labor_series={"ICSA": {"history": [{"date": "2026-12-12", "value": 181.0}]}},
+            growth_series=lagging_growth,
+            fomc_structured={},
+            ppi_breakdown={},
+            gdp_components={},
+            legacy_nfp={},
+            legacy_cpi={},
+            ff_calendar=ff_cal,
+            nowcast_doc=nowcast_doc,
+            bea_releases={"pce": {}, "gdp": {}},
+            dol_claims=None,
+            now_utc_iso="2026-12-23T13:38:00Z",
+            ref_date=datetime.date(2026, 12, 23),
+        )
+        by_id_p = {e["id"]: e for e in pending_res["events"]}
+        self.assertEqual(by_id_p["CAL-2026-12-PCE"]["status"], "scheduled")
+        self.assertIsNone(by_id_p["CAL-2026-12-PCE"]["actual"])
+        self.assertIsNotNone(by_id_p["CAL-2026-12-PCE"]["nowcast"])  # Nowcast NOT prematurely wiped!
+        self.assertEqual(by_id_p["CAL-2026-12-GDP"]["status"], "scheduled")
+        self.assertIsNone(by_id_p["CAL-2026-12-GDP"]["actual"])
+
+        # 3) Zero-delay BEA + DOL arrival -> PCE, GDP Third Estimate, AND holiday-shifted 2026-12-23 ICSA all sync!
+        synced_inf = {
+            "PCE_YOY": {
+                "history": [{"date": "2026-10-01", "value": 3.90}, {"date": "2026-11-01", "value": 3.75}],
+                "history_mom": [{"date": "2026-10-01", "value": 0.34}, {"date": "2026-11-01", "value": 0.06}],
+            },
+            "PCE_CORE_YOY": {
+                "history": [{"date": "2026-10-01", "value": 3.32}, {"date": "2026-11-01", "value": 3.41}],
+                "history_mom": [{"date": "2026-10-01", "value": 0.31}, {"date": "2026-11-01", "value": 0.25}],
+            },
+        }
+        bea_rels = {
+            "pce": {"2026-11": {"headline_mom": 0.1, "core_mom": 0.2, "headline_yoy": 3.8, "core_yoy": 3.4}},
+            "gdp": {("2026 Q3", "third"): {"qoq_saar": 4.3, "prior_estimate_saar": 4.3, "prev_quarter_saar": 2.2}},
+        }
+        dol_live = {
+            "release_date": "2026-12-23",
+            "initial_week_ending": "2026-12-19",
+            "initial_claims_k": 181.0,
+            "previous_initial_claims_k": 181.0,
+        }
+        synced_res = fm.upgrade_schedule(
+            base_sched,
+            inflation_series=synced_inf,
+            labor_series={"ICSA": {"history": [{"date": "2026-12-12", "value": 181.0}, {"date": "2026-12-19", "value": 181.0}]}},
+            growth_series=lagging_growth,
+            fomc_structured={},
+            ppi_breakdown={},
+            gdp_components={},
+            legacy_nfp={},
+            legacy_cpi={},
+            ff_calendar=ff_cal,
+            nowcast_doc=nowcast_doc,
+            bea_releases=bea_rels,
+            dol_claims=dol_live,
+            pce_exact_by_ym={"2026-11": {"core_mom": 0.2458386, "core_yoy": 3.413079, "headline_mom": 0.055734, "headline_yoy": 3.750244}},
+            now_utc_iso="2026-12-23T13:38:00Z",
+            ref_date=datetime.date(2026, 12, 23),
+        )
+        by_id = {e["id"]: e for e in synced_res["events"]}
+        pce_ev = by_id["CAL-2026-12-PCE"]
+        self.assertEqual(pce_ev["status"], "released")
+        self.assertIn("+0.25%", pce_ev["actual"])
+        self.assertIn("3.41%", pce_ev["actual"])
+        self.assertEqual(pce_ev["surprise"], "符合预期")
+        self.assertEqual(pce_ev["surprise_tone"], "inline")
+        self.assertIsNone(pce_ev["nowcast"])
+
+        gdp_ev = by_id["CAL-2026-12-GDP"]
+        self.assertEqual(gdp_ev["status"], "released")
+        self.assertEqual(gdp_ev["actual"], "实际 GDP SAAR 终值 +4.3%")
+        self.assertEqual(gdp_ev["previous"], "二修 +4.3%（前季 +2.2%）")
+        self.assertEqual(gdp_ev["surprise"], "符合预期")
+        self.assertEqual(gdp_ev["surprise_tone"], "inline")
+
+        # Weekly ICSA Christmas Eve shift (Thu Dec 24 -> Wed Dec 23) + FF alignment + hot tone on lower claims
+        self.assertIn("CAL-2026-12-23-ICSA", by_id)
+        icsa_ev = by_id["CAL-2026-12-23-ICSA"]
+        self.assertEqual(icsa_ev["tier"], "tier2")
+        self.assertEqual(icsa_ev["source"], "DOL")
+        self.assertEqual(icsa_ev["period"], "2026-12-19 当周")
+        self.assertEqual(icsa_ev["release_utc"], "2026-12-23T13:30:00Z")
+        self.assertEqual(icsa_ev["status"], "released")
+        self.assertEqual(icsa_ev["actual"], "初请 181K")
+        self.assertEqual(icsa_ev["consensus"], "初请 190K")
+        self.assertEqual(icsa_ev["surprise"], "-9K / 低于预期（就业偏紧）")
+        self.assertEqual(icsa_ev["surprise_tone"], "hot")
+
+    def test_frontend_calendar_reverse_sort_and_7d_banner_priority_via_node(self) -> None:
+        import subprocess
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node not installed")
+        core_path = os.path.join(ROOT_DIR, "assets", "core.js").replace("\\", "/")
+        js_code = f"""
+import {{ compareCalendarEvents, getGlobalSevenDayEvents }} from 'file:///{core_path}';
+
+const released = [
+  {{ id: 'CAL-2026-12-NFP', indicator: 'NFP', tier: 1, release_utc: '2026-12-04T13:30:00Z', status: 'released' }},
+  {{ id: 'CAL-2026-12-FOMC', indicator: 'FOMC', tier: 1, release_utc: '2026-12-09T19:00:00Z', status: 'released' }},
+  {{ id: 'CAL-2026-12-CPI', indicator: 'CPI', tier: 1, release_utc: '2026-12-10T13:30:00Z', status: 'released' }},
+  {{ id: 'CAL-2026-12-PPI', indicator: 'PPI', tier: 2, release_utc: '2026-12-15T13:30:00Z', status: 'released' }},
+  {{ id: 'CAL-2026-12-23-ICSA', indicator: 'ICSA', tier: 2, release_utc: '2026-12-23T13:30:00Z', status: 'released' }},
+  {{ id: 'CAL-2026-12-GDP', indicator: 'GDP', tier: 2, release_utc: '2026-12-23T13:30:00Z', status: 'released' }},
+  {{ id: 'CAL-2026-12-PCE', indicator: 'PCE', tier: 1, release_utc: '2026-12-23T13:30:00Z', status: 'released' }}
+];
+const relDesc = [...released].sort((a, b) => compareCalendarEvents(a, b, 'desc')).map(e => e.id);
+const expRel = ['CAL-2026-12-PCE', 'CAL-2026-12-GDP', 'CAL-2026-12-23-ICSA', 'CAL-2026-12-PPI', 'CAL-2026-12-CPI', 'CAL-2026-12-FOMC', 'CAL-2026-12-NFP'];
+if (JSON.stringify(relDesc) !== JSON.stringify(expRel)) {{
+  console.error('Released DESC mismatch:', relDesc, expRel);
+  process.exit(1);
+}}
+
+// Mock now = 2026-12-23T08:00:00Z (5.5h before PCE + GDP + ICSA release!)
+const mockNow = Date.parse('2026-12-23T08:00:00Z');
+const upcomingMix = [
+  {{ id: 'CAL-2027-01-NFP', indicator: 'NFP', tier: 1, release_utc: '2027-01-08T13:30:00Z', status: 'upcoming' }},
+  {{ id: 'CAL-2026-12-23-ICSA', indicator: 'ICSA', tier: 2, release_utc: '2026-12-23T13:30:00Z', status: 'upcoming' }},
+  {{ id: 'CAL-2026-12-GDP', indicator: 'GDP', tier: 2, release_utc: '2026-12-23T13:30:00Z', status: 'upcoming' }},
+  {{ id: 'CAL-2026-12-PCE', indicator: 'PCE', tier: 1, release_utc: '2026-12-23T13:30:00Z', status: 'upcoming' }},
+  {{ id: 'CAL-2026-12-31-ICSA', indicator: 'ICSA', tier: 2, release_utc: '2026-12-31T13:30:00Z', status: 'upcoming' }}
+];
+const win7d = getGlobalSevenDayEvents(upcomingMix, mockNow);
+const ids7d = win7d.events.map(e => e.id);
+if (win7d.isFallback || JSON.stringify(ids7d) !== JSON.stringify(['CAL-2026-12-PCE', 'CAL-2026-12-GDP', 'CAL-2026-12-23-ICSA'])) {{
+  console.error('7D banner mismatch:', win7d);
+  process.exit(1);
+}}
+
+// Zero-event 7-day fallback -> returns nearest upcoming event with isFallback=true
+const farFuture = [
+  {{ id: 'CAL-2027-01-NFP', indicator: 'NFP', tier: 1, release_utc: '2027-01-08T13:30:00Z', status: 'upcoming' }},
+  {{ id: 'CAL-2027-01-CPI', indicator: 'CPI', tier: 1, release_utc: '2027-01-13T13:30:00Z', status: 'upcoming' }}
+];
+const fb = getGlobalSevenDayEvents(farFuture, mockNow);
+if (!fb.isFallback || fb.events.length !== 1 || fb.events[0].id !== 'CAL-2027-01-NFP') {{
+  console.error('Fallback mismatch:', fb);
+  process.exit(1);
+}}
+console.log('JS_UNIT_OK');
+"""
+        proc = subprocess.run(
+            [node_bin, "--input-type=module", "-e", js_code],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"stderr={proc.stderr}\nstdout={proc.stdout}")
+        self.assertIn("JS_UNIT_OK", proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

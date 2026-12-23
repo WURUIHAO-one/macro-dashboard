@@ -2,10 +2,12 @@ name: Update Macro Data
 
 on:
   schedule:
-    # 08:30 EDT (summer) US macro releases +10 min (12:40 UTC)
+    # 08:30 EDT (summer) US macro releases +10 min (12:40 UTC) & +40 min safety pass (13:10 UTC)
     - cron: '40 12 * * 1-5'
-    # 08:30 EST (winter) US macro releases +10 min (13:40 UTC)
+    - cron: '10 13 * * 1-5'
+    # 08:30 EST (winter) US macro releases +10 min (13:40 UTC) & +40 min safety pass (14:10 UTC)
     - cron: '40 13 * * 1-5'
+    - cron: '10 14 * * 1-5'
     # Follow-up release window (09:40 EST / 10:40 EDT, catches late BLS/BEA & 10:00 ET prints)
     - cron: '40 14 * * 1-5'
     # FOMC Wed 14:00 EDT +15 min (18:15 UTC)
@@ -45,6 +47,7 @@ jobs:
         env:
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
           BLS_API_KEY: ${{ secrets.BLS_API_KEY }}
+          BEA_API_KEY: ${{ secrets.BEA_API_KEY }}
         run: |
           python scripts/fetch_macro.py
 

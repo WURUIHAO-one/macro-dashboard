@@ -37,12 +37,12 @@ export const DATA_FILES = {
 export const ROUTE_DATASETS = {
   pulse: ['overview', 'schedule'],
   markets: ['markets', 'schedule'],
-  desk: ['desk', 'markets'],
+  desk: ['desk', 'markets', 'schedule'],
   inflation: ['inflation', 'schedule'],
   labor: ['labor', 'schedule'],
   growth: ['growth', 'schedule'],
   calendar: ['schedule', 'markets'],
-  speakers: ['speakers', 'markets']
+  speakers: ['speakers', 'markets', 'schedule']
 };
 
 export const ROUTE_LABELS = {
@@ -86,6 +86,8 @@ export const SOURCE_DISPLAY_NAMES = {
   ForexFactory_Calendar: 'ForexFactory 一致预期日历',
   DallasFed_TrimmedPCE: '达拉斯联储截尾均值 PCE',
   BEA_NIPA: 'BEA 国民账户 (GDP / PCE)',
+  BEA_Official_Releases: 'BEA 官方直连发布源 (RSS / 新闻稿)',
+  DOL_Weekly_Claims: 'DOL 劳工部周度初请失业金直连',
   Fed_H41: '美联储 H.4.1 资产负债表',
   Fed_RSS: '美联储官方政策与监管公告',
   Fed_Speeches: '美联储官员官方讲话库'
@@ -129,6 +131,7 @@ export const state = {
   laborChartTab: 'nfp', // 'nfp' | 'unrate' | 'ahe'
   calTier: 'all', // 'all' | '1' | '2'
   calStatus: 'all', // 'all' | 'upcoming' | 'released'
+  bannerExpanded: false,
   // Loaded data store
   data: {
     manifest: null,
@@ -188,6 +191,9 @@ export function loadPrefs() {
     if (infMetric) {
       state.inflationMetric = infMetric;
     }
+    if (typeof parsed.bannerExpanded === 'boolean') {
+      state.bannerExpanded = parsed.bannerExpanded;
+    }
     return parsed;
   } catch (_) {
     return null;
@@ -200,7 +206,8 @@ export function savePrefs() {
     const payload = {
       window: ALLOWED_WINDOWS.includes(state.timeWindow) ? state.timeWindow : '3Y',
       tz: ALLOWED_TZ.includes(state.tz) ? state.tz : 'BJT',
-      inflationBasis: toStoredInflationBasis(state.inflationMetric)
+      inflationBasis: toStoredInflationBasis(state.inflationMetric),
+      bannerExpanded: Boolean(state.bannerExpanded)
     };
     window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(payload));
     return true;
@@ -683,6 +690,75 @@ export function renderUpcomingAuctionsTableHTML(upcoming) {
   );
 }
 
+function parseEventTier(rawTier) {
+  const s = String(rawTier || '').toLowerCase();
+  if (Number(rawTier) === 1 || s === 'tier1') return 1;
+  if (Number(rawTier) === 3 || s === 'tier3') return 3;
+  return 2;
+}
+
+export function renderTierBadgeHTML(tier, opts) {
+  const t = parseEventTier(tier);
+  const compact = Boolean(opts && opts.compact);
+  if (t === 1) {
+    return '<span class="tier-tag is-tier1" data-tier="1">' + (compact ? 'Tier 1' : 'Tier 1 核弹级') + '</span>';
+  }
+  if (t === 3) {
+    return '<span class="tier-tag is-tier3" data-tier="3">' + (compact ? 'Tier 3' : 'Tier 3 常规') + '</span>';
+  }
+  return '<span class="tier-tag is-tier2" data-tier="2">' + (compact ? 'Tier 2' : 'Tier 2 重要') + '</span>';
+}
+
+const INDICATOR_PRIORITY_RANK = {
+  FOMC: 1,
+  CPI: 2,
+  NFP: 3,
+  PCE: 4,
+  GDP: 5,
+  PPI: 6,
+  ECI: 7,
+  ICSA: 8
+};
+
+export function compareCalendarEvents(a, b, direction = 'asc') {
+  const ma = getEventTimestampMs(a);
+  const mb = getEventTimestampMs(b);
+  const aFin = Number.isFinite(ma);
+  const bFin = Number.isFinite(mb);
+  if (aFin && bFin && ma !== mb) {
+    return direction === 'desc' ? (mb - ma) : (ma - mb);
+  }
+  if (aFin !== bFin) return aFin ? -1 : 1;
+  // Tie-breaker 1: higher importance tier first (tier1 < tier2 < tier3)
+  const ta = parseEventTier(a && a.tier);
+  const tb = parseEventTier(b && b.tier);
+  if (ta !== tb) return ta - tb;
+  // Tie-breaker 2: macro indicator weight (e.g. GDP before weekly ICSA on same timestamp)
+  const ra = INDICATOR_PRIORITY_RANK[String((a && a.indicator) || '').toUpperCase()] || 50;
+  const rb = INDICATOR_PRIORITY_RANK[String((b && b.indicator) || '').toUpperCase()] || 50;
+  if (ra !== rb) return ra - rb;
+  // Tie-breaker 3: stable event ID order
+  return String((a && a.id) || '').localeCompare(String((b && b.id) || ''));
+}
+
+export function getGlobalSevenDayEvents(eventsInput, nowMs) {
+  const all = Array.isArray(eventsInput) ? eventsInput : normalizeScheduleEvents();
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const horizon = now + 7 * 24 * 60 * 60 * 1000;
+
+  const nonReleased = all
+    .filter((ev) => ev && ev.status !== 'released' && Number.isFinite(getEventTimestampMs(ev)))
+    .sort((a, b) => compareCalendarEvents(a, b, 'asc'));
+
+  // Include all upcoming events within [now, now + 7d] PLUS any past-window event still pending official sync
+  const inWindow = nonReleased.filter((ev) => getEventTimestampMs(ev) <= horizon);
+  if (inWindow.length > 0) {
+    return { events: inWindow, isFallback: false };
+  }
+  const nearest = nonReleased.find((ev) => getEventTimestampMs(ev) > now) || nonReleased[0] || null;
+  return { events: nearest ? [nearest] : [], isFallback: true };
+}
+
 // --- Schedule Normalization (Supports both Schema v2 `events` and Legacy `rows`) ---
 export function normalizeScheduleEvents() {
   const raw = state.data.schedule;
@@ -699,7 +775,7 @@ export function normalizeScheduleEvents() {
           id: ev.id || '',
           title: ev.title || ev.indicator || '宏观事件',
           indicator: ev.indicator || '',
-          tier: (Number(ev.tier) === 1 || String(ev.tier).toLowerCase() === 'tier1') ? 1 : 2,
+          tier: parseEventTier(ev.tier),
           release_utc: ev.release_utc || null,
           release_et: ev.release_et || '',
           release_bjt: ev.release_bjt || '',
@@ -776,10 +852,10 @@ export function getEventTimestampMs(ev) {
   return NaN;
 }
 
-export function formatCountdown(targetMs) {
+export function formatCountdown(targetMs, nowMs) {
   if (!Number.isFinite(targetMs)) return '待排期';
-  const diff = targetMs - Date.now();
-  if (diff <= 0) return '已到发布窗口';
+  const diff = targetMs - (Number.isFinite(nowMs) ? nowMs : Date.now());
+  if (diff <= 0) return '发布窗待同步';
   const totalMin = Math.floor(diff / 60000);
   const days = Math.floor(totalMin / 1440);
   const hours = Math.floor((totalMin % 1440) / 60);

@@ -17,9 +17,11 @@ import {
   dataLoader,
   renderSourceCard,
   compactEventReading,
+  renderTierBadgeHTML,
   getEventTimestampMs,
   formatCountdown,
-  getUpcomingTier1Events
+  getGlobalSevenDayEvents,
+  routeForIndicator
 } from './core.js';
 
 const ASSET_QS = new URL(import.meta.url).search || '';
@@ -161,53 +163,92 @@ function renderShellMeta() {
   }
 }
 
+function renderEventAnchorChipsHTML(ev) {
+  const chips = [
+    ['previous', 'is-prev', '官方前值：', '前值'],
+    ['consensus', 'is-cons', '一致预期：', '预期'],
+    ['nowcast', 'is-nowcast', '克利夫兰联储 Nowcast：', 'Nowcast']
+  ]
+    .filter(([field]) => ev[field] !== null && ev[field] !== undefined && ev[field] !== '')
+    .map(([field, cls, titlePrefix, label]) =>
+      '<span class="risk-anchor-chip ' + cls + ' tabular" title="' + titlePrefix + escapeHtml(ev[field]) + '">' +
+      '<span class="risk-anchor-k">' + label + '</span> ' + escapeHtml(compactEventReading(ev[field])) + '</span>'
+    );
+  return chips.length > 0 ? '<div class="risk-anchors">' + chips.join('') + '</div>' : '';
+}
+
 function renderEventRiskStrip() {
   const host = document.getElementById('risk-strip-content');
   if (!host) return;
-  const upcoming = getUpcomingTier1Events();
-  if (upcoming.length === 0) {
+  const { events, isFallback } = getGlobalSevenDayEvents();
+  if (events.length === 0) {
     host.innerHTML =
-      '<div class="risk-primary"><span class="tier-tag">Tier 1 事件带</span><span class="risk-times">当前窗口暂无待发布 Tier 1 核弹级事件</span></div>' +
-      '<a href="#calendar" class="risk-cal-link">查看完整日历 ' + ICONS.arrowRight + '</a>';
+      '<div class="risk-strip-bar">' +
+      '<div class="risk-bar-main">' +
+      '<span class="risk-window-label">未来 7 天事件</span>' +
+      '<span class="risk-times">当前暂无待发布排期</span>' +
+      '</div>' +
+      '<a href="#calendar" class="risk-cal-link">查看完整日历 ' + ICONS.arrowRight + '</a>' +
+      '</div>';
     return;
   }
 
-  const next = upcoming[0];
-  const primaryTime = state.tz === 'ET'
-    ? (next.release_et || next.release_bjt || '时间待定')
-    : (next.release_bjt || next.release_et || '时间待定');
-  const secondaryTime = state.tz === 'ET' ? next.release_bjt : next.release_et;
+  const next = events[0];
+  const nextMs = getEventTimestampMs(next);
+  const nextPending = Number.isFinite(nextMs) && nextMs <= Date.now();
+  const expanded = Boolean(state.bannerExpanded);
 
-  const anchorChips = [
-    ['previous', 'is-prev', '官方前值：', '前值'],
-    ['consensus', 'is-cons', '一致预期：', '一致预期'],
-    ['nowcast', 'is-nowcast', '克利夫兰联储 Nowcast：', '联储 Nowcast']
-  ]
-    .filter(([field]) => next[field] !== null && next[field] !== undefined && next[field] !== '')
-    .map(([field, cls, titlePrefix, label]) =>
-      '<span class="risk-anchor-chip ' + cls + ' tabular" title="' + titlePrefix + escapeHtml(next[field]) + '">' +
-      '<span class="risk-anchor-k">' + label + '</span> ' + escapeHtml(compactEventReading(next[field])) + '</span>'
-    );
+  const countLabel = isFallback
+    ? '<span class="risk-window-label is-fallback">未来 7 天无排期 · 下个核心事件</span>'
+    : '<span class="risk-window-label">未来 7 天事件</span>' +
+      '<span class="risk-count-badge tabular">' + events.length + ' 项</span>';
 
-  const queueHtml = upcoming.slice(1, 3).map((ev) => {
-    const t = state.tz === 'ET' ? (ev.release_et || ev.release_bjt) : (ev.release_bjt || ev.release_et);
+  const rowsHtml = events.map((ev) => {
+    const ms = getEventTimestampMs(ev);
+    const isPending = Number.isFinite(ms) && ms <= Date.now();
+    const primaryTime = state.tz === 'ET'
+      ? (ev.release_et || ev.release_bjt || '时间待定')
+      : (ev.release_bjt || ev.release_et || '时间待定');
+    const secondaryTime = state.tz === 'ET' ? ev.release_bjt : ev.release_et;
+    const targetRoute = routeForIndicator(ev.indicator || ev.title);
     return (
-      '<a href="#calendar" class="risk-queue-item">' +
-      '<span class="risk-queue-ind">' + escapeHtml(ev.indicator || ev.title) + '</span>' +
-      '<span class="tabular">' + escapeHtml(String(t || '').slice(5, 16)) + '</span>' +
-      '</a>'
+      '<div class="risk-panel-row' + (ev.tier === 1 ? ' is-tier1' : '') + '" data-banner-event-id="' + escapeHtml(ev.id || '') + '" data-tier="' + escapeHtml(String(ev.tier || 2)) + '">' +
+      '<div class="risk-panel-head">' +
+      renderTierBadgeHTML(ev.tier) +
+      '<a href="#' + escapeHtml(targetRoute) + '" class="risk-panel-title">' + escapeHtml(ev.title || ev.indicator) + '</a>' +
+      '<span class="risk-countdown' + (isPending ? ' is-pending' : (ev.tier === 1 ? '' : ' is-tier2')) + ' tabular">' + escapeHtml(formatCountdown(ms)) + '</span>' +
+      '</div>' +
+      '<div class="risk-panel-meta">' +
+      '<span class="risk-times tabular">' + escapeHtml(primaryTime) + (secondaryTime ? '<span class="risk-time-sec"> · ' + escapeHtml(secondaryTime) + '</span>' : '') + '</span>' +
+      renderEventAnchorChipsHTML(ev) +
+      '</div>' +
+      '</div>'
     );
   }).join('');
 
   host.innerHTML =
-    '<a href="#calendar" class="risk-primary">' +
-    '<span class="tier-tag">Tier 1 核弹级</span>' +
+    '<div class="risk-strip-bar">' +
+    '<div class="risk-bar-main">' +
+    '<div class="risk-bar-lead">' + countLabel + '</div>' +
+    '<a href="#calendar" class="risk-preview">' +
+    renderTierBadgeHTML(next.tier) +
     '<span class="risk-event-name">' + escapeHtml(next.title || next.indicator) + '</span>' +
-    '<span class="risk-countdown tabular" id="risk-strip-cd">' + escapeHtml(formatCountdown(getEventTimestampMs(next))) + '</span>' +
-    '<span class="risk-times tabular">' + escapeHtml(primaryTime) + (secondaryTime ? ' · ' + escapeHtml(secondaryTime) : '') + '</span>' +
-    (anchorChips.length > 0 ? '<span class="risk-anchors">' + anchorChips.join('') + '</span>' : '') +
+    '<span class="risk-countdown' + (nextPending ? ' is-pending' : (next.tier === 1 ? '' : ' is-tier2')) + ' tabular" id="risk-strip-cd">' + escapeHtml(formatCountdown(nextMs)) + '</span>' +
     '</a>' +
-    '<div class="risk-queue">' + queueHtml + '<a href="#calendar" class="risk-cal-link">完整排期 ' + ICONS.arrowRight + '</a></div>';
+    '</div>' +
+    '<div class="risk-bar-actions">' +
+    '<button type="button" class="risk-toggle-btn" id="btn-toggle-risk-banner" aria-expanded="' + (expanded ? 'true' : 'false') + '" aria-controls="risk-banner-panel">' +
+    (expanded ? '收起 ▴' : '展开 ▾') +
+    '</button>' +
+    '</div>' +
+    '</div>' +
+    '<div class="risk-panel" id="risk-banner-panel"' + (expanded ? '' : ' hidden') + '>' +
+    '<div class="risk-panel-list">' + rowsHtml + '</div>' +
+    '<div class="risk-panel-foot">' +
+    '<span class="risk-panel-note">覆盖未来 7 天全部重要度事件 · 主显时区：' + (state.tz === 'ET' ? '美东 ET' : '北京 BJT') + '</span>' +
+    '<a href="#calendar" class="risk-cal-link">查看完整日历 ' + ICONS.arrowRight + '</a>' +
+    '</div>' +
+    '</div>';
 }
 
 // =========================================================================
@@ -407,6 +448,17 @@ function bindGlobalControls() {
       const nextOpen = covDrawer.hidden;
       covDrawer.hidden = !nextOpen;
       covBtn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+    });
+  }
+
+  const riskStrip = document.getElementById('event-risk-strip');
+  if (riskStrip) {
+    riskStrip.addEventListener('click', (e) => {
+      const toggleBtn = e.target.closest('#btn-toggle-risk-banner');
+      if (!toggleBtn) return;
+      state.bannerExpanded = !state.bannerExpanded;
+      savePrefs();
+      renderEventRiskStrip();
     });
   }
 
